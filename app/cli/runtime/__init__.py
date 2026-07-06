@@ -1,0 +1,138 @@
+"""Runtime bridge — singleton runtime accessible from all CLI modules."""
+
+from __future__ import annotations
+
+from agent.providers.ModelLoader import loadModel
+from agent.providers.LLMClient import LLMClient
+from agent.sessions.SessionManager import SessionManager
+from agent.context.ContextBuilder import ContextBuilder
+from agent.context.RuntimeConfig import RuntimeConfig
+from agent.context.TokenEstimator import TokenEstimator
+from agent.context.Summarizer import Summarizer
+from agent.context.CompactionManager import CompactionManager
+from agent.memory.MemoryStore import MemoryStore
+from agent.tools.ToolRegistry import ToolRegistry
+from agent.tools.ToolExecutor import ToolExecutor
+from agent.tools.Tool import Tool
+from agent.tools.ToolDefinition import ToolDefinition
+from agent.tools.ToolCall import ToolCall
+from agent.tools.ToolResult import ToolResult
+from agent.tools.WorkspaceTools import SetWorkspaceTool, GetWorkspaceTool, UpdateFileTool, ShellTool, DownloadTool
+from agent.tools.SkillTools import SelectSkillTool
+from agent.skills.SkillRegistry import SkillRegistry
+from agent.workspace.WorkspaceManager import WorkspaceManager
+from agent.approval.ApprovalManager import ApprovalManager
+from agent.runtime.AgentRuntime import AgentRuntime
+from agent.runtime.ChatService import ChatService
+from agent.scheduler.SchedulerManager import SchedulerManager
+
+
+# ── Echo tool ──────────────────────────────────────────────────────────────
+class EchoTool(Tool):
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="echo", description="Echo back the input text",
+            parameters={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
+    def execute(self, tc: ToolCall) -> ToolResult:
+        return ToolResult(tool_call_id=tc.tool_call_id, tool_name="echo", result=tc.arguments.get("text", ""))
+
+
+# ── Global singletons ──────────────────────────────────────────────────────
+_runtime: AgentRuntime | None = None
+_session_manager: SessionManager | None = None
+_memory_store: MemoryStore | None = None
+_skill_registry: SkillRegistry | None = None
+_workspace_manager: WorkspaceManager | None = None
+_approval_manager: ApprovalManager | None = None
+_chat_service: ChatService | None = None
+_scheduler_manager: SchedulerManager | None = None
+_model_name: str = ""
+
+
+def buildRuntime() -> None:
+    """Initialize all runtime components once."""
+    global _runtime, _session_manager, _memory_store, _skill_registry
+    global _workspace_manager, _approval_manager, _chat_service, _scheduler_manager
+    global _model_name
+
+    if _runtime is not None:
+        return
+
+    config = loadModel()
+    _model_name = f"{config.type}:{config.model}"
+    client = LLMClient(config)
+    rc = RuntimeConfig()
+    cb = ContextBuilder(rc)
+    te = TokenEstimator()
+    summarizer = Summarizer(client)
+    cm = CompactionManager(summarizer, te, rc)
+
+    _workspace_manager = WorkspaceManager()
+    _approval_manager = ApprovalManager()
+    _approval_manager.interactive = True
+
+    tr = ToolRegistry()
+    tr.register(EchoTool())
+    tr.register(SetWorkspaceTool(_workspace_manager))
+    tr.register(GetWorkspaceTool(_workspace_manager))
+    tr.register(UpdateFileTool(_workspace_manager))
+    tr.register(ShellTool(_workspace_manager))
+    tr.register(DownloadTool(_workspace_manager))
+
+    _skill_registry = SkillRegistry()
+    cb.setSkillRegistry(_skill_registry)
+    tr.register(SelectSkillTool(_skill_registry))
+
+    executor = ToolExecutor(tr)
+    _session_manager = SessionManager()
+    _memory_store = MemoryStore()
+
+    _runtime = AgentRuntime(
+        session_manager=_session_manager, llm_client=client,
+        context_builder=cb, compaction_manager=cm,
+        tool_registry=tr, tool_executor=executor,
+        runtime_config=rc, approval_manager=_approval_manager,
+        workspace_manager=_workspace_manager,
+    )
+    _runtime.setSkillRegistry(_skill_registry)
+
+    _scheduler_manager = SchedulerManager(_runtime, _session_manager)
+    _scheduler_manager.start()
+    _chat_service = ChatService(_session_manager, _runtime)
+
+
+def getRuntime() -> AgentRuntime:
+    assert _runtime is not None
+    return _runtime
+
+def getSessionManager() -> SessionManager:
+    assert _session_manager is not None
+    return _session_manager
+
+def getMemoryStore() -> MemoryStore:
+    assert _memory_store is not None
+    return _memory_store
+
+def getSkillRegistry() -> SkillRegistry:
+    assert _skill_registry is not None
+    return _skill_registry
+
+def getWorkspaceManager() -> WorkspaceManager:
+    assert _workspace_manager is not None
+    return _workspace_manager
+
+def getApprovalManager() -> ApprovalManager:
+    assert _approval_manager is not None
+    return _approval_manager
+
+def getChatService() -> ChatService:
+    assert _chat_service is not None
+    return _chat_service
+
+def getSchedulerManager() -> SchedulerManager:
+    assert _scheduler_manager is not None
+    return _scheduler_manager
+
+def getModelName() -> str:
+    return _model_name

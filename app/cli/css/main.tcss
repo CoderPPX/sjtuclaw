@@ -1,0 +1,180 @@
+/* ── SJTUClaw CLI Theme ────────────────────────────────────────────── */
+
+Screen {
+    layout: grid;
+    grid-size: 1 5;
+    grid-rows: 3 1fr 1 3;
+}
+
+/* ── Header ────────────────────────────────────────────────────────── */
+#header-text {
+    dock: top;
+    height: 3;
+    background: $primary;
+    color: $text;
+    text-style: bold;
+    padding: 1 2;
+}
+
+/* ── Main content (sidebar + conversation) ─────────────────────────── */
+MainContent {
+    height: 100%;
+}
+
+/* ── Sidebar ───────────────────────────────────────────────────────── */
+CliSidebar {
+    width: 32;
+    min-width: 28;
+    border-right: solid $border;
+    background: $panel;
+    height: 100%;
+}
+
+#sidebar-tabs {
+    height: 100%;
+}
+
+TabPane {
+    padding: 1;
+}
+
+/* ── Session list ──────────────────────────────────────────────────── */
+#session-list {
+    height: 1fr;
+}
+
+/* ── Conversation ──────────────────────────────────────────────────── */
+ConversationView {
+    height: 100%;
+}
+
+#msg-list {
+    height: 100%;
+    overflow-y: auto;
+    padding: 1 2;
+}
+
+/* ── Message widgets ───────────────────────────────────────────────── */
+.msg-label {
+    padding: 0 1;
+    text-style: bold;
+}
+
+.msg-content {
+    padding: 0 2;
+    max-height: 20;
+}
+
+.user-label {
+    color: $accent;
+}
+
+.user-content {
+    background: $surface;
+    padding: 1 2;
+    margin-bottom: 1;
+}
+
+.asst-label {
+    color: $success;
+}
+
+.asst-content {
+    background: $boost;
+    padding: 1 2;
+    margin-bottom: 1;
+}
+
+.tool-label {
+    color: $warning;
+}
+
+.tool-content {
+    background: $surface-darken-1;
+    padding: 1 2;
+    margin-bottom: 1;
+    color: $text-muted;
+}
+
+.approval-label {
+    color: $error;
+    background: $error-darken-2;
+    padding: 1;
+}
+
+.approval-content {
+    padding: 0 2;
+}
+
+.system-label {
+    color: $text-disabled;
+    padding: 0 2;
+}
+
+/* ── Input Bar ──────────────────────────────────────────────────────── */
+BottomBar {
+    height: 3;
+}
+
+StatusBar {
+    width: 16;
+    min-width: 12;
+    padding: 1;
+    height: 100%;
+}
+
+.status-idle {
+    color: $success;
+}
+
+.status-thinking {
+    color: $warning;
+}
+
+.status-streaming {
+    color: $accent;
+}
+
+.status-error {
+    color: $error;
+}
+
+#msg-input {
+    height: 100%;
+}
+
+/* ── Command Palette ──────────────────────────────────────────────── */
+CommandPalette {
+    align: center middle;
+}
+
+#cmd-list {
+    width: 60;
+    height: 40%;
+    border: solid $accent;
+    background: $surface;
+}
+
+#cmd-list ListItem {
+    padding: 1 2;
+}
+
+#cmd-list ListItem:hover {
+    background: $primary;
+}
+
+/* ── Waiting/streaming indicator ───────────────────────────────────── */
+#waiting-dot {
+    dock: bottom;
+    height: 1;
+    background: $accent;
+}
+
+.hidden {
+    display: none;
+}
+
+/* ── Footer ────────────────────────────────────────────────────────── */
+Footer {
+    height: 3;
+}
