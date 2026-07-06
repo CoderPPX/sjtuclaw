@@ -1,91 +1,140 @@
-"""Conversation message container with auto-scroll."""
+"""Conversation panel — incremental rendering, auto-scroll."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from textual.app import ComposeResult
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Static
-from textual.reactive import reactive
 from textual import work
 
 from agent.runtime.Messages import (
-    BaseMessage, UserMessage, AssistantMessage,
-    ToolCallMessage, ToolResultMessage,
+    AssistantMessage, BaseMessage, ToolCallMessage, ToolResultMessage, UserMessage,
 )
-from app.cli.runtime import (
-    getSessionManager, getChatService, getMemoryStore,
-    getSkillRegistry, getSchedulerManager,
-)
+from app.cli.runtime import getChatService, getSessionManager
 from app.cli.widgets.message_widgets import (
-    UserMessageWidget, AssistantMessageWidget, StreamingMessageWidget,
-    ToolCallWidget, ToolResultWidget, SystemMessageWidget, ApprovalWidget,
+    AssistantMessageWidget, ErrorMessageWidget, SystemMessageWidget,
+    ToolCallWidget, ToolResultWidget, UserMessageWidget,
 )
-from app.cli.widgets.sidebar import CliSidebar
 
 
 class ConversationView(Static):
-    """Main conversation panel showing all messages."""
+    """Main conversation panel. Renders one widget per message, incrementally."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._renderedCount: int = 0
+        self._renderedSessionId: str | None = None
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="msg-list")
-        yield Static(id="waiting-dot", classes="hidden")
 
     def on_mount(self) -> None:
-        self.set_interval(0.5, self._refresh)
+        self.refreshMessages()
 
-    def _refresh(self) -> None:
+    def refreshMessages(self) -> None:
+        """Incrementally sync displayed widgets with the current session's messages."""
         sm = getSessionManager()
         cur = sm.current()
-        if cur is None:
-            return
         vs = self.query_one("#msg-list", VerticalScroll)
-        messages = cur.conversation.getMessages()
-        # Count existing widgets vs message count
-        existing = len(list(vs.query("*")))
-        if existing == len(messages):
+
+        # Session switched → full rebuild
+        if cur is None:
+            vs.remove_children()
+            self._renderedCount = 0
+            self._renderedSessionId = None
             return
-        # Rebuild
-        vs.remove_children()
-        for msg in messages:
-            w = self._widgetFor(msg)
-            if w:
-                vs.mount(w)
-        vs.scroll_end(animate=False)
+        if cur.session_id != self._renderedSessionId:
+            vs.remove_children()
+            self._renderedCount = 0
+            self._renderedSessionId = cur.session_id
+
+        messages = cur.conversation.getMessages()
+        # If history shrank (e.g. /clear), rebuild
+        if len(messages) < self._renderedCount:
+            vs.remove_children()
+            self._renderedCount = 0
+
+        # Mount only new messages
+        for msg in messages[self._renderedCount:]:
+            widget = self._widgetFor(msg)
+            if widget is not None:
+                vs.mount(widget)
+        self._renderedCount = len(messages)
+
+        # Auto-scroll to bottom
+        try:
+            vs.scroll_end(animate=False)
+        except Exception:
+            pass
 
     def _widgetFor(self, msg: BaseMessage) -> Any:
         if isinstance(msg, UserMessage):
             return UserMessageWidget(content=msg.content)
-        elif isinstance(msg, AssistantMessage):
+        if isinstance(msg, AssistantMessage):
             return AssistantMessageWidget(content=msg.content)
-        elif isinstance(msg, ToolCallMessage):
-            args_str = str(msg.arguments)
-            return ToolCallWidget(tool_name=msg.tool_name, arguments=args_str)
-        elif isinstance(msg, ToolResultMessage):
+        if isinstance(msg, ToolCallMessage):
+            return ToolCallWidget(tool_name=msg.tool_name, arguments=str(msg.arguments))
+        if isinstance(msg, ToolResultMessage):
             return ToolResultWidget(result=msg.result, is_error=msg.is_error)
-        else:
-            content = msg.content[:80] if msg.content else "[empty]"
-            return SystemMessageWidget(content=content)
+        return SystemMessageWidget(content=msg.content[:120])
 
-    @work(thread=True)
-    async def sendMessage(self, text: str) -> None:
-        """Send message via ChatService."""
-        cs = getChatService()
-        sm = getSessionManager()
+    def appendError(self, text: str) -> None:
+        """Append an error message (used when send fails)."""
+        vs = self.query_one("#msg-list", VerticalScroll)
+        vs.mount(ErrorMessageWidget(content=text))
         try:
-            reply = cs.send(text)
-            self._refresh()
-            # Also refresh sidebar
-            parent = self.cli_sidebar
-            if parent:
-                parent.refresh_all()
-        except Exception as e:
-            vs = self.query_one("#msg-list", VerticalScroll)
-            vs.mount(SystemMessageWidget(content=f"Error: {e}"))
+            vs.scroll_end(animate=False)
+        except Exception:
+            pass
 
-    @property
-    def cli_sidebar(self) -> CliSidebar | None:
-        screen = self.app.screen
-        return screen.query(CliSidebar).first() if hasattr(screen, "query") else None
+    @work(thread=True, exclusive=True, name="send-message")
+    def sendMessage(self, text: str) -> None:
+        """Send a message via ChatService (runs in worker thread)."""
+        app = self.app
+        cs = getChatService()
+        try:
+            app.call_from_thread(self._set_status, "Thinking")
+            reply = cs.send(text)
+            app.call_from_thread(self._after_send)
+        except Exception as exc:
+            app.call_from_thread(self.appendError, f"{exc}")
+            app.call_from_thread(self._set_status, "Error")
+            app.call_from_thread(self._after_send)
+
+    @work(thread=True, exclusive=True, name="send-skill")
+    def sendMessageWithSkill(self, text: str, skill_name: str) -> None:
+        """Send a message with an explicit skill applied."""
+        app = self.app
+        cs = getChatService()
+        try:
+            app.call_from_thread(self._set_status, "Thinking")
+            reply = cs.sendWithSkill(text, skill_name)
+            app.call_from_thread(self._after_send)
+        except Exception as exc:
+            app.call_from_thread(self.appendError, f"{exc}")
+            app.call_from_thread(self._set_status, "Error")
+            app.call_from_thread(self._after_send)
+
+    def _set_status(self, status: str) -> None:
+        try:
+            self.app.setStatus(status)
+        except Exception:
+            pass
+
+    def _after_send(self) -> None:
+        """Refresh conversation + sidebar after a send completes."""
+        self.refreshMessages()
+        try:
+            self.app._refreshSidebar()
+        except Exception:
+            pass
+        # Re-enable input
+        from app.cli.widgets.input_bar import CliInput
+        try:
+            inp = self.screen.query_one(CliInput)
+            inp.enableInput()
+        except Exception:
+            pass
+        self._set_status("Idle")

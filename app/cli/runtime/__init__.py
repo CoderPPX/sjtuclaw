@@ -47,6 +47,7 @@ _workspace_manager: WorkspaceManager | None = None
 _approval_manager: ApprovalManager | None = None
 _chat_service: ChatService | None = None
 _scheduler_manager: SchedulerManager | None = None
+_tool_registry: ToolRegistry | None = None
 _model_name: str = ""
 
 
@@ -54,7 +55,7 @@ def buildRuntime() -> None:
     """Initialize all runtime components once."""
     global _runtime, _session_manager, _memory_store, _skill_registry
     global _workspace_manager, _approval_manager, _chat_service, _scheduler_manager
-    global _model_name
+    global _tool_registry, _model_name
 
     if _runtime is not None:
         return
@@ -70,28 +71,31 @@ def buildRuntime() -> None:
 
     _workspace_manager = WorkspaceManager()
     _approval_manager = ApprovalManager()
-    _approval_manager.interactive = True
+    # TUI mode: non-interactive (async pending). Runtime's interactive input()
+    # has no terminal under Textual, so we use pending mode — approvals are
+    # recorded (viewable via /approval list) and don't block the UI.
+    _approval_manager.interactive = False
 
-    tr = ToolRegistry()
-    tr.register(EchoTool())
-    tr.register(SetWorkspaceTool(_workspace_manager))
-    tr.register(GetWorkspaceTool(_workspace_manager))
-    tr.register(UpdateFileTool(_workspace_manager))
-    tr.register(ShellTool(_workspace_manager))
-    tr.register(DownloadTool(_workspace_manager))
+    _tool_registry = ToolRegistry()
+    _tool_registry.register(EchoTool())
+    _tool_registry.register(SetWorkspaceTool(_workspace_manager))
+    _tool_registry.register(GetWorkspaceTool(_workspace_manager))
+    _tool_registry.register(UpdateFileTool(_workspace_manager))
+    _tool_registry.register(ShellTool(_workspace_manager))
+    _tool_registry.register(DownloadTool(_workspace_manager))
 
     _skill_registry = SkillRegistry()
     cb.setSkillRegistry(_skill_registry)
-    tr.register(SelectSkillTool(_skill_registry))
+    _tool_registry.register(SelectSkillTool(_skill_registry))
 
-    executor = ToolExecutor(tr)
+    executor = ToolExecutor(_tool_registry)
     _session_manager = SessionManager()
     _memory_store = MemoryStore()
 
     _runtime = AgentRuntime(
         session_manager=_session_manager, llm_client=client,
         context_builder=cb, compaction_manager=cm,
-        tool_registry=tr, tool_executor=executor,
+        tool_registry=_tool_registry, tool_executor=executor,
         runtime_config=rc, approval_manager=_approval_manager,
         workspace_manager=_workspace_manager,
     )
@@ -136,3 +140,7 @@ def getSchedulerManager() -> SchedulerManager:
 
 def getModelName() -> str:
     return _model_name
+
+def getToolRegistry() -> ToolRegistry:
+    assert _tool_registry is not None
+    return _tool_registry

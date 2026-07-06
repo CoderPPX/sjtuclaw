@@ -1,25 +1,31 @@
-"""Different message widget types for the conversation."""
+"""Message widgets — one per message type (not all markdown)."""
 
 from __future__ import annotations
 
 from textual.app import ComposeResult
-from textual.widgets import Static, Markdown
 from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, Markdown, Static
 
 
-class UserMessageWidget(Static):
-    """Blue-ish user message bubble."""
+class MsgBase(Vertical):
+    """Base for all message widgets."""
 
+    DEFAULT_CSS = """
+    MsgBase { width: 1fr; margin: 0 0 1 0; padding: 0 1; }
+    """
+
+
+class UserMessageWidget(MsgBase):
     def __init__(self, content: str) -> None:
         super().__init__()
         self._content = content
 
     def compose(self) -> ComposeResult:
-        yield Static(f"[bold]You[/bold]", classes="msg-label user-label")
+        yield Static("You", classes="msg-label user-label")
         yield Static(self._content, classes="msg-content user-content")
 
 
-class AssistantMessageWidget(Static):
+class AssistantMessageWidget(MsgBase):
     """Markdown-rendered assistant message."""
 
     def __init__(self, content: str) -> None:
@@ -27,77 +33,106 @@ class AssistantMessageWidget(Static):
         self._content = content
 
     def compose(self) -> ComposeResult:
-        yield Static("[bold]SJTUClaw[/bold]", classes="msg-label asst-label")
+        yield Static("SJTUClaw", classes="msg-label asst-label")
         yield Markdown(self._content, classes="msg-content asst-content")
 
+    def updateContent(self, content: str) -> None:
+        self._content = content
+        try:
+            self.query_one(Markdown).update(content)
+        except Exception:
+            pass
 
-class StreamingMessageWidget(Static):
-    """Assistant message that updates incrementally."""
+
+class StreamingMessageWidget(MsgBase):
+    """Assistant message updated incrementally during streaming."""
 
     def __init__(self) -> None:
         super().__init__()
         self._text = ""
 
     def compose(self) -> ComposeResult:
-        yield Static("[bold]SJTUClaw[/bold]", classes="msg-label asst-label")
-        yield Markdown(self._text, classes="msg-content asst-content")
+        yield Static("SJTUClaw", classes="msg-label asst-label")
+        yield Markdown("", classes="msg-content asst-content")
 
-    def append(self, text: str) -> None:
+    def appendText(self, text: str) -> None:
         self._text += text
-        md = self.query_one(".asst-content", Markdown)
-        if md:
-            md.update(self._text)
+        try:
+            self.query_one(Markdown).update(self._text)
+        except Exception:
+            pass
+
+    def finalize(self) -> str:
+        return self._text
 
 
-class ToolCallWidget(Static):
-    """Tool call display."""
-
+class ToolCallWidget(MsgBase):
     def __init__(self, tool_name: str, arguments: str) -> None:
         super().__init__()
         self._tool_name = tool_name
         self._arguments = arguments
 
     def compose(self) -> ComposeResult:
-        yield Static(f"🔧 [bold]{self._tool_name}[/bold]({self._arguments})", classes="msg-label tool-label")
+        yield Static(f"🔧 {self._tool_name}", classes="msg-label tool-label")
         yield Static(self._arguments, classes="msg-content tool-content")
 
 
-class ToolResultWidget(Static):
-    """Tool result display."""
-
+class ToolResultWidget(MsgBase):
     def __init__(self, result: str, is_error: bool = False) -> None:
         super().__init__()
         self._result = result
         self._is_error = is_error
 
     def compose(self) -> ComposeResult:
-        label = "📄 [bold]Tool Result[/bold]" if not self._is_error else "⚠️ [bold]Tool Error[/bold]"
+        label = "📄 Observation" if not self._is_error else "⚠️ Tool Error"
         yield Static(label, classes="msg-label tool-label")
-        yield Static(self._result[:500], classes="msg-content tool-content")
+        text = self._result if len(self._result) <= 2000 else self._result[:2000] + "\n…(truncated)"
+        yield Static(text, classes="msg-content tool-content")
 
 
-class ApprovalWidget(Static):
-    """Approval request display."""
+class ApprovalMessageWidget(MsgBase):
+    """Approval request with Approve / Reject buttons."""
 
     def __init__(self, tool_name: str, arguments: str, approval_id: str) -> None:
         super().__init__()
         self._tool_name = tool_name
         self._arguments = arguments
         self._approval_id = approval_id
-        self._approved: bool | None = None
+        self._decided: bool = False
 
     def compose(self) -> ComposeResult:
-        yield Static("🔒 [bold]Approval Required[/bold]", classes="msg-label approval-label")
+        yield Static("🔒 Approval Required", classes="msg-label approval-label")
         yield Static(f"Tool: {self._tool_name}", classes="msg-content approval-content")
-        yield Static(f"Arguments: {self._arguments}", classes="msg-content approval-content")
+        yield Static(f"Args: {self._arguments}", classes="msg-content approval-content")
+        with Horizontal(classes="approval-buttons"):
+            yield Button("Approve [y]", id="btn-approve", variant="success")
+            yield Button("Reject [n]", id="btn-reject", variant="error")
+
+    def markDecided(self, approved: bool) -> None:
+        self._decided = True
+        for b in self.query(Button):
+            b.disabled = True
+        label = "✓ Approved" if approved else "✗ Rejected"
+        try:
+            self.query_one(".approval-label", Static).update(f"🔒 {label}")
+        except Exception:
+            pass
 
 
-class SystemMessageWidget(Static):
-    """System message (memory, summary, errors)."""
-
+class SystemMessageWidget(MsgBase):
     def __init__(self, content: str) -> None:
         super().__init__()
         self._content = content
 
     def compose(self) -> ComposeResult:
         yield Static(f"ℹ️ {self._content}", classes="msg-label system-label")
+
+
+class ErrorMessageWidget(MsgBase):
+    def __init__(self, content: str) -> None:
+        super().__init__()
+        self._content = content
+
+    def compose(self) -> ComposeResult:
+        yield Static("⚠️ Error", classes="msg-label error-label")
+        yield Static(self._content, classes="msg-content error-content")

@@ -7,7 +7,7 @@ from textual.binding import Binding
 from textual.reactive import reactive
 
 from app.cli.screens.main import MainScreen
-from app.cli.runtime import buildRuntime, getSessionManager
+from app.cli.runtime import buildRuntime, getSessionManager, getModelName
 
 
 class SJTUClawApp(App):
@@ -15,18 +15,16 @@ class SJTUClawApp(App):
 
     CSS_PATH = "css/main.tcss"
     TITLE = "SJTUClaw"
-    SUB_TITLE = ""
 
     BINDINGS = [
-        Binding("ctrl+n", "new_session", "New Session"),
-        Binding("ctrl+l", "clear_conversation", "Clear"),
-        Binding("ctrl+c", "quit", "Quit"),
-        Binding("f1", "show_help", "Help"),
-        Binding("ctrl+r", "regenerate", "Regen"),
+        Binding("ctrl+n", "new_session", "New Session", show=True),
+        Binding("ctrl+l", "clear_conversation", "Clear", show=True),
+        Binding("ctrl+r", "regenerate", "Regen", show=True),
+        Binding("f1", "show_help", "Help", show=True),
+        Binding("ctrl+c", "quit", "Quit", show=True),
     ]
 
     SCREENS = {"main": MainScreen}
-    DEFAULT_SCREEN = "main"
 
     status: reactive[str] = reactive("Idle")
 
@@ -36,29 +34,62 @@ class SJTUClawApp(App):
 
     def on_mount(self) -> None:
         self.push_screen("main")
+        self.set_interval(1.0, self._refreshHeader)
 
+    def _refreshHeader(self) -> None:
+        sm = getSessionManager()
+        cur = sm.current()
+        session_name = cur.title if cur else "none"
+        self.sub_title = f"{getModelName()}  |  Session: {session_name}  |  {self.status}"
+
+    def watch_status(self, value: str) -> None:
+        self._refreshHeader()
+
+    # ── Status helper (called by widgets via app.status) ───────────────
+    def setStatus(self, status: str) -> None:
+        self.status = status
+        try:
+            self.screen.query_one("StatusBar").setStatus(status)
+        except Exception:
+            pass
+
+    # ── Actions ─────────────────────────────────────────────────────────
     def action_new_session(self) -> None:
-        getSessionManager().new()
-        self.refresh()
+        sm = getSessionManager()
+        sm.new()
+        self._refreshSidebar()
+        self._refreshConversation()
 
     def action_clear_conversation(self) -> None:
         session = getSessionManager().current()
         if session:
             session.conversation.clear()
-        self.refresh()
+        self._refreshConversation()
 
     def action_show_help(self) -> None:
-        self.notify(
-            "Ctrl+N: New Session\nCtrl+L: Clear\nCtrl+R: Regenerate\nF1: Help\nCtrl+C: Quit",
-            title="Help",
-            timeout=10,
-        )
+        from app.cli.command_registry import loadRuntimeCommands
+        lines = ["[bold]Commands:[/bold]"]
+        for c in loadRuntimeCommands():
+            lines.append(f"  [cyan]/{c.name}[/cyan]  —  {c.description}")
+        lines.append("")
+        lines.append("[bold]Keys:[/bold]  Ctrl+N New  Ctrl+L Clear  Ctrl+R Regen  F1 Help  Ctrl+C Quit")
+        self.notify("\n".join(lines), title="Help", timeout=15)
 
     def action_regenerate(self) -> None:
-        pass  # Not yet supported by runtime
+        self.notify("Regenerate not supported by runtime yet", severity="warning")
 
-    def watch_status(self, value: str) -> None:
-        self.sub_title = value
+    # ── Refresh helpers (call after runtime state changes) ─────────────
+    def _refreshSidebar(self) -> None:
+        try:
+            self.screen.query_one("CliSidebar").refreshAll()
+        except Exception:
+            pass
+
+    def _refreshConversation(self) -> None:
+        try:
+            self.screen.query_one("ConversationView").refreshMessages()
+        except Exception:
+            pass
 
 
 def main() -> None:

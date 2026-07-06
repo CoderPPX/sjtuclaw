@@ -79,6 +79,11 @@ def loadRuntimeCommands() -> list[CommandDefinition]:
             arguments=[{"label": "name", "type": "skill"}],
         ),
         CommandDefinition(
+            name="skill reload",
+            description="Rescan skills/ directory",
+            usage="/skill reload",
+        ),
+        CommandDefinition(
             name="skill",
             description="Run a skill",
             usage="/skill <name> <task>",
@@ -86,12 +91,12 @@ def loadRuntimeCommands() -> list[CommandDefinition]:
         ),
         CommandDefinition(
             name="schedule list",
-            description="List scheduled tasks",
+            description="List scheduled tasks (alias: /scheduler list)",
             usage="/schedule list",
         ),
         CommandDefinition(
             name="schedule create",
-            description="Create a scheduled task",
+            description="Create a scheduled task (alias: /scheduler add)",
             usage="/schedule create <name> <cron> <prompt>",
             arguments=[
                 {"label": "name", "type": "string"},
@@ -101,7 +106,7 @@ def loadRuntimeCommands() -> list[CommandDefinition]:
         ),
         CommandDefinition(
             name="schedule delete",
-            description="Delete a scheduled task",
+            description="Delete a scheduled task (alias: /scheduler remove)",
             usage="/schedule delete <id>",
             arguments=[{"label": "id", "type": "string"}],
         ),
