@@ -32,7 +32,7 @@ from gateway.AttachmentStore import AttachmentStore, AttachmentIndex
 
 GATEWAY_HOST = "127.0.0.1"
 GATEWAY_PORT = 8765
-FRONTEND_PATH = Path(__file__).parent.parent / "webgui" / "index.html"
+FRONTEND_PATH = Path(__file__).parent / "index.html"
 
 
 def buildAgentRuntime() -> tuple[AgentRuntime, SessionManager]:
