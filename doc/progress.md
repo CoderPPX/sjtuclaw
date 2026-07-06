@@ -284,3 +284,48 @@
 - Summary 不包含 ToolCallMessage/ToolResultMessage
 - Agent Loop 最大迭代次数来自 `runtime.json` 的 `max_tool_iterations`
 - 未实现 Gateway、Scheduler、Workspace、Approval、Skill
+
+## Step 6 —— Gateway & External Entry
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `gateway/schemas.py`：Pydantic 请求/响应模型，包括 `ChatRequest`, `ChatResponse`, `SessionCreateRequest`, `SessionUpdateRequest`, `SessionResponse`, `AttachmentResponse`, `ErrorResponse`
+- 创建 `gateway/gateway_server.py`：FastAPI Gateway，`GET /health`, `POST /chat`, session CRUD, attachment upload/list
+- 创建 `gateway/session_api.py`：Session REST API（`GET /sessions`, `POST /sessions`, `GET/PATCH/DELETE /sessions/{id}`）
+- 创建 `gateway/attachment_store.py`：`AttachmentStore`（文件存储）和 `AttachmentIndex`（元数据管理），附件按 session 隔离存储
+- 创建 `gateway/attachment_api.py`：Attachment REST API（`POST/GET/DELETE /attachments`）
+- 创建 `frontend/index.html`：React SPA（Chat UI + Session 管理 + 附件上传），使用 React 18 CDN + Babel standalone
+- 创建 `desktop/app.py`：PyQt6 桌面应用，后台运行 Gateway，嵌入 QWebEngineView 加载 React 前端
+- 安装 `PyQt6-WebEngine` 依赖
+
+### 新增文件
+
+- `gateway/__init__.py`（已有）
+- `gateway/schemas.py`
+- `gateway/gateway_server.py`
+- `gateway/session_api.py`
+- `gateway/attachment_store.py`
+- `gateway/attachment_api.py`
+- `frontend/index.html`
+- `desktop/app.py`
+
+### 验证结果
+
+- `GET /health` → 200 `{"status": "ok"}`
+- `POST /sessions` → 200 创建 session，返回 metadata
+- `POST /chat` → 200 正确调用 AgentRuntime
+- 非法请求 → 422
+- Session 不存在 → 404
+- Attachment 上传/列表/删除 API 正常
+- GUI 架构：PyQt6 + QWebEngineView + React 完整集成
+- Gateway 不直接调用 LLM/Context/Tool，全部通过 AgentRuntime
+- Gateway 长期运行，单次 LLM 失败不退出
+
+### 注意事项
+
+- 所有入口（CLI, GUI, Gateway）复用同一套 AgentRuntime
+- GUI 通过 HTTP 与 Gateway 通信，不直接调用 Runtime
+- Attachment 绑定 Session，不能跨 Session 访问
+- 未实现 Scheduler、Workspace、Approval、Skill
