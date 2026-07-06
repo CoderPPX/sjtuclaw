@@ -225,3 +225,62 @@
 - Summary 属于 Session，不属于 Conversation
 - Recent Turns 保持完整 Turn（User + Assistant 成对）
 - 未实现 Tool Calling、Gateway、Scheduler 等后续功能
+
+## Step 5 —— Provider-Agnostic Tool Calling Runtime
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `agent/runtime/messages.py`：实现统一消息协议，包含 `BaseMessage`、`UserMessage`、`AssistantMessage`、`SystemMessage`、`ToolCallMessage`、`ToolResultMessage`，支持序列化/反序列化
+- 创建 `agent/tools/tool_definition.py`、`tool_call.py`、`tool_result.py`：Provider 无关的 Tool Protocol
+- 创建 `agent/tools/tool.py`：抽象 Tool 基类（`definition` + `execute()`）
+- 创建 `agent/tools/tool_registry.py`：Tool Registry，提供 `register()`、`unregister()`、`get()`、`definitions()`
+- 创建 `agent/tools/tool_executor.py`：Tool Executor，处理 Tool 不存在/崩溃为 error result
+- 创建 `agent/providers/adapter.py`、`openai_adapter.py`、`anthropic_adapter.py`：Provider Adapter 层，统一接口 `buildRequest()` + `parseResponse()`
+- 创建 `agent/runtime/chat_response.py`：`ChatResponse` 数据结构（assistant_message + tool_calls + stop_reason）
+- 创建 `agent/runtime/agent_runtime.py`：`AgentRuntime`，唯一入口 `run(session_id, user_message) → str`，含 Agent Loop
+- 升级 `agent/runtime/conversation.py`：内部存储从 dict 升级为 Protocol Message，新增 `addMessage()` / `getMessages()`，保留 `appendUser()`/`appendAssistant()` 兼容
+- 升级 `agent/providers/llm_client.py`：新增 `chat(messages, tool_definitions) → ChatResponse`，保留 `chatDict()` 兼容
+- 升级 `agent/runtime/chat_service.py`：委托 AgentRuntime 处理所有聊天
+- 升级 `agent/context/context_builder.py`：build() 返回 `list[BaseMessage]`
+- 升级 `agent/context/summarizer.py`：过滤 ToolCallMessage/ToolResultMessage
+- 升级 `agent/context/compaction_manager.py`：支持 BaseMessage 列表
+- 升级 `agent/context/token_estimator.py`：支持 BaseMessage 列表
+- 升级 `agent/sessions/session_store.py`：序列化为 Protocol Message 格式
+- 升级 `agent/context/runtime_config.py`：新增 `max_tool_iterations`
+- 升级 `config/runtime.json`：新增 `max_tool_iterations: 10`
+- 升级 `main.py`：注册 EchoTool，接入 AgentRuntime，新增 `/tools` 命令
+
+### 新增文件（15 个）
+
+- `agent/runtime/messages.py`
+- `agent/runtime/agent_runtime.py`
+- `agent/runtime/chat_response.py`
+- `agent/tools/tool.py`
+- `agent/tools/tool_definition.py`
+- `agent/tools/tool_call.py`
+- `agent/tools/tool_result.py`
+- `agent/tools/tool_registry.py`
+- `agent/tools/tool_executor.py`
+- `agent/providers/adapter.py`
+- `agent/providers/openai_adapter.py`
+- `agent/providers/anthropic_adapter.py`
+
+### 验证结果
+
+- Runtime Message Protocol 全类型正常，序列化/反序列化正确
+- Tool Registry 注册/卸载/查询正常，definitions() 返回 ToolDefinition
+- ToolExecutor 正确执行、Tool 不存在返回 error、Tool 崩溃返回 error
+- OpenAIAdapter 和 AnthropicAdapter 正确转换 messages 和 tools
+- Real API 测试通过：DeepSeek + AnthropicAdapter 正常对话
+- Real Tool 调用通过：AgentRuntime → echo tool → tool result → final assistant 完整链路
+- `/tools` CLI 命令列出已注册工具
+
+### 注意事项
+
+- Runtime 不依赖 OpenAI/Anthropic SDK，全部通过 Adapter 转换
+- Conversation 永远保存 Protocol Messages，不保存 Provider Messages
+- Summary 不包含 ToolCallMessage/ToolResultMessage
+- Agent Loop 最大迭代次数来自 `runtime.json` 的 `max_tool_iterations`
+- 未实现 Gateway、Scheduler、Workspace、Approval、Skill

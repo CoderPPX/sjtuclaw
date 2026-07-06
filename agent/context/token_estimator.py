@@ -1,3 +1,6 @@
+from agent.runtime.messages import BaseMessage
+
+
 class TokenEstimator:
     """Estimates token count for a list of messages without calling LLM.
 
@@ -6,29 +9,38 @@ class TokenEstimator:
     This can be replaced with tiktoken or a more accurate method later.
     """
 
-    def estimate(self, messages: list[dict]) -> int:
+    def estimate(self, messages: list[BaseMessage]) -> int:
         """Estimate the total token count for a list of messages.
 
         Args:
-            messages: A list of message dicts with 'role' and 'content' keys.
+            messages: A list of BaseMessage objects.
 
         Returns:
             Estimated token count as an integer.
         """
         total_chars = 0
         for msg in messages:
-            role = msg.get("role", "")
-            content = msg.get("content", "")
+            total_chars += len(msg.role) + 4
+            content = msg.content
             if isinstance(content, str):
-                total_chars += len(role) + 4  # role overhead
                 total_chars += self._charWeight(content)
             elif isinstance(content, list):
-                # For content that might be a list of blocks
                 for block in content:
                     if isinstance(block, dict):
                         text = block.get("text", "")
                         total_chars += self._charWeight(text)
 
+        return max(1, total_chars // 4)
+
+    def estimateDicts(self, messages: list[dict]) -> int:
+        """Legacy: estimate using dict messages."""
+        total_chars = 0
+        for msg in messages:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            total_chars += len(role) + 4
+            if isinstance(content, str):
+                total_chars += self._charWeight(content)
         return max(1, total_chars // 4)
 
     def _charWeight(self, text: str) -> int:

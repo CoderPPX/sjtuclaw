@@ -1,4 +1,8 @@
 from agent.providers.llm_client import LLMClient, LLMError
+from agent.runtime.messages import (
+    BaseMessage, SystemMessage, UserMessage, AssistantMessage,
+    ToolCallMessage, ToolResultMessage,
+)
 
 
 SUMMARIZE_PROMPT = """请你对以下对话历史进行摘要总结。
@@ -18,12 +22,12 @@ class Summarizer:
     def __init__(self, llm_client: LLMClient) -> None:
         self._llm_client = llm_client
 
-    def summarize(self, current_summary: str, old_turns: list[dict]) -> str:
+    def summarize(self, current_summary: str, old_turns: list[BaseMessage]) -> str:
         """Generate a new summary from current summary and old turns.
 
         Args:
             current_summary: The existing summary text (may be empty).
-            old_turns: The conversation turns to summarize.
+            old_turns: The conversation turns to summarize as BaseMessage objects.
 
         Returns:
             The new summary text.
@@ -31,34 +35,42 @@ class Summarizer:
         Raises:
             LLMError: If the LLM summarization fails.
         """
-        messages: list[dict] = [
-            {"role": "system", "content": SUMMARIZE_PROMPT},
+        # Filter out tool messages from old turns
+        filtered_turns = [
+            m for m in old_turns
+            if not isinstance(m, (ToolCallMessage, ToolResultMessage))
         ]
 
+        # Build summary request using internal messages
+        messages: list[BaseMessage] = [
+            SystemMessage(content=SUMMARIZE_PROMPT),
+        ]
+
+        formatted = self._formatTurns(filtered_turns)
         if current_summary:
-            messages.append({
-                "role": "user",
-                "content": f"已有摘要：\n{current_summary}\n\n新增对话：\n{self._formatTurns(old_turns)}",
-            })
+            messages.append(UserMessage(
+                content=f"已有摘要：\n{current_summary}\n\n新增对话：\n{formatted}"
+            ))
         else:
-            messages.append({
-                "role": "user",
-                "content": f"对话历史：\n{self._formatTurns(old_turns)}",
-            })
+            messages.append(UserMessage(
+                content=f"对话历史：\n{formatted}"
+            ))
 
         try:
-            return self._llm_client.chat(messages)
+            response = self._llm_client.chat(messages)
+            return response.assistant_message
         except LLMError:
             raise
 
-    def _formatTurns(self, turns: list[dict]) -> str:
+    def _formatTurns(self, turns: list[BaseMessage]) -> str:
         """Format conversation turns as readable text."""
         lines = []
         for msg in turns:
-            role = msg.get("role", "unknown")
-            content = msg.get("content", "")
-            if isinstance(content, str):
-                lines.append(f"[{role}] {content}")
-            else:
-                lines.append(f"[{role}] <complex content>")
+            content = msg.content
+            if isinstance(content, str) and content:
+                lines.append(f"[{msg.role}] {content}")
+            elif isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and "text" in block:
+                        lines.append(f"[{msg.role}] {block['text']}")
         return "\n".join(lines)

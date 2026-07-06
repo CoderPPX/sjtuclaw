@@ -3,6 +3,10 @@ from pathlib import Path
 from agent.sessions.session import Session
 from agent.memory.memory_store import MemoryStore
 from agent.context.runtime_config import RuntimeConfig
+from agent.runtime.messages import (
+    BaseMessage, SystemMessage, UserMessage, AssistantMessage,
+    ToolCallMessage, ToolResultMessage,
+)
 
 
 SYSTEM_PROMPT_PATH = Path("config/system_prompt.md")
@@ -20,6 +24,7 @@ class ContextBuilder:
     Output order: System Prompt → Soul → Memory → Summary → Recent Turns.
     Recent Turns are the last N complete turns (N from runtime config).
     Turns compacted into Summary are excluded from the output.
+    Returns internal BaseMessage objects for use with ProviderAdapter.
     """
 
     def __init__(self, runtime_config: RuntimeConfig) -> None:
@@ -36,35 +41,29 @@ class ContextBuilder:
         except OSError as e:
             raise ContextBuildError(f"Failed to read {name}: {e}")
 
-    def build(self, session: Session) -> list[dict]:
+    def build(self, session: Session) -> list[BaseMessage]:
         """Build the complete message list for an LLM request.
 
-        Output order: System Prompt → Soul → Memory → Summary → Recent Turns.
-        Recent Turns are complete (user + assistant pairs).
-
-        Args:
-            session: The session to build context for.
-
-        Returns:
-            A list of message dicts.
+        Returns a list of internal BaseMessage objects, which can be
+        converted to provider format by ProviderAdapter.
         """
-        messages: list[dict] = []
+        messages: list[BaseMessage] = []
 
         # System prompt and soul
-        messages.append({"role": "system", "content": self._system_prompt})
-        messages.append({"role": "system", "content": self._soul})
+        messages.append(SystemMessage(content=self._system_prompt))
+        messages.append(SystemMessage(content=self._soul))
 
         # Memory entries
         memories = self._memory_store.list()
         for mem in memories:
-            messages.append({"role": "system", "content": f"[Memory] {mem.content}"})
+            messages.append(SystemMessage(content=f"[Memory] {mem.content}"))
 
         # Summary (if available)
         if session.summary and not session.summary.is_empty:
-            messages.append({"role": "system", "content": f"[Summary] {session.summary.content}"})
+            messages.append(SystemMessage(content=f"[Summary] {session.summary.content}"))
 
         # Recent Turns (from compacted_up_to onwards, limited to keep_recent_turns)
-        all_msgs = session.conversation.messages()
+        all_msgs = session.conversation.getMessages()
         compacted_up_to = session.compacted_up_to
         uncompacted = all_msgs[compacted_up_to:]
 

@@ -3,6 +3,7 @@ from agent.context.summary import Summary
 from agent.context.summarizer import Summarizer
 from agent.context.token_estimator import TokenEstimator
 from agent.context.runtime_config import RuntimeConfig
+from agent.runtime.messages import BaseMessage, ToolCallMessage, ToolResultMessage
 from agent.providers.llm_client import LLMError
 
 
@@ -30,13 +31,14 @@ class CompactionManager:
     def compactIfNeeded(
         self,
         session: Session,
-        context_messages: list[dict],
+        context_messages: list[BaseMessage],
     ) -> None:
         """Check token count and compact if necessary.
 
         Args:
             session: The session to compact.
-            context_messages: The full context messages to check token count on.
+            context_messages: The full context BaseMessage list to check
+                token count on.
 
         Note:
             Conversation history is never physically deleted. Only the
@@ -45,14 +47,13 @@ class CompactionManager:
         threshold = self._runtime_config.context_compaction_threshold
         keep_turns = self._runtime_config.keep_recent_turns
 
-        # Keep compacting in batches until under threshold
         max_iterations = 10
         for _ in range(max_iterations):
             estimated = self._token_estimator.estimate(context_messages)
             if estimated <= threshold:
                 break
 
-            old_turns, _ = self._selectTurnsForCompaction(
+            old_turns = self._selectTurnsForCompaction(
                 session, keep_turns, context_messages
             )
             if not old_turns:
@@ -62,57 +63,44 @@ class CompactionManager:
             try:
                 new_content = self._summarizer.summarize(current_content, old_turns)
             except LLMError:
-                # Summary failed; keep old state, try again next time
                 break
 
-            # Update summary
             if session.summary is None:
                 session.summary = Summary(content=new_content)
             else:
                 session.summary.content = new_content
 
-            # Mark old turns as compacted (advance the pointer)
-            session.compacted_up_to = len(old_turns)
-
-            # Rebuild context_messages for re-check
+            session.compacted_up_to += len(old_turns)
             context_messages = self._buildCompactedContext(session)
 
     def _selectTurnsForCompaction(
         self,
         session: Session,
         keep_turns: int,
-        context_messages: list[dict],
-    ) -> tuple[list[dict], list[dict]]:
-        """Select old turns for compaction and return (old_turns, recent_turns).
+        context_messages: list[BaseMessage],
+    ) -> list[BaseMessage]:
+        """Select old turns for compaction that haven't been compacted yet.
 
-        Old turns are those outside the recent window that haven't been
-        compacted yet. Returns empty old_turns if nothing to compact.
+        Returns empty list if nothing to compact.
         """
-        conversation = session.conversation
-        all_msgs = conversation.messages()
+        all_msgs = session.conversation.getMessages()
         compacted_up_to = session.compacted_up_to
-
-        # Uncompacted messages
         uncompacted = all_msgs[compacted_up_to:]
 
-        # Determine recent window size (in messages, not turns)
         recent_msg_count = keep_turns * 2
 
         if len(uncompacted) <= recent_msg_count:
-            return [], uncompacted
+            return []
 
         old = uncompacted[:len(uncompacted) - recent_msg_count]
-        recent = uncompacted[len(uncompacted) - recent_msg_count:]
-        return old, recent
+        return old
 
-    def _buildCompactedContext(self, session: Session) -> list[dict]:
+    def _buildCompactedContext(self, session: Session) -> list[BaseMessage]:
         """Build a compacted context view for token estimation."""
-        messages: list[dict] = []
+        from agent.runtime.messages import SystemMessage
+        messages: list[BaseMessage] = []
         if session.summary and not session.summary.is_empty:
-            messages.append({
-                "role": "system",
-                "content": f"[Summary] {session.summary.content}",
-            })
-        uncompacted = session.conversation.messages()[session.compacted_up_to:]
+            messages.append(SystemMessage(content=f"[Summary] {session.summary.content}"))
+        uncompacted = session.conversation.getMessages()[session.compacted_up_to:]
         messages.extend(uncompacted)
         return messages

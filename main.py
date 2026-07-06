@@ -9,7 +9,43 @@ from agent.context.token_estimator import TokenEstimator
 from agent.context.summarizer import Summarizer
 from agent.context.compaction_manager import CompactionManager
 from agent.memory.memory_store import MemoryStore
+from agent.tools.tool_registry import ToolRegistry
+from agent.tools.tool_executor import ToolExecutor
+from agent.tools.tool import Tool
+from agent.tools.tool_definition import ToolDefinition
+from agent.tools.tool_call import ToolCall
+from agent.tools.tool_result import ToolResult
+from agent.runtime.agent_runtime import AgentRuntime
 from agent.runtime.chat_service import ChatService
+
+
+class EchoTool(Tool):
+    """Simple echo tool for testing."""
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="echo",
+            description="Echo back the input text",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "The text to echo",
+                    },
+                },
+                "required": ["text"],
+            },
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        text = tool_call.arguments.get("text", "")
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="echo",
+            result=text,
+        )
 
 
 def handleSessionCommand(args: str, session_manager: SessionManager) -> bool:
@@ -88,6 +124,17 @@ def handleMemoryCommand(args: str, memory_store: MemoryStore) -> bool:
     return False
 
 
+def handleToolsCommand(tool_registry: ToolRegistry) -> None:
+    """List all registered tools."""
+    tools = tool_registry.listAll()
+    if not tools:
+        print("No tools registered.")
+    else:
+        for t in tools:
+            d = t.definition
+            print(f"  {d.name}: {d.description}")
+
+
 def main() -> None:
     try:
         config = loadModel()
@@ -117,9 +164,26 @@ def main() -> None:
     summarizer = Summarizer(client)
     compaction_manager = CompactionManager(summarizer, token_estimator, runtime_config)
 
+    # Set up tools
+    tool_registry = ToolRegistry()
+    tool_registry.register(EchoTool())
+
+    tool_executor = ToolExecutor(tool_registry)
+
     session_manager = SessionManager()
     memory_store = MemoryStore()
-    chat_service = ChatService(session_manager, client, context_builder, compaction_manager)
+
+    agent_runtime = AgentRuntime(
+        session_manager=session_manager,
+        llm_client=client,
+        context_builder=context_builder,
+        compaction_manager=compaction_manager,
+        tool_registry=tool_registry,
+        tool_executor=tool_executor,
+        runtime_config=runtime_config,
+    )
+
+    chat_service = ChatService(session_manager, agent_runtime)
 
     while True:
         try:
@@ -144,6 +208,10 @@ def main() -> None:
 
         if text.startswith("/memory"):
             handleMemoryCommand(text[len("/memory"):], memory_store)
+            continue
+
+        if text == "/tools":
+            handleToolsCommand(tool_registry)
             continue
 
         try:

@@ -48,6 +48,13 @@ class RuntimeConfig:
             )
         self._keep_recent_turns = keep
 
+        max_iter = data.get("max_tool_iterations", 10)
+        if not isinstance(max_iter, int) or max_iter < 1:
+            raise RuntimeConfigError(
+                f"'max_tool_iterations' must be a positive integer"
+            )
+        self._max_tool_iterations = max_iter
+
     @property
     def context_compaction_threshold(self) -> int:
         return self._context_compaction_threshold
@@ -55,3 +62,7 @@ class RuntimeConfig:
     @property
     def keep_recent_turns(self) -> int:
         return self._keep_recent_turns
+
+    @property
+    def max_tool_iterations(self) -> int:
+        return self._max_tool_iterations

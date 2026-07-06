@@ -4,6 +4,7 @@ from pathlib import Path
 
 from agent.sessions.session import Session
 from agent.context.summary import Summary
+from agent.runtime.messages import BaseMessage
 
 
 SESSION_DIR = Path("data/sessions")
@@ -31,10 +32,7 @@ class SessionStore:
         data: dict = {
             "session_id": session.session_id,
             "title": session.title,
-            "messages": [
-                {"role": m["role"], "content": m["content"]}
-                for m in session.conversation.messages()
-            ],
+            "messages": [m.toDict() for m in session.conversation.getMessages()],
             "created_at": session.created_at.isoformat(),
             "updated_at": session.updated_at.isoformat(),
             "compacted_up_to": session.compacted_up_to,
@@ -74,11 +72,10 @@ class SessionStore:
             compacted_up_to=compacted_up_to,
         )
 
-        for msg in data.get("messages", []):
-            if msg["role"] == "user":
-                session.conversation.appendUser(msg["content"])
-            elif msg["role"] == "assistant":
-                session.conversation.appendAssistant(msg["content"])
+        # Load messages as Protocol Messages
+        for msg_data in data.get("messages", []):
+            msg = BaseMessage.fromDict(msg_data)
+            session.conversation.addMessage(msg)
 
         # Restore summary if present
         summary_data = data.get("summary")
