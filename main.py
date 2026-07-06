@@ -2,8 +2,53 @@ import sys
 
 from agent.providers.model_loader import loadModel, ModelLoadError
 from agent.providers.llm_client import LLMClient, LLMError
-from agent.runtime.conversation import Conversation
+from agent.sessions.session_manager import SessionManager
 from agent.runtime.chat_service import ChatService
+
+
+def handleSessionCommand(args: str, session_manager: SessionManager) -> bool:
+    """Handle /session commands. Returns True if handled."""
+    parts = args.strip().split()
+    if not parts:
+        return False
+
+    cmd = parts[0]
+
+    if cmd == "new":
+        session = session_manager.new()
+        print(f"Created session: {session.session_id[:8]} ({session.title})")
+        return True
+
+    elif cmd == "list":
+        for s in session_manager.list():
+            marker = " ← current" if s.session_id == session_manager.current().session_id else ""
+            print(f"  {s.session_id[:8]} {s.title}{marker}")
+        return True
+
+    elif cmd == "switch" and len(parts) >= 2:
+        session = session_manager.switch(parts[1])
+        if session:
+            print(f"Switched to session: {session.session_id[:8]} ({session.title})")
+        else:
+            print(f"Session not found: {parts[1]}")
+        return True
+
+    elif cmd == "rename" and len(parts) >= 3:
+        if session_manager.rename(parts[1], " ".join(parts[2:])):
+            print(f"Session renamed.")
+        else:
+            print(f"Session not found: {parts[1]}")
+        return True
+
+    elif cmd == "delete" and len(parts) >= 2:
+        if session_manager.delete(parts[1]):
+            current = session_manager.current()
+            print(f"Session deleted. Current: {current.session_id[:8]} ({current.title})")
+        else:
+            print(f"Session not found: {parts[1]}")
+        return True
+
+    return False
 
 
 def main() -> None:
@@ -19,8 +64,8 @@ def main() -> None:
         print(f"Failed to initialize LLM client: {e}", file=sys.stderr)
         sys.exit(1)
 
-    conversation = Conversation()
-    chat_service = ChatService(conversation, client)
+    session_manager = SessionManager()
+    chat_service = ChatService(session_manager, client)
 
     while True:
         try:
@@ -29,15 +74,22 @@ def main() -> None:
             print()
             break
 
-        if user_input.strip() == "/exit":
+        text = user_input.strip()
+
+        if text == "/exit":
+            session_manager.saveAll()
             print("bye.")
             break
 
-        if not user_input.strip():
+        if not text:
+            continue
+
+        if text.startswith("/session"):
+            handleSessionCommand(text[len("/session"):], session_manager)
             continue
 
         try:
-            reply = chat_service.send(user_input)
+            reply = chat_service.send(text)
             print(f"Assistant> {reply}")
         except LLMError as e:
             print(f"LLM request failed: {e}", file=sys.stderr)

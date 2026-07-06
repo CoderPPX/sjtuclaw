@@ -104,3 +104,37 @@
 - Conversation 仅存在内存，程序退出后历史丢失
 - 未实现 Session、Memory、Tool 等后续功能
 - 依赖关系：main → ChatService → Conversation → LLMClient，无反向依赖
+
+## Step 2 —— 多 Session 与持久化
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `agent/sessions/session.py`：定义 `Session`，包含 `session_id`、`title`、`conversation`、`created_at`、`updated_at`
+- 创建 `agent/sessions/session_store.py`：实现 `SessionStore`，负责 JSON 持久化，一份 Session 一个文件存储在 `data/sessions/`
+- 创建 `agent/sessions/session_manager.py`：实现 `SessionManager`，负责 session 创建、切换、重命名、删除，内部维护当前 session，启动时自动加载磁盘 session
+- 修改 `agent/runtime/chat_service.py`：从直接使用 `Conversation` 改为通过 `SessionManager` 获取当前 session 的 conversation
+- 修改 `main.py`：新增 `/session new`、`/session list`、`/session switch <id>`、`/session rename <id> <title>`、`/session delete <id>` 命令，退出时自动保存所有 session，启动时自动恢复
+
+### 新增文件
+
+- `agent/sessions/session.py`
+- `agent/sessions/session_store.py`
+- `agent/sessions/session_manager.py`
+
+### 验证结果
+
+- Session 创建、字段完整
+- Session JSON 持久化、重启恢复正常
+- 多 Session 历史隔离
+- Session 命令全部 CLI 处理，不调用 LLM
+- JSON 损坏时提示 `Invalid session file.`，不影响其它 session
+- 切换 session 后历史隔离正确
+
+### 注意事项
+
+- 未修改 Conversation、LLMClient 接口
+- 未实现 Context Builder、Memory、Soul 等后续功能
+- Session 不负责 JSON 读写，Store 不负责切换，Manager 不负责 LLM
+- 程序退出时调用 `session_manager.saveAll()` 确保所有 session 持久化
