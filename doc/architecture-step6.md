@@ -37,7 +37,7 @@ gateway/
 ├── AttachmentRouter.py       # Attachment REST API
 └── AttachmentStore.py     # 文件存储 + 元数据索引
 
-frontend/
+app/webgui/
 └── index.html              # React SPA（Session 管理 + Chat + 附件上传）
 
 desktop/

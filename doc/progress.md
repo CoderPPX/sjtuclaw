@@ -12,7 +12,7 @@
 - 执行 `pip install -r requirements.txt`，所有依赖安装成功
 - 创建 `config/.gitkeep`（确保 config 目录被 Git 跟踪）
 - 创建 `config/models.example.json` 作为配置模板，所有 api_key 均为空字符串
-- 创建完整工程目录结构：agent/（含 runtime, providers, context, sessions, memory, tools, scheduler, workspace, approval, skills）、gateway/、cli/、desktop/、frontend/、tests/、scripts/、data/（含 attachments, downloads, workspace）、logs/、docs/
+- 创建完整工程目录结构：agent/（含 runtime, providers, context, sessions, memory, tools, scheduler, workspace, approval, skills）、gateway/、cli/、desktop/、app/webgui/、tests/、scripts/、data/（含 attachments, downloads, workspace）、logs/、docs/
 - 所有 Python 包目录均创建空的 `__init__.py`
 
 ### 新增文件
@@ -296,8 +296,8 @@
 - 创建 `gateway/SessionRouter.py`：Session REST API（`GET /sessions`, `POST /sessions`, `GET/PATCH/DELETE /sessions/{id}`）
 - 创建 `gateway/AttachmentStore.py`：`AttachmentStore`（文件存储）和 `AttachmentIndex`（元数据管理），附件按 session 隔离存储
 - 创建 `gateway/AttachmentRouter.py`：Attachment REST API（`POST/GET/DELETE /attachments`）
-- 创建 `frontend/index.html`：React SPA（Chat UI + Session 管理 + 附件上传），使用 React 18 CDN + Babel standalone
-- 创建 `desktop/DesktopApp.py`：PyQt6 桌面应用，后台运行 Gateway，嵌入 QWebEngineView 加载 React 前端
+- 创建 `app/webgui/index.html`：React SPA（Chat UI + Session 管理 + 附件上传），使用 React 18 CDN + Babel standalone
+- 创建 `app/desktop/DesktopApp.py`：PyQt6 桌面应用，后台运行 Gateway，嵌入 QWebEngineView 加载 React 前端
 - 安装 `PyQt6-WebEngine` 依赖
 
 ### 新增文件
@@ -308,8 +308,8 @@
 - `gateway/SessionRouter.py`
 - `gateway/AttachmentStore.py`
 - `gateway/AttachmentRouter.py`
-- `frontend/index.html`
-- `desktop/DesktopApp.py`
+- `app/webgui/index.html`
+- `app/desktop/DesktopApp.py`
 
 ### 验证结果
 

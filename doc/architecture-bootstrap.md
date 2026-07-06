@@ -22,7 +22,7 @@ sjtuclaw/
 ├── gateway/                  # HTTP Gateway（FastAPI）
 ├── cli/                      # 命令行界面
 ├── desktop/                  # 桌面应用
-├── frontend/                 # 前端资源
+├── app/webgui/                 # 前端资源
 ├── tests/                    # 测试
 ├── scripts/                  # 脚本
 ├── config/                   # 配置文件（模板）
