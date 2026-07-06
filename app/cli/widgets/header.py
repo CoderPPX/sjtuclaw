@@ -14,7 +14,6 @@ class CliHeader(Static):
 
     def compose(self) -> ComposeResult:
         self._model = getModelName()
-        self._update_content()
         yield Static(id="header-text")
 
     def _update_content(self) -> None:
@@ -26,4 +25,5 @@ class CliHeader(Static):
         )
 
     def on_mount(self) -> None:
+        self._update_content()
         self.set_interval(1.0, self._update_content)
