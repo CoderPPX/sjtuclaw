@@ -3,6 +3,7 @@ from datetime import datetime
 from pathlib import Path
 
 from agent.sessions.session import Session
+from agent.context.summary import Summary
 
 
 SESSION_DIR = Path("data/sessions")
@@ -27,7 +28,7 @@ class SessionStore:
 
     def save(self, session: Session) -> None:
         """Save a session to disk."""
-        data = {
+        data: dict = {
             "session_id": session.session_id,
             "title": session.title,
             "messages": [
@@ -36,7 +37,15 @@ class SessionStore:
             ],
             "created_at": session.created_at.isoformat(),
             "updated_at": session.updated_at.isoformat(),
+            "compacted_up_to": session.compacted_up_to,
         }
+
+        if session.summary is not None and not session.summary.is_empty:
+            data["summary"] = {
+                "content": session.summary.content,
+                "updated_at": session.summary.updated_at.isoformat(),
+            }
+
         path = self._sessionPath(session.session_id)
         try:
             path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
@@ -58,15 +67,27 @@ class SessionStore:
         except json.JSONDecodeError as e:
             raise SessionStoreError(f"Invalid session file: {e}")
 
+        compacted_up_to = data.get("compacted_up_to", 0)
         session = Session(
             session_id=data["session_id"],
             title=data.get("title", "Default"),
+            compacted_up_to=compacted_up_to,
         )
+
         for msg in data.get("messages", []):
             if msg["role"] == "user":
                 session.conversation.appendUser(msg["content"])
             elif msg["role"] == "assistant":
                 session.conversation.appendAssistant(msg["content"])
+
+        # Restore summary if present
+        summary_data = data.get("summary")
+        if summary_data:
+            updated_at = datetime.fromisoformat(summary_data["updated_at"])
+            session.summary = Summary(
+                content=summary_data["content"],
+                updated_at=updated_at,
+            )
 
         return session
 

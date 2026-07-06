@@ -4,6 +4,10 @@ from agent.providers.model_loader import loadModel, ModelLoadError
 from agent.providers.llm_client import LLMClient, LLMError
 from agent.sessions.session_manager import SessionManager
 from agent.context.context_builder import ContextBuilder, ContextBuildError
+from agent.context.runtime_config import RuntimeConfig, RuntimeConfigError
+from agent.context.token_estimator import TokenEstimator
+from agent.context.summarizer import Summarizer
+from agent.context.compaction_manager import CompactionManager
 from agent.memory.memory_store import MemoryStore
 from agent.runtime.chat_service import ChatService
 
@@ -98,14 +102,24 @@ def main() -> None:
         sys.exit(1)
 
     try:
-        context_builder = ContextBuilder()
+        runtime_config = RuntimeConfig()
+    except RuntimeConfigError as e:
+        print(f"Runtime configuration error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        context_builder = ContextBuilder(runtime_config)
     except ContextBuildError as e:
         print(f"Context configuration error: {e}", file=sys.stderr)
         sys.exit(1)
 
+    token_estimator = TokenEstimator()
+    summarizer = Summarizer(client)
+    compaction_manager = CompactionManager(summarizer, token_estimator, runtime_config)
+
     session_manager = SessionManager()
     memory_store = MemoryStore()
-    chat_service = ChatService(session_manager, client, context_builder)
+    chat_service = ChatService(session_manager, client, context_builder, compaction_manager)
 
     while True:
         try:

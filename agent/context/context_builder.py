@@ -2,6 +2,7 @@ from pathlib import Path
 
 from agent.sessions.session import Session
 from agent.memory.memory_store import MemoryStore
+from agent.context.runtime_config import RuntimeConfig
 
 
 SYSTEM_PROMPT_PATH = Path("config/system_prompt.md")
@@ -16,13 +17,16 @@ class ContextBuildError(Exception):
 class ContextBuilder:
     """Builds the full message context for LLM requests.
 
-    Output order: System Prompt → Soul → Memory → Conversation messages.
+    Output order: System Prompt → Soul → Memory → Summary → Recent Turns.
+    Recent Turns are the last N complete turns (N from runtime config).
+    Turns compacted into Summary are excluded from the output.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, runtime_config: RuntimeConfig) -> None:
         self._system_prompt = self._loadFile(SYSTEM_PROMPT_PATH, "system_prompt.md")
         self._soul = self._loadFile(SOUL_PATH, "soul.md")
         self._memory_store = MemoryStore()
+        self._runtime_config = runtime_config
 
     def _loadFile(self, path: Path, name: str) -> str:
         if not path.exists():
@@ -35,12 +39,14 @@ class ContextBuilder:
     def build(self, session: Session) -> list[dict]:
         """Build the complete message list for an LLM request.
 
+        Output order: System Prompt → Soul → Memory → Summary → Recent Turns.
+        Recent Turns are complete (user + assistant pairs).
+
         Args:
             session: The session to build context for.
 
         Returns:
-            A list of message dicts in order: system prompt, soul,
-            memory entries, conversation history.
+            A list of message dicts.
         """
         messages: list[dict] = []
 
@@ -53,7 +59,23 @@ class ContextBuilder:
         for mem in memories:
             messages.append({"role": "system", "content": f"[Memory] {mem.content}"})
 
-        # Conversation messages
-        messages.extend(session.conversation.messages())
+        # Summary (if available)
+        if session.summary and not session.summary.is_empty:
+            messages.append({"role": "system", "content": f"[Summary] {session.summary.content}"})
+
+        # Recent Turns (from compacted_up_to onwards, limited to keep_recent_turns)
+        all_msgs = session.conversation.messages()
+        compacted_up_to = session.compacted_up_to
+        uncompacted = all_msgs[compacted_up_to:]
+
+        keep_turns = self._runtime_config.keep_recent_turns
+        recent_msg_count = keep_turns * 2
+
+        if len(uncompacted) > recent_msg_count:
+            recent = uncompacted[-recent_msg_count:]
+        else:
+            recent = uncompacted
+
+        messages.extend(recent)
 
         return messages

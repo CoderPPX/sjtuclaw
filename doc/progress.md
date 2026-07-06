@@ -176,3 +176,52 @@
 - Memory 跨 Session 共享，不属于某个 Session
 - 未实现 Summary、Compaction、Tool 等后续功能
 - 依赖关系：main → ChatService → ContextBuilder → SessionManager → MemoryStore → Session → Conversation → LLMClient
+
+## Step 4 —— Token-based Context Compaction
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `agent/context/summary.py`：定义 `Summary`，包含 `content`、`updated_at`，属于 Session 不属于 Conversation
+- 创建 `agent/context/runtime_config.py`：读取 `config/runtime.json`，提供 `context_compaction_threshold` 和 `keep_recent_turns`，缺失抛出异常
+- 创建 `agent/context/token_estimator.py`：实现 `TokenEstimator`，通过字符数近似估算 token，不调用 LLM
+- 创建 `agent/context/summarizer.py`：实现 `Summarizer`，调用 LLM 生成/更新摘要，忽略 tool 内容
+- 创建 `agent/context/compaction_manager.py`：实现 `CompactionManager`，负责 token 估算、增量压缩、更新 Summary、迭代直到低于阈值。Conversation 不删除任何消息
+- 创建 `config/runtime.json`：包含 `context_compaction_threshold: 4000` 和 `keep_recent_turns: 8`
+- 修改 `agent/sessions/session.py`：新增 `summary` 属性和 `compacted_up_to` 属性
+- 修改 `agent/sessions/session_store.py`：增加 Summary 的序列化/反序列化
+- 修改 `agent/context/context_builder.py`：输出顺序改为 System → Soul → Memory → Summary → Recent Turns（最近 N 个完整 Turn）
+- 修改 `agent/runtime/chat_service.py`：发送请求前调用 CompactionManager.compactIfNeeded()
+- 修改 `main.py`：接入 RuntimeConfig、TokenEstimator、Summarizer、CompactionManager
+
+### 新增/修改文件
+
+- `agent/context/summary.py`（新增）
+- `agent/context/runtime_config.py`（新增）
+- `agent/context/token_estimator.py`（新增）
+- `agent/context/summarizer.py`（新增）
+- `agent/context/compaction_manager.py`（新增）
+- `config/runtime.json`（新增）
+- `agent/sessions/session.py`（修改）
+- `agent/sessions/session_store.py`（修改）
+- `agent/context/context_builder.py`（修改）
+- `agent/runtime/chat_service.py`（修改）
+- `main.py`（修改）
+
+### 验证结果
+
+- Summary 创建、更新正常，is_empty 正确
+- RuntimeConfig 加载成功，文件缺失和字段缺失均抛出明确异常
+- TokenEstimator 对不同长度消息返回递增的估计值
+- CompactionManager 在超限时自动压缩，生成 Summary，限制 Recent Turns
+- LLM Summary 失败时 Conversation 保持完整，Summary 保持旧值
+- Summary 持久化到 JSON，重启恢复正常
+- 真实 API 调用正常
+
+### 注意事项
+
+- Conversation 永远保存完整历史，不做物理删除
+- Summary 属于 Session，不属于 Conversation
+- Recent Turns 保持完整 Turn（User + Assistant 成对）
+- 未实现 Tool Calling、Gateway、Scheduler 等后续功能
