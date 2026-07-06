@@ -1,9 +1,15 @@
+from __future__ import annotations
+
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agent.sessions.session import Session
 from agent.memory.memory_store import MemoryStore
 from agent.context.runtime_config import RuntimeConfig
 from agent.runtime.messages import BaseMessage, SystemMessage
+
+if TYPE_CHECKING:
+    from agent.skills.skill_registry import SkillRegistry
 
 
 SYSTEM_PROMPT_PATH = Path("config/system_prompt.md")
@@ -36,7 +42,7 @@ class ContextBuilder:
         except OSError as e:
             raise ContextBuildError(f"Failed to read {name}: {e}")
 
-    def setSkillRegistry(self, registry) -> None:
+    def setSkillRegistry(self, registry: SkillRegistry) -> None:
         self._skill_registry = registry
 
     def setSelectedSkill(self, skill_name: str | None) -> None:

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Any
 import uuid
 
 
@@ -10,18 +11,18 @@ class ApprovalRequest:
         session_id: str,
         tool_call_id: str,
         tool_name: str,
-        arguments: dict,
+        arguments: dict[str, Any],
         approval_id: str | None = None,
         status: str = "pending",
         created_at: datetime | None = None,
     ) -> None:
-        self._approval_id = approval_id or str(uuid.uuid4())
-        self._session_id = session_id
-        self._tool_call_id = tool_call_id
-        self._tool_name = tool_name
-        self._arguments = arguments
-        self._status = status  # pending, approved, rejected, expired
-        self._created_at = created_at or datetime.now(timezone.utc)
+        self._approval_id: str = approval_id or str(uuid.uuid4())
+        self._session_id: str = session_id
+        self._tool_call_id: str = tool_call_id
+        self._tool_name: str = tool_name
+        self._arguments: dict[str, Any] = arguments
+        self._status: str = status  # pending, approved, rejected, expired
+        self._created_at: datetime = created_at or datetime.now(timezone.utc)
 
     @property
     def approval_id(self) -> str:
@@ -55,7 +56,7 @@ class ApprovalRequest:
     def created_at(self) -> datetime:
         return self._created_at
 
-    def toDict(self) -> dict:
+    def toDict(self) -> dict[str, Any]:
         return {
             "approval_id": self._approval_id,
             "session_id": self._session_id,
@@ -67,7 +68,7 @@ class ApprovalRequest:
         }
 
     @classmethod
-    def fromDict(cls, data: dict) -> "ApprovalRequest":
+    def fromDict(cls, data: dict[str, Any]) -> "ApprovalRequest":
         return cls(
             approval_id=data["approval_id"],
             session_id=data["session_id"],

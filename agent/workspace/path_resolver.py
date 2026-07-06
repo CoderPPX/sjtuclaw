@@ -14,7 +14,7 @@ class PathResolver:
     """
 
     def __init__(self, workspace_root: Path) -> None:
-        self._root = workspace_root.resolve()
+        self._root: Path = workspace_root.resolve()
 
     def resolve(self, relative_path: str) -> Path:
         """Resolve a relative path inside the workspace.

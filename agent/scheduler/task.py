@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Any
 import uuid
 
 
@@ -80,7 +81,7 @@ class SchedulerTask:
     def touch(self) -> None:
         self._updated_at = datetime.now(timezone.utc)
 
-    def toDict(self) -> dict:
+    def toDict(self) -> dict[str, Any]:
         return {
             "task_id": self._task_id,
             "session_id": self._session_id,
@@ -93,7 +94,7 @@ class SchedulerTask:
         }
 
     @classmethod
-    def fromDict(cls, data: dict) -> "SchedulerTask":
+    def fromDict(cls, data: dict[str, Any]) -> "SchedulerTask":
         created_at = datetime.fromisoformat(data["created_at"]) if "created_at" in data else None
         updated_at = datetime.fromisoformat(data["updated_at"]) if "updated_at" in data else None
         return cls(

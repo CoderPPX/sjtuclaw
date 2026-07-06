@@ -23,8 +23,8 @@ class CronScheduler(Scheduler):
     """
 
     def __init__(self, trigger_callback: Callable[[SchedulerTask], None]) -> None:
-        self._trigger_callback = trigger_callback
-        self._scheduler = BackgroundScheduler()
+        self._trigger_callback: Callable[[SchedulerTask], None] = trigger_callback
+        self._scheduler: BackgroundScheduler = BackgroundScheduler()
         self._tasks: dict[str, SchedulerTask] = {}
 
     def start(self) -> None:

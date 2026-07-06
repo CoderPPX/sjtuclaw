@@ -10,7 +10,7 @@ class SkillRegistry:
     """
 
     def __init__(self, skill_loader: SkillLoader | None = None) -> None:
-        self._loader = skill_loader or SkillLoader()
+        self._loader: SkillLoader = skill_loader or SkillLoader()
         self._skills: dict[str, Skill] = {}
         self._loaded: dict[str, Skill] = {}
         self._scan()
@@ -50,6 +50,6 @@ class SkillRegistry:
         """List all skills (full content)."""
         return list(self._skills.values())
 
-    def index(self) -> list[dict]:
+    def index(self) -> list[dict[str, str]]:
         """Return lightweight index: name + description only."""
         return [s.toIndexEntry() for s in self._skills.values()]

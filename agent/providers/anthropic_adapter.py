@@ -16,7 +16,7 @@ class AnthropicAdapter(ProviderAdapter):
         self,
         messages: list[BaseMessage],
         tool_definitions: list[ToolDefinition] | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         system_parts: list[str] = []
         provider_messages: list[dict] = []
 

@@ -10,7 +10,7 @@ def createSessionRouter(session_manager: SessionManager) -> APIRouter:
     router = APIRouter(prefix="/sessions", tags=["sessions"])
 
     @router.get("", response_model=list[SessionResponse])
-    async def list_sessions():
+    async def listSessions() -> list[SessionResponse]:
         return [
             SessionResponse(
                 session_id=s.session_id,
@@ -24,7 +24,7 @@ def createSessionRouter(session_manager: SessionManager) -> APIRouter:
         ]
 
     @router.post("", response_model=SessionResponse)
-    async def create_session(req: SessionCreateRequest):
+    async def createSession(req: SessionCreateRequest) -> SessionResponse:
         session = session_manager.new()
         session.title = req.title
         return SessionResponse(
@@ -36,7 +36,7 @@ def createSessionRouter(session_manager: SessionManager) -> APIRouter:
         )
 
     @router.get("/{session_id}", response_model=SessionResponse)
-    async def get_session(session_id: str):
+    async def getSession(session_id: str) -> SessionResponse:
         session = session_manager.switch(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
@@ -50,14 +50,14 @@ def createSessionRouter(session_manager: SessionManager) -> APIRouter:
         )
 
     @router.delete("/{session_id}")
-    async def delete_session(session_id: str):
+    async def deleteSession(session_id: str) -> dict[str, bool]:
         if not session_manager.delete(session_id):
             raise HTTPException(status_code=404, detail="Session not found")
         session_manager.saveAll()
         return {"ok": True}
 
     @router.patch("/{session_id}", response_model=SessionResponse)
-    async def update_session(session_id: str, req: SessionUpdateRequest):
+    async def updateSession(session_id: str, req: SessionUpdateRequest) -> SessionResponse:
         if not session_manager.rename(session_id, req.title):
             raise HTTPException(status_code=404, detail="Session not found")
         session = session_manager.current()

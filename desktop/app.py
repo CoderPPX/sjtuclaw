@@ -11,7 +11,9 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtCore import QUrl, Qt
+from PyQt6.QtCore import QUrl
+from PyQt6.QtGui import QCloseEvent
+from fastapi.responses import FileResponse
 
 from agent.providers.model_loader import loadModel
 from agent.providers.llm_client import LLMClient
@@ -33,24 +35,24 @@ GATEWAY_PORT = 8765
 FRONTEND_PATH = Path(__file__).parent.parent / "frontend" / "index.html"
 
 
-def buildAgentRuntime() -> AgentRuntime:
+def buildAgentRuntime() -> tuple[AgentRuntime, SessionManager]:
     """Build the AgentRuntime with all its dependencies."""
     config = loadModel()
-    client = LLMClient(config)
-    runtime_config = RuntimeConfig()
-    context_builder = ContextBuilder(runtime_config)
-    token_estimator = TokenEstimator()
-    summarizer = Summarizer(client)
-    compaction_manager = CompactionManager(summarizer, token_estimator, runtime_config)
-    tool_registry = ToolRegistry()
-    tool_executor = ToolExecutor(tool_registry)
-    session_manager = SessionManager()
+    client: LLMClient = LLMClient(config)
+    runtime_config: RuntimeConfig = RuntimeConfig()
+    context_builder: ContextBuilder = ContextBuilder(runtime_config)
+    token_estimator: TokenEstimator = TokenEstimator()
+    summarizer: Summarizer = Summarizer(client)
+    compaction_manager: CompactionManager = CompactionManager(summarizer, token_estimator, runtime_config)
+    tool_registry: ToolRegistry = ToolRegistry()
+    tool_executor: ToolExecutor = ToolExecutor(tool_registry)
+    session_manager: SessionManager = SessionManager()
 
     # Register built-in tools
     from main import EchoTool
     tool_registry.register(EchoTool())
 
-    agent_runtime = AgentRuntime(
+    agent_runtime: AgentRuntime = AgentRuntime(
         session_manager=session_manager,
         llm_client=client,
         context_builder=context_builder,
@@ -65,27 +67,24 @@ def buildAgentRuntime() -> AgentRuntime:
 class DesktopApp(QMainWindow):
     def __init__(self, session_manager: SessionManager) -> None:
         super().__init__()
-        self._session_manager = session_manager
+        self._session_manager: SessionManager = session_manager
         self.setWindowTitle("SJTUClaw Desktop")
         self.resize(1200, 800)
 
-        self._webview = QWebEngineView()
+        self._webview: QWebEngineView = QWebEngineView()
 
-        # The React frontend loads from a local file and connects to Gateway via HTTP
-        # We need to serve the frontend via the Gateway to avoid CORS issues when
-        # loading from file:// URLs.
         url = f"http://{GATEWAY_HOST}:{GATEWAY_PORT}/ui"
         self._webview.setUrl(QUrl(url))
 
-        layout = QVBoxLayout()
+        layout: QVBoxLayout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._webview)
 
-        container = QWidget()
+        container: QWidget = QWidget()
         container.setLayout(layout)
         self.setCentralWidget(container)
 
-    def closeEvent(self, event) -> None:
+    def closeEvent(self, event: QCloseEvent) -> None:
         self._session_manager.saveAll()
         event.accept()
 
@@ -95,15 +94,12 @@ def serveGateway(
     session_manager: SessionManager,
 ) -> None:
     """Run the Gateway in a background thread."""
-    attachment_store = AttachmentStore()
-    attachment_index = AttachmentIndex(attachment_store)
+    attachment_store: AttachmentStore = AttachmentStore()
+    attachment_index: AttachmentIndex = AttachmentIndex(attachment_store)
     app = createGatewayApp(session_manager, agent_runtime, attachment_store, attachment_index)
 
-    # Serve the frontend static file
-    from fastapi.responses import FileResponse
-
     @app.get("/ui")
-    async def ui():
+    async def ui() -> FileResponse:
         return FileResponse(str(FRONTEND_PATH), media_type="text/html")
 
     uvicorn.run(app, host=GATEWAY_HOST, port=GATEWAY_PORT, log_level="warning")
@@ -112,17 +108,15 @@ def serveGateway(
 def main() -> None:
     agent_runtime, session_manager = buildAgentRuntime()
 
-    # Start Gateway in background thread
-    gw_thread = threading.Thread(
+    gw_thread: threading.Thread = threading.Thread(
         target=serveGateway,
         args=(agent_runtime, session_manager),
         daemon=True,
     )
     gw_thread.start()
 
-    # Start PyQt6 GUI
-    qt_app = QApplication(sys.argv)
-    window = DesktopApp(session_manager)
+    qt_app: QApplication = QApplication(sys.argv)
+    window: DesktopApp = DesktopApp(session_manager)
     window.show()
     sys.exit(qt_app.exec())
 

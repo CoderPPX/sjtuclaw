@@ -11,7 +11,7 @@ class ToolExecutor:
     """
 
     def __init__(self, tool_registry: ToolRegistry) -> None:
-        self._tool_registry = tool_registry
+        self._tool_registry: ToolRegistry = tool_registry
         self._session_id: str = ""
 
     def setSessionId(self, session_id: str) -> None:

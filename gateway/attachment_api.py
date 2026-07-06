@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, UploadFile, File, Query
+from fastapi.responses import FileResponse
 
 from gateway.attachment_store import AttachmentStore, AttachmentIndex
 from gateway.schemas import AttachmentResponse
@@ -11,10 +12,10 @@ def createAttachmentRouter(
     router = APIRouter(prefix="/attachments", tags=["attachments"])
 
     @router.post("", response_model=AttachmentResponse)
-    async def upload_attachment(
+    async def uploadAttachment(
         session_id: str = Query(...),
         file: UploadFile = File(...),
-    ):
+    ) -> AttachmentResponse:
         if not file.filename:
             raise HTTPException(status_code=400, detail="Filename required")
 
@@ -40,7 +41,7 @@ def createAttachmentRouter(
         )
 
     @router.get("", response_model=list[AttachmentResponse])
-    async def list_attachments(session_id: str = Query(...)):
+    async def listAttachments(session_id: str = Query(...)) -> list[AttachmentResponse]:
         return [
             AttachmentResponse(
                 attachment_id=m["attachment_id"],
@@ -54,7 +55,7 @@ def createAttachmentRouter(
         ]
 
     @router.get("/{attachment_id}")
-    async def get_attachment(session_id: str = Query(...), attachment_id: str = ""):
+    async def getAttachment(session_id: str = Query(...), attachment_id: str = "") -> FileResponse:
         meta = attachment_index.get(session_id, attachment_id)
         if meta is None:
             raise HTTPException(status_code=404, detail="Attachment not found")
@@ -63,11 +64,10 @@ def createAttachmentRouter(
         if path is None:
             raise HTTPException(status_code=404, detail="Attachment file not found")
 
-        from fastapi.responses import FileResponse
         return FileResponse(path, media_type=meta["mime_type"], filename=meta["filename"])
 
     @router.delete("/{attachment_id}")
-    async def delete_attachment(session_id: str = Query(...), attachment_id: str = ""):
+    async def deleteAttachment(session_id: str = Query(...), attachment_id: str = "") -> dict[str, bool]:
         meta = attachment_index.get(session_id, attachment_id)
         if meta is None:
             raise HTTPException(status_code=404, detail="Attachment not found")

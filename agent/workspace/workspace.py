@@ -12,9 +12,9 @@ class Workspace:
         workspace_id: str | None = None,
         created_at: datetime | None = None,
     ) -> None:
-        self._workspace_id = workspace_id or str(uuid.uuid4())
-        self._root_path = root_path.resolve()
-        self._created_at = created_at or datetime.now(timezone.utc)
+        self._workspace_id: str = workspace_id or str(uuid.uuid4())
+        self._root_path: Path = root_path.resolve()
+        self._created_at: datetime = created_at or datetime.now(timezone.utc)
 
     @property
     def workspace_id(self) -> str:

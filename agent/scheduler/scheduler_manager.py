@@ -23,9 +23,9 @@ class SchedulerManager:
         agent_runtime: AgentRuntime,
         session_manager: SessionManager,
     ) -> None:
-        self._store = SchedulerStore()
-        self._agent_runtime = agent_runtime
-        self._session_manager = session_manager
+        self._store: SchedulerStore = SchedulerStore()
+        self._agent_runtime: AgentRuntime = agent_runtime
+        self._session_manager: SessionManager = session_manager
 
         def on_trigger(task: SchedulerTask) -> None:
             self._handleTrigger(task)

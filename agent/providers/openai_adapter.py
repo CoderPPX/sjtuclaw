@@ -17,7 +17,7 @@ class OpenAIAdapter(ProviderAdapter):
         self,
         messages: list[BaseMessage],
         tool_definitions: list[ToolDefinition] | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         provider_messages = []
         for msg in messages:
             if isinstance(msg, ToolCallMessage):

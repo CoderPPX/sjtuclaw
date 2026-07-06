@@ -25,7 +25,7 @@ class BaseMessage:
     def timestamp(self) -> datetime:
         return self._timestamp
 
-    def toDict(self) -> dict:
+    def toDict(self) -> dict[str, Any]:
         return {
             "_type": self._type,
             "role": self._role,
@@ -65,21 +65,21 @@ class BaseMessage:
 
 
 class SystemMessage(BaseMessage):
-    _type = "system"
+    _type: str = "system"
 
     def __init__(self, content: str = "", timestamp: datetime | None = None) -> None:
         super().__init__("system", content, timestamp)
 
 
 class UserMessage(BaseMessage):
-    _type = "user"
+    _type: str = "user"
 
     def __init__(self, content: str = "", timestamp: datetime | None = None) -> None:
         super().__init__("user", content, timestamp)
 
 
 class AssistantMessage(BaseMessage):
-    _type = "assistant"
+    _type: str = "assistant"
 
     def __init__(self, content: str = "", timestamp: datetime | None = None) -> None:
         super().__init__("assistant", content, timestamp)
@@ -88,7 +88,7 @@ class AssistantMessage(BaseMessage):
 class ToolCallMessage(BaseMessage):
     """Assistant message indicating a tool call request."""
 
-    _type = "tool_call"
+    _type: str = "tool_call"
 
     def __init__(
         self,
@@ -115,7 +115,7 @@ class ToolCallMessage(BaseMessage):
     def arguments(self) -> dict[str, Any]:
         return self._arguments
 
-    def toDict(self) -> dict:
+    def toDict(self) -> dict[str, Any]:
         d = super().toDict()
         d.update({
             "tool_call_id": self._tool_call_id,
@@ -128,7 +128,7 @@ class ToolCallMessage(BaseMessage):
 class ToolResultMessage(BaseMessage):
     """Message containing the result of a tool execution."""
 
-    _type = "tool_result"
+    _type: str = "tool_result"
 
     def __init__(
         self,
@@ -161,7 +161,7 @@ class ToolResultMessage(BaseMessage):
     def is_error(self) -> bool:
         return self._is_error
 
-    def toDict(self) -> dict:
+    def toDict(self) -> dict[str, Any]:
         d = super().toDict()
         d.update({
             "tool_call_id": self._tool_call_id,

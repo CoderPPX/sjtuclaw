@@ -1,3 +1,4 @@
+from typing import Any, Dict
 import shutil
 import uuid
 from datetime import datetime, timezone
@@ -68,7 +69,7 @@ class AttachmentIndex:
 
     def __init__(self, attachment_store: AttachmentStore) -> None:
         self._store = attachment_store
-        self._metadata: dict[str, dict[str, dict]] = {}  # session_id -> attachment_id -> meta
+        self._metadata: dict[str, dict[str, dict[str, Any]]] = {}  # session_id -> attachment_id -> meta
 
     def add(
         self,
@@ -91,11 +92,11 @@ class AttachmentIndex:
         self._metadata[session_id][attachment_id] = meta
         return meta
 
-    def list(self, session_id: str) -> list[dict]:
+    def list(self, session_id: str) -> list[dict[str, Any]]:
         """List attachments for a session."""
         return list(self._metadata.get(session_id, {}).values())
 
-    def get(self, session_id: str, attachment_id: str) -> dict | None:
+    def get(self, session_id: str, attachment_id: str) -> dict[str, Any] | None:
         """Get a single attachment's metadata."""
         return self._metadata.get(session_id, {}).get(attachment_id)
 

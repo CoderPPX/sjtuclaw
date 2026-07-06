@@ -16,7 +16,7 @@ class SetWorkspaceTool(Tool):
     """Create a workspace for the current session."""
 
     def __init__(self, workspace_manager: WorkspaceManager) -> None:
-        self._wm = workspace_manager
+        self._wm: WorkspaceManager = workspace_manager
 
     @property
     def definition(self) -> ToolDefinition:
@@ -39,7 +39,7 @@ class GetWorkspaceTool(Tool):
     """Get the current workspace path."""
 
     def __init__(self, workspace_manager: WorkspaceManager) -> None:
-        self._wm = workspace_manager
+        self._wm: WorkspaceManager = workspace_manager
 
     @property
     def definition(self) -> ToolDefinition:
@@ -69,7 +69,7 @@ class UpdateFileTool(Tool):
     """Create, overwrite, or edit files in the workspace."""
 
     def __init__(self, workspace_manager: WorkspaceManager) -> None:
-        self._wm = workspace_manager
+        self._wm: WorkspaceManager = workspace_manager
 
     @property
     def definition(self) -> ToolDefinition:
@@ -131,7 +131,7 @@ class ShellTool(Tool):
     """Execute shell commands within the workspace."""
 
     def __init__(self, workspace_manager: WorkspaceManager) -> None:
-        self._wm = workspace_manager
+        self._wm: WorkspaceManager = workspace_manager
         self._shells: dict[str, subprocess.Popen] = {}
 
     @property
@@ -211,7 +211,7 @@ class DownloadTool(Tool):
     """Register a workspace file for download."""
 
     def __init__(self, workspace_manager: WorkspaceManager) -> None:
-        self._wm = workspace_manager
+        self._wm: WorkspaceManager = workspace_manager
         self._downloads: dict[str, Path] = {}
 
     @property

@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+from typing import Any
 
 
 USAGE_DIR = Path("data/skill_usage")
@@ -46,7 +47,7 @@ class SkillUsageTracker:
                 "created_at": record.created_at,
             }, ensure_ascii=False) + "\n")
 
-    def listForSession(self, session_id: str) -> list[dict]:
+    def listForSession(self, session_id: str) -> list[dict[str, Any]]:
         path = USAGE_DIR / f"{session_id}.jsonl"
         if not path.exists():
             return []

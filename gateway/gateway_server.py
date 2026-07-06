@@ -34,12 +34,12 @@ def createGatewayApp(
 
     # Health check
     @app.get("/health")
-    async def health():
+    async def health() -> dict[str, str]:
         return {"status": "ok"}
 
     # Chat API
     @app.post("/chat", response_model=ChatResponse)
-    async def chat(req: ChatRequest):
+    async def chat(req: ChatRequest) -> ChatResponse:
         try:
             reply = agent_runtime.run(req.session_id, req.message)
             return ChatResponse(

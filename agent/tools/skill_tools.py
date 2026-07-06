@@ -11,7 +11,7 @@ class SelectSkillTool(Tool):
     """Tool for the LLM to request loading a skill."""
 
     def __init__(self, skill_registry: SkillRegistry) -> None:
-        self._registry = skill_registry
+        self._registry: SkillRegistry = skill_registry
 
     @property
     def definition(self) -> ToolDefinition:

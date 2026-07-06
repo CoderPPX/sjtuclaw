@@ -1,3 +1,4 @@
+from typing import Any
 from agent.runtime.messages import (
     BaseMessage, UserMessage, AssistantMessage,
     SystemMessage, ToolCallMessage, ToolResultMessage,
@@ -25,7 +26,7 @@ class Conversation:
         """Legacy: append an assistant message as plain text."""
         self._messages.append(AssistantMessage(content=text))
 
-    def messages(self) -> list[dict]:
+    def messages(self) -> list[dict[str, Any]]:
         """Legacy: return messages as plain dicts.
 
         Deprecated: use get_messages() for typed access.

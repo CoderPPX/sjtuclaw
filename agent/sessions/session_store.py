@@ -1,6 +1,7 @@
 import json
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from agent.sessions.session import Session
 from agent.context.summary import Summary
@@ -29,7 +30,7 @@ class SessionStore:
 
     def save(self, session: Session) -> None:
         """Save a session to disk."""
-        data: dict = {
+        data: dict[str, Any] = {
             "session_id": session.session_id,
             "title": session.title,
             "messages": [m.toDict() for m in session.conversation.getMessages()],

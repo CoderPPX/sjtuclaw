@@ -1,3 +1,5 @@
+from typing import Any
+
 from agent.runtime.messages import BaseMessage
 
 
@@ -32,7 +34,7 @@ class TokenEstimator:
 
         return max(1, total_chars // 4)
 
-    def estimateDicts(self, messages: list[dict]) -> int:
+    def estimateDicts(self, messages: list[dict[str, Any]]) -> int:
         """Legacy: estimate using dict messages."""
         total_chars = 0
         for msg in messages:

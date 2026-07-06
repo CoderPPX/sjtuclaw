@@ -1,3 +1,5 @@
+from typing import Any
+
 from agent.approval.approval import ApprovalRequest
 from agent.approval.approval_store import ApprovalStore
 
@@ -13,8 +15,8 @@ class ApprovalManager:
     """
 
     def __init__(self) -> None:
-        self._store = ApprovalStore()
-        self._interactive = True  # CLI mode by default
+        self._store: ApprovalStore = ApprovalStore()
+        self._interactive: bool = True  # CLI mode by default
 
     @property
     def interactive(self) -> bool:
@@ -34,7 +36,7 @@ class ApprovalManager:
         session_id: str,
         tool_call_id: str,
         tool_name: str,
-        arguments: dict,
+        arguments: dict[str, Any],
     ) -> ApprovalRequest:
         """Create a new approval request."""
         approval = ApprovalRequest(

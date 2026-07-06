@@ -1,3 +1,4 @@
+from typing import Any
 from pathlib import Path
 import yaml
 
@@ -62,7 +63,7 @@ class SkillLoader:
             checklists=checklists,
         )
 
-    def _parseFrontmatter(self, content: str) -> tuple[dict, str]:
+    def _parseFrontmatter(self, content: str) -> tuple[dict[str, Any], str]:
         """Parse YAML frontmatter from markdown content."""
         lines = content.split("\n")
         if lines and lines[0].strip() == "---":

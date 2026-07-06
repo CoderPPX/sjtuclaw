@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Dict
 
 from agent.runtime.messages import BaseMessage, SystemMessage
 from agent.runtime.chat_response import ChatResponse
@@ -18,7 +18,7 @@ class ProviderAdapter(ABC):
         self,
         messages: list[BaseMessage],
         tool_definitions: list[ToolDefinition] | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Convert internal messages to a provider-specific request dict.
 
         Returns a dict with fields appropriate for the provider.

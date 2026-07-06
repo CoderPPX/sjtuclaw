@@ -12,7 +12,7 @@ class Skill:
     templates: list[str] = field(default_factory=list)
     checklists: list[str] = field(default_factory=list)
 
-    def toIndexEntry(self) -> dict:
+    def toIndexEntry(self) -> dict[str, str]:
         """Return a lightweight index entry (name + description only)."""
         return {"name": self.name, "description": self.description}
 
