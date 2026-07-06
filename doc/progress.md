@@ -414,3 +414,56 @@
 - Workspace 未设置时，涉及文件的 Tool 返回错误，不自动创建
 - CLI 模式使用同步交互审批（input），Gateway 模式使用异步审批
 - 未实现 Skill、MCP、Remote Tool
+
+## Step 9 —— Skill System
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `agent/skills/skill.py`：`Skill` dataclass（name, description, instructions, resources, templates, checklists），`toIndexEntry()` 轻量索引，`toContextBlock()` 完整上下文
+- 创建 `agent/skills/skill_loader.py`：`SkillLoader`，从 `skills/<name>/SKILL.md` 加载 YAML frontmatter + Markdown body
+- 创建 `agent/skills/skill_registry.py`：`SkillRegistry`，扫描 skills/ 目录、加载 Skill、构建 index
+- 创建 `agent/skills/skill_usage.py`：`SkillUsageTracker`，记录 Skill 使用到 `data/skill_usage/` JSONL
+- 创建 `agent/tools/skill_tools.py`：`SelectSkillTool`，LLM 通过此 tool 请求加载 Skill
+- 创建 3 个示例 Skill：
+  - `skills/course-report/SKILL.md`：课程报告生成
+  - `skills/material-summary/SKILL.md`：学习资料整理
+  - `skills/presentation-outline/SKILL.md`：演示文稿大纲
+- 修改 `agent/context/context_builder.py`：增加 Skill Index（轻量）和 Selected Skill（完整），输出顺序 System → Soul → Skill Index → Memory → Selected Skill → Summary → Recent Turns
+- 修改 `agent/runtime/agent_runtime.py`：支持 `skill_name` 参数（explicit skill），增加 `_handleSelectSkill()` 处理 auto skill 选择
+- 修改 `agent/runtime/chat_service.py`：新增 `sendWithSkill()` 方法
+- 修改 `main.py`：新增 `/skill list`、`/skill show <name>`、`/skill <name> <task>`、`/skill usage` 命令
+
+### 新增/修改文件
+
+- `agent/skills/skill.py`（新增）
+- `agent/skills/skill_loader.py`（新增）
+- `agent/skills/skill_registry.py`（新增）
+- `agent/skills/skill_usage.py`（新增）
+- `agent/tools/skill_tools.py`（新增）
+- `skills/course-report/SKILL.md`（新增）
+- `skills/material-summary/SKILL.md`（新增）
+- `skills/presentation-outline/SKILL.md`（新增）
+- `agent/context/context_builder.py`（修改）
+- `agent/runtime/agent_runtime.py`（修改）
+- `agent/runtime/chat_service.py`（修改）
+- `main.py`（修改）
+
+### 验证结果
+
+- SkillLoader 正确解析 YAML frontmatter + Markdown body
+- SkillRegistry 扫描 skills/ 目录，列出全部 3 个 Skill
+- Skill Index 轻量（name + description），不包含完整内容
+- Explicit Skill：`/skill course-report <task>` 加载 Skill 并注入上下文
+- Auto Skill：select_skill Tool 由 LLM 自主调用
+- Skill Usage 记录保存到 Session
+- Real API 测试通过：LLM 根据 Skill 指令正确调整回答
+- Skill 完全复用已有 Runtime（Agent Loop, Approval, Tool Registry）
+
+### 注意事项
+
+- Skill 内容来自本地目录，不硬编码
+- Skill Index 每轮自动进入 Context；完整 Skill 内容仅在选中后进入
+- Explicit Skill 无需 Approval；Auto Skill 需 Approval（select_skill tool）
+- Summary 不保存完整 Skill 内容，Skill 按需重新加载

@@ -13,15 +13,11 @@ from agent.runtime.messages import (
     BaseMessage, UserMessage, AssistantMessage,
     ToolCallMessage, ToolResultMessage,
 )
+from agent.skills.skill_usage import SkillUsageRecord, SkillUsageTracker
 
 
 class AgentRuntime:
-    """Provider-agnostic Agent Runtime with tool-calling loop and approval.
-
-    Two execution modes:
-    - CLI sync mode: blocks on input() for approval
-    - Gateway async mode: saves pending approval, returns status
-    """
+    """Provider-agnostic Agent Runtime with tool-calling loop and approval."""
 
     def __init__(
         self,
@@ -44,17 +40,29 @@ class AgentRuntime:
         self._runtime_config = runtime_config
         self._approval_manager = approval_manager or ApprovalManager()
         self._workspace_manager = workspace_manager
+        self._usage_tracker = SkillUsageTracker()
+        self._skill_registry = None
 
-    def run(self, session_id: str, user_message: str) -> str:
-        """Process a user message through the full agent loop."""
+    def setSkillRegistry(self, registry) -> None:
+        self._skill_registry = registry
+
+    def run(self, session_id: str, user_message: str, skill_name: str | None = None) -> str:
+        """Process a user message through the full agent loop.
+
+        If skill_name is provided (explicit skill), the skill is loaded
+        and injected into the context before the first LLM call.
+        """
         session = self._session_manager.switch(session_id)
         if session is None:
             raise LLMError(f"Session not found: {session_id}")
 
         conversation = session.conversation
 
-        # Inject session_id into tool calls for workspace context
-        self._session_id = session_id
+        # Explicit skill: load immediately
+        if skill_name and self._skill_registry:
+            skill = self._skill_registry.get(skill_name)
+            if skill:
+                self._context_builder.setSelectedSkill(skill_name)
 
         # Append user message
         conversation.addMessage(UserMessage(content=user_message))
@@ -79,7 +87,6 @@ class AgentRuntime:
                 )
 
             if response.tool_calls:
-                # Add tool call messages and process approvals
                 for tc in response.tool_calls:
                     conversation.addMessage(
                         ToolCallMessage(
@@ -90,7 +97,13 @@ class AgentRuntime:
                         )
                     )
 
-                # Process each tool call
+                # Check for select_skill
+                for tc in response.tool_calls:
+                    if tc.tool_name == "select_skill":
+                        self._handleSelectSkill(session_id, tc, conversation)
+                        # Skill loaded, continue the loop with context rebuilt
+                        break
+
                 for tc in response.tool_calls:
                     result = self._executeWithApproval(session_id, tc, conversation)
                     conversation.addMessage(
@@ -104,10 +117,11 @@ class AgentRuntime:
                     )
 
                 session.touch()
-                continue  # Continue loop
+                continue
 
             # No tool calls — final
             session.touch()
+            self._context_builder.setSelectedSkill(None)  # Clear skill for next turn
             return response.assistant_message
 
         error_msg = f"Agent loop exceeded max_tool_iterations ({max_iterations})"
@@ -115,15 +129,41 @@ class AgentRuntime:
         session.touch()
         return error_msg
 
-    def _executeWithApproval(self, session_id: str, tc: ToolCall, conversation) -> ToolResult:
-        """Execute a tool call, requesting approval if required."""
-        am = self._approval_manager
+    def _handleSelectSkill(self, session_id: str, tc: ToolCall, conversation) -> None:
+        """Handle select_skill tool call: load skill context, record usage."""
+        skill_name = tc.arguments.get("skill_name", "")
+        reason = tc.arguments.get("reason", "")
 
+        # Record usage
+        self._usage_tracker.record(SkillUsageRecord(
+            skill_name=skill_name,
+            session_id=session_id,
+            source="auto",
+            user_task="",
+            reason=reason,
+        ))
+
+        # Set skill in context builder
+        if self._skill_registry:
+            skill = self._skill_registry.get(skill_name)
+            if skill:
+                self._context_builder.setSelectedSkill(skill_name)
+            else:
+                conversation.addMessage(
+                    ToolResultMessage(
+                        tool_call_id=tc.tool_call_id,
+                        tool_name="select_skill",
+                        content=f"Skill not found: {skill_name}",
+                        result=f"Skill not found: {skill_name}",
+                        is_error=True,
+                    )
+                )
+
+    def _executeWithApproval(self, session_id: str, tc: ToolCall, conversation) -> ToolResult:
+        am = self._approval_manager
         if not am.requiresApproval(tc.tool_name):
-            # Direct execution
             return self._tool_executor.execute(tc)
 
-        # Requires approval
         approval = am.createApproval(
             session_id=session_id,
             tool_call_id=tc.tool_call_id,
@@ -138,6 +178,4 @@ class AgentRuntime:
                 result=f"Approval rejected for {tc.tool_name}",
                 is_error=True,
             )
-
-        # Approved - execute
         return self._tool_executor.execute(tc)

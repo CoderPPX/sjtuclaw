@@ -18,6 +18,9 @@ from agent.tools.tool_result import ToolResult
 from agent.tools.workspace_tools import (
     SetWorkspaceTool, GetWorkspaceTool, UpdateFileTool, ShellTool, DownloadTool,
 )
+from agent.tools.skill_tools import SelectSkillTool
+from agent.skills.skill_registry import SkillRegistry
+from agent.skills.skill_usage import SkillUsageTracker
 from agent.workspace.workspace_manager import WorkspaceManager
 from agent.approval.approval_manager import ApprovalManager
 from agent.runtime.agent_runtime import AgentRuntime
@@ -39,24 +42,18 @@ def handleSessionCommand(args: str, sm: SessionManager) -> bool:
     parts = args.strip().split()
     if not parts: return False
     cmd = parts[0]
-    if cmd == "new":
-        print(f"Created: {sm.new().session_id[:8]}")
+    if cmd == "new": print(f"Created: {sm.new().session_id[:8]}")
     elif cmd == "list":
         for s in sm.list():
             marker = " ←" if s.session_id == sm.current().session_id else ""
             print(f"  {s.session_id[:8]} {s.title}{marker}")
     elif cmd == "switch" and len(parts) >= 2:
-        s = sm.switch(parts[1])
-        print(f"Switched: {s.session_id[:8]}" if s else "Not found")
+        s = sm.switch(parts[1]); print(f"Switched: {s.session_id[:8]}" if s else "Not found")
     elif cmd == "rename" and len(parts) >= 3:
         print("Renamed" if sm.rename(parts[1], " ".join(parts[2:])) else "Not found")
     elif cmd == "delete" and len(parts) >= 2:
-        if sm.delete(parts[1]):
-            print(f"Deleted. Current: {sm.current().session_id[:8]}")
-        else:
-            print("Not found")
-    else:
-        return False
+        print(f"Deleted" if sm.delete(parts[1]) else "Not found")
+    else: return False
     return True
 
 
@@ -83,23 +80,17 @@ def handleScheduleCommand(args: str, sm: SchedulerManager) -> bool:
     cmd = parts[0]
     session = sm._session_manager.current()
     if cmd == "create" and len(parts) >= 4:
-        name, cron = parts[1], parts[2].replace("_", " ")
-        prompt = " ".join(parts[3:])
-        t = sm.createTask(session.session_id, name, prompt, cron)
+        t = sm.createTask(session.session_id, parts[1], " ".join(parts[3:]), parts[2].replace("_", " "))
         print(f"Task: {t.task_id[:8]}")
-    elif cmd == "delete" and len(parts) >= 2:
-        print("Deleted" if sm.deleteTask(parts[1]) else "Not found")
-    elif cmd == "enable" and len(parts) >= 2:
-        print("Enabled" if sm.enableTask(parts[1]) else "Not found")
-    elif cmd == "disable" and len(parts) >= 2:
-        print("Disabled" if sm.disableTask(parts[1]) else "Not found")
+    elif cmd == "delete" and len(parts) >= 2: print("Deleted" if sm.deleteTask(parts[1]) else "Not found")
+    elif cmd == "enable" and len(parts) >= 2: print("Enabled" if sm.enableTask(parts[1]) else "Not found")
+    elif cmd == "disable" and len(parts) >= 2: print("Disabled" if sm.disableTask(parts[1]) else "Not found")
     elif cmd == "list":
         tasks = sm.listTasks()
         if not tasks: print("No tasks.")
         else:
-            for t in tasks: print(f"  {t.task_id[:8]} [{'enabled' if t.enabled else 'disabled'}] {t.name}")
-    elif cmd == "trigger" and len(parts) >= 2:
-        print("Triggered" if sm.triggerTask(parts[1]) else "Not found")
+            for t in tasks: print(f"  {t.task_id[:8]} [{t.cron_expression}] {t.name}")
+    elif cmd == "trigger" and len(parts) >= 2: print("Triggered" if sm.triggerTask(parts[1]) else "Not found")
     else: return False
     return True
 
@@ -114,13 +105,60 @@ def handleApprovalCommand(args: str, am: ApprovalManager) -> bool:
         else:
             for a in pending: print(f"  {a.approval_id[:8]} {a.tool_name} [{a.status}]")
     elif cmd == "approve" and len(parts) >= 2:
-        a = am.approve(parts[1])
-        print(f"Approved: {a.approval_id[:8]}" if a else "Not found")
+        print(f"Approved" if am.approve(parts[1]) else "Not found")
     elif cmd == "reject" and len(parts) >= 2:
-        a = am.reject(parts[1])
-        print(f"Rejected: {a.approval_id[:8]}" if a else "Not found")
+        print(f"Rejected" if am.reject(parts[1]) else "Not found")
     else: return False
     return True
+
+
+def handleSkillCommand(args: str, registry: SkillRegistry, chat_service: ChatService) -> bool:
+    parts = args.strip().split()
+    if not parts: return False
+    cmd = parts[0]
+
+    if cmd == "list":
+        skills = registry.listAll()
+        if not skills: print("No skills available.")
+        else:
+            for s in skills: print(f"  {s.name}: {s.description}")
+        return True
+
+    elif cmd == "show" and len(parts) >= 2:
+        skill = registry.get(parts[1])
+        if skill is None:
+            print(f"Skill not found: {parts[1]}")
+        else:
+            print(skill.toContextBlock())
+        return True
+
+    elif cmd == "usage":
+        tracker = SkillUsageTracker()
+        session = chat_service._session_manager.current()
+        if session:
+            records = tracker.listForSession(session.session_id)
+            if not records: print("No skill usage for this session.")
+            else:
+                for r in records:
+                    print(f"  {r['skill_name']} ({r['source']}) at {r['created_at']}")
+        return True
+
+    # Explicit skill: /skill <name> <task>
+    elif len(parts) >= 2:
+        skill_name = parts[0]
+        task = " ".join(parts[1:])
+        skill = registry.get(skill_name)
+        if skill is None:
+            print(f"Skill not found: {skill_name}")
+        else:
+            try:
+                reply = chat_service.sendWithSkill(task, skill_name)
+                print(f"Assistant> {reply}")
+            except LLMError as e:
+                print(f"LLM request failed: {e}", file=sys.stderr)
+        return True
+
+    return False
 
 
 def main() -> None:
@@ -134,14 +172,15 @@ def main() -> None:
     except ContextBuildError as e: print(f"Error: {e}", file=sys.stderr); sys.exit(1)
 
     te = TokenEstimator()
-    summarizer = Summarizer(client)
-    cm = CompactionManager(summarizer, te, rc)
-
     wm = WorkspaceManager()
     am = ApprovalManager()
-    # CLI mode: interactive approval
     am.interactive = True
 
+    # Skill registry
+    skill_registry = SkillRegistry()
+    cb.setSkillRegistry(skill_registry)
+
+    # Tools
     tr = ToolRegistry()
     tr.register(EchoTool())
     tr.register(SetWorkspaceTool(wm))
@@ -149,12 +188,17 @@ def main() -> None:
     tr.register(UpdateFileTool(wm))
     tr.register(ShellTool(wm))
     tr.register(DownloadTool(wm))
+    tr.register(SelectSkillTool(skill_registry))
 
     executor = ToolExecutor(tr)
+    summarizer = Summarizer(client)
+    cm = CompactionManager(summarizer, te, rc)
     sm = SessionManager()
     ms = MemoryStore()
 
     ar = AgentRuntime(sm, client, cb, cm, tr, executor, rc, am, wm)
+    ar.setSkillRegistry(skill_registry)
+
     sched_mgr = SchedulerManager(ar, sm)
     sched_mgr.start()
     cs = ChatService(sm, ar)
@@ -169,6 +213,7 @@ def main() -> None:
         if text.startswith("/memory"): handleMemoryCommand(text[len("/memory"):], ms); continue
         if text.startswith("/schedule"): handleScheduleCommand(text[len("/schedule"):], sched_mgr); continue
         if text.startswith("/approval"): handleApprovalCommand(text[len("/approval"):], am); continue
+        if text.startswith("/skill"): handleSkillCommand(text[len("/skill"):], skill_registry, cs); continue
         if text == "/tools":
             for t in tr.listAll(): print(f"  {t.definition.name}: {t.definition.description}")
             continue
