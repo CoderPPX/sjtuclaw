@@ -3,6 +3,8 @@ import sys
 from agent.providers.model_loader import loadModel, ModelLoadError
 from agent.providers.llm_client import LLMClient, LLMError
 from agent.sessions.session_manager import SessionManager
+from agent.context.context_builder import ContextBuilder, ContextBuildError
+from agent.memory.memory_store import MemoryStore
 from agent.runtime.chat_service import ChatService
 
 
@@ -51,6 +53,37 @@ def handleSessionCommand(args: str, session_manager: SessionManager) -> bool:
     return False
 
 
+def handleMemoryCommand(args: str, memory_store: MemoryStore) -> bool:
+    """Handle /memory commands. Returns True if handled."""
+    parts = args.strip().split()
+    if not parts:
+        return False
+
+    cmd = parts[0]
+
+    if cmd == "add" and len(parts) >= 2:
+        content = " ".join(parts[1:])
+        mem = memory_store.add(content)
+        print(f"Memory added: {mem.memory_id[:8]}")
+        return True
+
+    elif cmd == "list":
+        memories = memory_store.list()
+        if not memories:
+            print("No memories.")
+        else:
+            for m in memories:
+                print(f"  {m.memory_id[:8]} {m.content}")
+        return True
+
+    elif cmd == "delete" and len(parts) >= 2:
+        memory_store.delete(parts[1])
+        print(f"Memory deleted: {parts[1][:8]}")
+        return True
+
+    return False
+
+
 def main() -> None:
     try:
         config = loadModel()
@@ -64,8 +97,15 @@ def main() -> None:
         print(f"Failed to initialize LLM client: {e}", file=sys.stderr)
         sys.exit(1)
 
+    try:
+        context_builder = ContextBuilder()
+    except ContextBuildError as e:
+        print(f"Context configuration error: {e}", file=sys.stderr)
+        sys.exit(1)
+
     session_manager = SessionManager()
-    chat_service = ChatService(session_manager, client)
+    memory_store = MemoryStore()
+    chat_service = ChatService(session_manager, client, context_builder)
 
     while True:
         try:
@@ -86,6 +126,10 @@ def main() -> None:
 
         if text.startswith("/session"):
             handleSessionCommand(text[len("/session"):], session_manager)
+            continue
+
+        if text.startswith("/memory"):
+            handleMemoryCommand(text[len("/memory"):], memory_store)
             continue
 
         try:

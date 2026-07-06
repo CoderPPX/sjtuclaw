@@ -138,3 +138,41 @@
 - 未实现 Context Builder、Memory、Soul 等后续功能
 - Session 不负责 JSON 读写，Store 不负责切换，Manager 不负责 LLM
 - 程序退出时调用 `session_manager.saveAll()` 确保所有 session 持久化
+
+## Step 3 —— System Prompt、Soul 与 Memory
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `agent/memory/memory.py`：定义 `Memory`，包含 `memory_id`、`content`、`created_at`，跨 Session 共享
+- 创建 `agent/memory/memory_store.py`：实现 `MemoryStore`，提供 `add()`、`delete()`、`list()`、`load()`、`save()`，JSON 持久化到 `data/memory/`
+- 创建 `config/system_prompt.md`：系统提示词配置文件
+- 创建 `config/soul.md`：Agent 人格定义配置文件
+- 创建 `agent/context/context_builder.py`：实现 `ContextBuilder`，提供 `build(session) -> messages`，输出顺序为 System Prompt → Soul → Memory → Conversation
+- 修改 `agent/runtime/chat_service.py`：通过 `ContextBuilder` 构建上下文，不再直接拼接 messages
+- 修改 `main.py`：新增 `/memory add <content>`、`/memory list`、`/memory delete <id>` 命令，启动时检查 system_prompt.md 和 soul.md 存在性
+
+### 新增文件
+
+- `agent/memory/memory.py`
+- `agent/memory/memory_store.py`
+- `agent/context/context_builder.py`
+- `config/system_prompt.md`
+- `config/soul.md`
+
+### 验证结果
+
+- Memory 创建、持久化、跨 Session 共享正确
+- ContextBuilder 构建顺序：System → Soul → Memory → Conversation
+- system_prompt.md 缺失 → 抛出 `system_prompt.md not found`
+- soul.md 缺失 → 抛出 `soul.md not found`
+- ChatService 调用 ContextBuilder.build() 而非自己拼接 messages
+- `/memory` 命令由 CLI 处理，不调用 LLM
+
+### 注意事项
+
+- 未修改 Conversation、Session、SessionStore、SessionManager、LLMClient
+- Memory 跨 Session 共享，不属于某个 Session
+- 未实现 Summary、Compaction、Tool 等后续功能
+- 依赖关系：main → ChatService → ContextBuilder → SessionManager → MemoryStore → Session → Conversation → LLMClient
