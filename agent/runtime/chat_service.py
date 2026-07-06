@@ -1,0 +1,38 @@
+from agent.runtime.conversation import Conversation
+from agent.providers.llm_client import LLMClient, LLMError
+
+
+class ChatService:
+    """Coordinates Conversation and LLMClient for message exchange.
+
+    The ChatService takes user text, appends it to the conversation,
+    sends the full history to the LLM, saves the response, and returns it.
+    """
+
+    def __init__(self, conversation: Conversation, llm_client: LLMClient) -> None:
+        self._conversation = conversation
+        self._llm_client = llm_client
+
+    def send(self, user_text: str) -> str:
+        """Send a user message and get an assistant response.
+
+        Args:
+            user_text: The user's input text.
+
+        Returns:
+            The assistant's response text.
+
+        Raises:
+            LLMError: If the LLM request fails. The user message remains in
+                history, but no assistant response is added.
+        """
+        self._conversation.appendUser(user_text)
+
+        try:
+            reply = self._llm_client.chat(self._conversation.messages())
+        except LLMError:
+            # User message stays; no assistant appended on failure
+            raise
+
+        self._conversation.appendAssistant(reply)
+        return reply

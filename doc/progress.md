@@ -75,3 +75,32 @@
 - 未实现：多轮对话、Session、Memory、Tool、Gateway、Scheduler 等后续 Step 功能
 - 各模块严格单一职责：model_config 不知道文件格式，model_loader 不知道 LLM，llm_client 不知道配置位置
 - 无循环依赖：provider 不引用 main
+
+## Step 1 —— CLI 多轮对话
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `agent/runtime/conversation.py`：实现 `Conversation`，维护内存中的 messages 列表，提供 `appendUser()`、`appendAssistant()`、`messages()`、`clear()` 接口
+- 创建 `agent/runtime/chat_service.py`：实现 `ChatService`，协调 Conversation 与 LLMClient，提供 `send(user_text) -> assistant_text`，LLM 失败时用户消息保留、不追加空 assistant
+- 修改 `main.py`：从单次调用改为 CLI 循环，支持 `/exit` 退出，User>/Assistant> 格式输出
+
+### 新增文件
+
+- `agent/runtime/conversation.py`
+- `agent/runtime/chat_service.py`
+
+### 验证结果
+
+- Conversation 正确维护 user/assistant 交替顺序
+- ChatService 发送完整历史给 LLM，非仅最后一条
+- ChatService 在 LLM 失败时不追加空 assistant，用户消息保留，下一轮可继续
+- `/exit` 正常退出并输出 `bye.`，退出码 0
+
+### 注意事项
+
+- 未修改 Step0 的 ModelConfig、ModelLoader、LLMClient 接口
+- Conversation 仅存在内存，程序退出后历史丢失
+- 未实现 Session、Memory、Tool 等后续功能
+- 依赖关系：main → ChatService → Conversation → LLMClient，无反向依赖
