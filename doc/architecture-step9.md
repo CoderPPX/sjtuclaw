@@ -20,13 +20,13 @@ User → AgentRuntime → ContextBuilder → Skill Index (轻量) → LLM
 
 ```
 agent/skills/
-├── skill.py                # Skill 数据结构
-├── skill_loader.py         # 从 skills/ 目录加载 SKILL.md
-├── skill_registry.py       # 扫描、索引、加载 Skill
-└── skill_usage.py          # 记录 Skill 使用情况
+├── Skill.py                # Skill 数据结构
+├── SkillLoader.py         # 从 skills/ 目录加载 SKILL.md
+├── SkillRegistry.py       # 扫描、索引、加载 Skill
+└── SkillUsageTracker.py          # 记录 Skill 使用情况
 
 agent/tools/
-└── skill_tools.py          # SelectSkillTool (auto selection)
+└── SkillTools.py          # SelectSkillTool (auto selection)
 
 skills/                     # 示例 Skill 目录
 ├── course-report/SKILL.md

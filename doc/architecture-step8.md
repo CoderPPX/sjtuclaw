@@ -20,17 +20,17 @@ User → AgentRuntime
 
 ```
 agent/workspace/
-├── workspace.py            # Workspace 数据结构
-├── workspace_manager.py    # Workspace 生命周期管理
-└── path_resolver.py        # 路径安全解析（防逃逸）
+├── Workspace.py            # Workspace 数据结构
+├── WorkspaceManager.py    # Workspace 生命周期管理
+└── PathResolver.py        # 路径安全解析（防逃逸）
 
 agent/approval/
-├── approval.py             # ApprovalRequest 数据结构
-├── approval_manager.py     # 审批管理器（同步/异步双模式）
-└── approval_store.py       # Approval JSON 持久化
+├── ApprovalRequest.py             # ApprovalRequest 数据结构
+├── ApprovalManager.py     # 审批管理器（同步/异步双模式）
+└── ApprovalStore.py       # Approval JSON 持久化
 
 agent/tools/
-└── workspace_tools.py      # SetWorkspace, GetWorkspace, UpdateFile, Shell, Download
+└── WorkspaceTools.py      # SetWorkspace, GetWorkspace, UpdateFile, Shell, Download
 ```
 
 ## 关键设计

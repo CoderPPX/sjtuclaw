@@ -22,11 +22,11 @@ Context Window 按 Turn 维护，Recent Window 保存最近 N 个完整 Turn，�
 
 ```
 agent/context/
-├── summary.py              # Summary 数据结构
-├── runtime_config.py        # 运行时配置加载
-├── token_estimator.py       # Token 估算
-├── summarizer.py            # LLM 摘要生成
-├── compaction_manager.py    # 压缩管理器
+├── Summary.py              # Summary 数据结构
+├── RuntimeConfig.py        # 运行时配置加载
+├── TokenEstimator.py       # Token 估算
+├── Summarizer.py            # LLM 摘要生成
+├── CompactionManager.py    # 压缩管理器
 ```
 
 ## 模块职责

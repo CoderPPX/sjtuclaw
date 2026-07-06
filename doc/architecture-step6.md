@@ -9,7 +9,7 @@ Step 6 实现了 Gateway（FastAPI）、Attachment 管理和 GUI（PyQt6 + React
 ```
 ┌──────────┐  ┌─────────────┐  ┌──────────────────┐
 │  CLI     │  │  Desktop     │  │  Browser/Web     │
-│ (main.py)│  │ (PyQt6+Web) │  │                  │
+│ (Main.py)│  │ (PyQt6+Web) │  │                  │
 └────┬─────┘  └──────┬──────┘  └────────┬─────────┘
      │               │                  │
      │    AgentRuntime (direct)         │
@@ -31,17 +31,17 @@ Step 6 实现了 Gateway（FastAPI）、Attachment 管理和 GUI（PyQt6 + React
 
 ```
 gateway/
-├── schemas.py              # Pydantic 请求/响应模型
-├── gateway_server.py       # FastAPI 主应用
-├── session_api.py          # Session REST API
-├── attachment_api.py       # Attachment REST API
-└── attachment_store.py     # 文件存储 + 元数据索引
+├── GatewaySchemas.py              # Pydantic 请求/响应模型
+├── GatewayServer.py       # FastAPI 主应用
+├── SessionRouter.py          # Session REST API
+├── AttachmentRouter.py       # Attachment REST API
+└── AttachmentStore.py     # 文件存储 + 元数据索引
 
 frontend/
 └── index.html              # React SPA（Session 管理 + Chat + 附件上传）
 
 desktop/
-└── app.py                  # PyQt6 + QWebEngineView 桌面应用
+└── DesktopApp.py                  # PyQt6 + QWebEngineView 桌面应用
 ```
 
 ## API 端点
@@ -65,7 +65,7 @@ desktop/
 
 ```
 GUI (QtWebEngine) → React (fetch API) → Gateway (FastAPI) → AgentRuntime
-CLI (main.py) → AgentRuntime (direct)
+CLI (Main.py) → AgentRuntime (direct)
 ```
 
 - Gateway 不知道 LLM

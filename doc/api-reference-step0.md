@@ -56,7 +56,7 @@ class LLMClient:
 - `chat(messages)`：发送聊天请求，返回 assistant 文本字符串
 - 抛出 `LLMError`：API 失败、HTTP 失败、空响应
 
-## main.py
+## Main.py
 
 ```python
 def main() -> None

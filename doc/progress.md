@@ -51,24 +51,24 @@
 
 ### 所做工作
 
-- 创建 `agent/providers/model_config.py`：使用 Pydantic 定义 `ModelConfig`，包含 `type`（openai/anthropic）、`base_url`、`api_key`、`model` 字段，字段缺失通过 Pydantic 验证
-- 创建 `agent/providers/model_loader.py`：实现 `loadModel()` 函数，读取 `config/models.json`，返回 `ModelConfig`。检查文件存在性、JSON 格式、default 键、模型键、必填字段完整性。全部缺失抛出 `ModelLoadError`
-- 创建 `agent/providers/llm_client.py`：实现 `LLMClient`，根据 `ModelConfig.type` 初始化 OpenAI 或 Anthropic 客户端，提供统一 `chat(messages) -> str` 接口。错误处理覆盖 API 失败、HTTP 失败、空响应等情况，抛出 `LLMError`
-- 创建 `main.py`：程序入口，读取配置 → 初始化 Client → 构造 messages → 调用 LLM → 输出 `Assistant:` 回复。所有错误打印到 stderr 并以非 0 退出码退出。messages 固定为 `"你好，请介绍一下自己。"`
+- 创建 `agent/providers/ModelConfig.py`：使用 Pydantic 定义 `ModelConfig`，包含 `type`（openai/anthropic）、`base_url`、`api_key`、`model` 字段，字段缺失通过 Pydantic 验证
+- 创建 `agent/providers/ModelLoader.py`：实现 `loadModel()` 函数，读取 `config/models.json`，返回 `ModelConfig`。检查文件存在性、JSON 格式、default 键、模型键、必填字段完整性。全部缺失抛出 `ModelLoadError`
+- 创建 `agent/providers/LLMClient.py`：实现 `LLMClient`，根据 `ModelConfig.type` 初始化 OpenAI 或 Anthropic 客户端，提供统一 `chat(messages) -> str` 接口。错误处理覆盖 API 失败、HTTP 失败、空响应等情况，抛出 `LLMError`
+- 创建 `Main.py`：程序入口，读取配置 → 初始化 Client → 构造 messages → 调用 LLM → 输出 `Assistant:` 回复。所有错误打印到 stderr 并以非 0 退出码退出。messages 固定为 `"你好，请介绍一下自己。"`
 
 ### 新增文件
 
-- `agent/providers/model_config.py`
-- `agent/providers/model_loader.py`
-- `agent/providers/llm_client.py`
-- `main.py`
+- `agent/providers/ModelConfig.py`
+- `agent/providers/ModelLoader.py`
+- `agent/providers/LLMClient.py`
+- `Main.py`
 
 ### 验证结果
 
 - `ModelConfig` 正常构造，非法 type 被拒绝
 - `ModelLoader` 文件缺失、default 缺失、模型缺失、字段缺失均抛出明确异常
 - `LLMClient` 可正常初始化（实际 API 调用需用户填入 API Key）
-- `main.py` 在无网络时输出 `LLM request failed: Connection error.`
+- `Main.py` 在无网络时输出 `LLM request failed: Connection error.`
 
 ### 注意事项
 
@@ -82,14 +82,14 @@
 
 ### 所做工作
 
-- 创建 `agent/runtime/conversation.py`：实现 `Conversation`，维护内存中的 messages 列表，提供 `appendUser()`、`appendAssistant()`、`messages()`、`clear()` 接口
-- 创建 `agent/runtime/chat_service.py`：实现 `ChatService`，协调 Conversation 与 LLMClient，提供 `send(user_text) -> assistant_text`，LLM 失败时用户消息保留、不追加空 assistant
-- 修改 `main.py`：从单次调用改为 CLI 循环，支持 `/exit` 退出，User>/Assistant> 格式输出
+- 创建 `agent/runtime/Conversation.py`：实现 `Conversation`，维护内存中的 messages 列表，提供 `appendUser()`、`appendAssistant()`、`messages()`、`clear()` 接口
+- 创建 `agent/runtime/ChatService.py`：实现 `ChatService`，协调 Conversation 与 LLMClient，提供 `send(user_text) -> assistant_text`，LLM 失败时用户消息保留、不追加空 assistant
+- 修改 `Main.py`：从单次调用改为 CLI 循环，支持 `/exit` 退出，User>/Assistant> 格式输出
 
 ### 新增文件
 
-- `agent/runtime/conversation.py`
-- `agent/runtime/chat_service.py`
+- `agent/runtime/Conversation.py`
+- `agent/runtime/ChatService.py`
 
 ### 验证结果
 
@@ -111,17 +111,17 @@
 
 ### 所做工作
 
-- 创建 `agent/sessions/session.py`：定义 `Session`，包含 `session_id`、`title`、`conversation`、`created_at`、`updated_at`
-- 创建 `agent/sessions/session_store.py`：实现 `SessionStore`，负责 JSON 持久化，一份 Session 一个文件存储在 `data/sessions/`
-- 创建 `agent/sessions/session_manager.py`：实现 `SessionManager`，负责 session 创建、切换、重命名、删除，内部维护当前 session，启动时自动加载磁盘 session
-- 修改 `agent/runtime/chat_service.py`：从直接使用 `Conversation` 改为通过 `SessionManager` 获取当前 session 的 conversation
-- 修改 `main.py`：新增 `/session new`、`/session list`、`/session switch <id>`、`/session rename <id> <title>`、`/session delete <id>` 命令，退出时自动保存所有 session，启动时自动恢复
+- 创建 `agent/sessions/Session.py`：定义 `Session`，包含 `session_id`、`title`、`conversation`、`created_at`、`updated_at`
+- 创建 `agent/sessions/SessionStore.py`：实现 `SessionStore`，负责 JSON 持久化，一份 Session 一个文件存储在 `data/sessions/`
+- 创建 `agent/sessions/SessionManager.py`：实现 `SessionManager`，负责 session 创建、切换、重命名、删除，内部维护当前 session，启动时自动加载磁盘 session
+- 修改 `agent/runtime/ChatService.py`：从直接使用 `Conversation` 改为通过 `SessionManager` 获取当前 session 的 conversation
+- 修改 `Main.py`：新增 `/session new`、`/session list`、`/session switch <id>`、`/session rename <id> <title>`、`/session delete <id>` 命令，退出时自动保存所有 session，启动时自动恢复
 
 ### 新增文件
 
-- `agent/sessions/session.py`
-- `agent/sessions/session_store.py`
-- `agent/sessions/session_manager.py`
+- `agent/sessions/Session.py`
+- `agent/sessions/SessionStore.py`
+- `agent/sessions/SessionManager.py`
 
 ### 验证结果
 
@@ -145,19 +145,19 @@
 
 ### 所做工作
 
-- 创建 `agent/memory/memory.py`：定义 `Memory`，包含 `memory_id`、`content`、`created_at`，跨 Session 共享
-- 创建 `agent/memory/memory_store.py`：实现 `MemoryStore`，提供 `add()`、`delete()`、`list()`、`load()`、`save()`，JSON 持久化到 `data/memory/`
+- 创建 `agent/memory/Memory.py`：定义 `Memory`，包含 `memory_id`、`content`、`created_at`，跨 Session 共享
+- 创建 `agent/memory/MemoryStore.py`：实现 `MemoryStore`，提供 `add()`、`delete()`、`list()`、`load()`、`save()`，JSON 持久化到 `data/memory/`
 - 创建 `config/system_prompt.md`：系统提示词配置文件
 - 创建 `config/soul.md`：Agent 人格定义配置文件
-- 创建 `agent/context/context_builder.py`：实现 `ContextBuilder`，提供 `build(session) -> messages`，输出顺序为 System Prompt → Soul → Memory → Conversation
-- 修改 `agent/runtime/chat_service.py`：通过 `ContextBuilder` 构建上下文，不再直接拼接 messages
-- 修改 `main.py`：新增 `/memory add <content>`、`/memory list`、`/memory delete <id>` 命令，启动时检查 system_prompt.md 和 soul.md 存在性
+- 创建 `agent/context/ContextBuilder.py`：实现 `ContextBuilder`，提供 `build(session) -> messages`，输出顺序为 System Prompt → Soul → Memory → Conversation
+- 修改 `agent/runtime/ChatService.py`：通过 `ContextBuilder` 构建上下文，不再直接拼接 messages
+- 修改 `Main.py`：新增 `/memory add <content>`、`/memory list`、`/memory delete <id>` 命令，启动时检查 system_prompt.md 和 soul.md 存在性
 
 ### 新增文件
 
-- `agent/memory/memory.py`
-- `agent/memory/memory_store.py`
-- `agent/context/context_builder.py`
+- `agent/memory/Memory.py`
+- `agent/memory/MemoryStore.py`
+- `agent/context/ContextBuilder.py`
 - `config/system_prompt.md`
 - `config/soul.md`
 
@@ -183,31 +183,31 @@
 
 ### 所做工作
 
-- 创建 `agent/context/summary.py`：定义 `Summary`，包含 `content`、`updated_at`，属于 Session 不属于 Conversation
-- 创建 `agent/context/runtime_config.py`：读取 `config/runtime.json`，提供 `context_compaction_threshold` 和 `keep_recent_turns`，缺失抛出异常
-- 创建 `agent/context/token_estimator.py`：实现 `TokenEstimator`，通过字符数近似估算 token，不调用 LLM
-- 创建 `agent/context/summarizer.py`：实现 `Summarizer`，调用 LLM 生成/更新摘要，忽略 tool 内容
-- 创建 `agent/context/compaction_manager.py`：实现 `CompactionManager`，负责 token 估算、增量压缩、更新 Summary、迭代直到低于阈值。Conversation 不删除任何消息
+- 创建 `agent/context/Summary.py`：定义 `Summary`，包含 `content`、`updated_at`，属于 Session 不属于 Conversation
+- 创建 `agent/context/RuntimeConfig.py`：读取 `config/runtime.json`，提供 `context_compaction_threshold` 和 `keep_recent_turns`，缺失抛出异常
+- 创建 `agent/context/TokenEstimator.py`：实现 `TokenEstimator`，通过字符数近似估算 token，不调用 LLM
+- 创建 `agent/context/Summarizer.py`：实现 `Summarizer`，调用 LLM 生成/更新摘要，忽略 tool 内容
+- 创建 `agent/context/CompactionManager.py`：实现 `CompactionManager`，负责 token 估算、增量压缩、更新 Summary、迭代直到低于阈值。Conversation 不删除任何消息
 - 创建 `config/runtime.json`：包含 `context_compaction_threshold: 4000` 和 `keep_recent_turns: 8`
-- 修改 `agent/sessions/session.py`：新增 `summary` 属性和 `compacted_up_to` 属性
-- 修改 `agent/sessions/session_store.py`：增加 Summary 的序列化/反序列化
-- 修改 `agent/context/context_builder.py`：输出顺序改为 System → Soul → Memory → Summary → Recent Turns（最近 N 个完整 Turn）
-- 修改 `agent/runtime/chat_service.py`：发送请求前调用 CompactionManager.compactIfNeeded()
-- 修改 `main.py`：接入 RuntimeConfig、TokenEstimator、Summarizer、CompactionManager
+- 修改 `agent/sessions/Session.py`：新增 `summary` 属性和 `compacted_up_to` 属性
+- 修改 `agent/sessions/SessionStore.py`：增加 Summary 的序列化/反序列化
+- 修改 `agent/context/ContextBuilder.py`：输出顺序改为 System → Soul → Memory → Summary → Recent Turns（最近 N 个完整 Turn）
+- 修改 `agent/runtime/ChatService.py`：发送请求前调用 CompactionManager.compactIfNeeded()
+- 修改 `Main.py`：接入 RuntimeConfig、TokenEstimator、Summarizer、CompactionManager
 
 ### 新增/修改文件
 
-- `agent/context/summary.py`（新增）
-- `agent/context/runtime_config.py`（新增）
-- `agent/context/token_estimator.py`（新增）
-- `agent/context/summarizer.py`（新增）
-- `agent/context/compaction_manager.py`（新增）
+- `agent/context/Summary.py`（新增）
+- `agent/context/RuntimeConfig.py`（新增）
+- `agent/context/TokenEstimator.py`（新增）
+- `agent/context/Summarizer.py`（新增）
+- `agent/context/CompactionManager.py`（新增）
 - `config/runtime.json`（新增）
-- `agent/sessions/session.py`（修改）
-- `agent/sessions/session_store.py`（修改）
-- `agent/context/context_builder.py`（修改）
-- `agent/runtime/chat_service.py`（修改）
-- `main.py`（修改）
+- `agent/sessions/Session.py`（修改）
+- `agent/sessions/SessionStore.py`（修改）
+- `agent/context/ContextBuilder.py`（修改）
+- `agent/runtime/ChatService.py`（修改）
+- `Main.py`（修改）
 
 ### 验证结果
 
@@ -232,40 +232,40 @@
 
 ### 所做工作
 
-- 创建 `agent/runtime/messages.py`：实现统一消息协议，包含 `BaseMessage`、`UserMessage`、`AssistantMessage`、`SystemMessage`、`ToolCallMessage`、`ToolResultMessage`，支持序列化/反序列化
-- 创建 `agent/tools/tool_definition.py`、`tool_call.py`、`tool_result.py`：Provider 无关的 Tool Protocol
-- 创建 `agent/tools/tool.py`：抽象 Tool 基类（`definition` + `execute()`）
-- 创建 `agent/tools/tool_registry.py`：Tool Registry，提供 `register()`、`unregister()`、`get()`、`definitions()`
-- 创建 `agent/tools/tool_executor.py`：Tool Executor，处理 Tool 不存在/崩溃为 error result
-- 创建 `agent/providers/adapter.py`、`openai_adapter.py`、`anthropic_adapter.py`：Provider Adapter 层，统一接口 `buildRequest()` + `parseResponse()`
-- 创建 `agent/runtime/chat_response.py`：`ChatResponse` 数据结构（assistant_message + tool_calls + stop_reason）
-- 创建 `agent/runtime/agent_runtime.py`：`AgentRuntime`，唯一入口 `run(session_id, user_message) → str`，含 Agent Loop
-- 升级 `agent/runtime/conversation.py`：内部存储从 dict 升级为 Protocol Message，新增 `addMessage()` / `getMessages()`，保留 `appendUser()`/`appendAssistant()` 兼容
-- 升级 `agent/providers/llm_client.py`：新增 `chat(messages, tool_definitions) → ChatResponse`，保留 `chatDict()` 兼容
-- 升级 `agent/runtime/chat_service.py`：委托 AgentRuntime 处理所有聊天
-- 升级 `agent/context/context_builder.py`：build() 返回 `list[BaseMessage]`
-- 升级 `agent/context/summarizer.py`：过滤 ToolCallMessage/ToolResultMessage
-- 升级 `agent/context/compaction_manager.py`：支持 BaseMessage 列表
-- 升级 `agent/context/token_estimator.py`：支持 BaseMessage 列表
-- 升级 `agent/sessions/session_store.py`：序列化为 Protocol Message 格式
-- 升级 `agent/context/runtime_config.py`：新增 `max_tool_iterations`
+- 创建 `agent/runtime/Messages.py`：实现统一消息协议，包含 `BaseMessage`、`UserMessage`、`AssistantMessage`、`SystemMessage`、`ToolCallMessage`、`ToolResultMessage`，支持序列化/反序列化
+- 创建 `agent/tools/ToolDefinition.py`、`ToolCall.py`、`ToolResult.py`：Provider 无关的 Tool Protocol
+- 创建 `agent/tools/Tool.py`：抽象 Tool 基类（`definition` + `execute()`）
+- 创建 `agent/tools/ToolRegistry.py`：Tool Registry，提供 `register()`、`unregister()`、`get()`、`definitions()`
+- 创建 `agent/tools/ToolExecutor.py`：Tool Executor，处理 Tool 不存在/崩溃为 error result
+- 创建 `agent/providers/ProviderAdapter.py`、`OpenAIAdapter.py`、`AnthropicAdapter.py`：Provider Adapter 层，统一接口 `buildRequest()` + `parseResponse()`
+- 创建 `agent/runtime/ChatResponse.py`：`ChatResponse` 数据结构（assistant_message + tool_calls + stop_reason）
+- 创建 `agent/runtime/AgentRuntime.py`：`AgentRuntime`，唯一入口 `run(session_id, user_message) → str`，含 Agent Loop
+- 升级 `agent/runtime/Conversation.py`：内部存储从 dict 升级为 Protocol Message，新增 `addMessage()` / `getMessages()`，保留 `appendUser()`/`appendAssistant()` 兼容
+- 升级 `agent/providers/LLMClient.py`：新增 `chat(messages, tool_definitions) → ChatResponse`，保留 `chatDict()` 兼容
+- 升级 `agent/runtime/ChatService.py`：委托 AgentRuntime 处理所有聊天
+- 升级 `agent/context/ContextBuilder.py`：build() 返回 `list[BaseMessage]`
+- 升级 `agent/context/Summarizer.py`：过滤 ToolCallMessage/ToolResultMessage
+- 升级 `agent/context/CompactionManager.py`：支持 BaseMessage 列表
+- 升级 `agent/context/TokenEstimator.py`：支持 BaseMessage 列表
+- 升级 `agent/sessions/SessionStore.py`：序列化为 Protocol Message 格式
+- 升级 `agent/context/RuntimeConfig.py`：新增 `max_tool_iterations`
 - 升级 `config/runtime.json`：新增 `max_tool_iterations: 10`
-- 升级 `main.py`：注册 EchoTool，接入 AgentRuntime，新增 `/tools` 命令
+- 升级 `Main.py`：注册 EchoTool，接入 AgentRuntime，新增 `/tools` 命令
 
 ### 新增文件（15 个）
 
-- `agent/runtime/messages.py`
-- `agent/runtime/agent_runtime.py`
-- `agent/runtime/chat_response.py`
-- `agent/tools/tool.py`
-- `agent/tools/tool_definition.py`
-- `agent/tools/tool_call.py`
-- `agent/tools/tool_result.py`
-- `agent/tools/tool_registry.py`
-- `agent/tools/tool_executor.py`
-- `agent/providers/adapter.py`
-- `agent/providers/openai_adapter.py`
-- `agent/providers/anthropic_adapter.py`
+- `agent/runtime/Messages.py`
+- `agent/runtime/AgentRuntime.py`
+- `agent/runtime/ChatResponse.py`
+- `agent/tools/Tool.py`
+- `agent/tools/ToolDefinition.py`
+- `agent/tools/ToolCall.py`
+- `agent/tools/ToolResult.py`
+- `agent/tools/ToolRegistry.py`
+- `agent/tools/ToolExecutor.py`
+- `agent/providers/ProviderAdapter.py`
+- `agent/providers/OpenAIAdapter.py`
+- `agent/providers/AnthropicAdapter.py`
 
 ### 验证结果
 
@@ -291,25 +291,25 @@
 
 ### 所做工作
 
-- 创建 `gateway/schemas.py`：Pydantic 请求/响应模型，包括 `ChatRequest`, `ChatResponse`, `SessionCreateRequest`, `SessionUpdateRequest`, `SessionResponse`, `AttachmentResponse`, `ErrorResponse`
-- 创建 `gateway/gateway_server.py`：FastAPI Gateway，`GET /health`, `POST /chat`, session CRUD, attachment upload/list
-- 创建 `gateway/session_api.py`：Session REST API（`GET /sessions`, `POST /sessions`, `GET/PATCH/DELETE /sessions/{id}`）
-- 创建 `gateway/attachment_store.py`：`AttachmentStore`（文件存储）和 `AttachmentIndex`（元数据管理），附件按 session 隔离存储
-- 创建 `gateway/attachment_api.py`：Attachment REST API（`POST/GET/DELETE /attachments`）
+- 创建 `gateway/GatewaySchemas.py`：Pydantic 请求/响应模型，包括 `ChatRequest`, `ChatResponse`, `SessionCreateRequest`, `SessionUpdateRequest`, `SessionResponse`, `AttachmentResponse`, `ErrorResponse`
+- 创建 `gateway/GatewayServer.py`：FastAPI Gateway，`GET /health`, `POST /chat`, session CRUD, attachment upload/list
+- 创建 `gateway/SessionRouter.py`：Session REST API（`GET /sessions`, `POST /sessions`, `GET/PATCH/DELETE /sessions/{id}`）
+- 创建 `gateway/AttachmentStore.py`：`AttachmentStore`（文件存储）和 `AttachmentIndex`（元数据管理），附件按 session 隔离存储
+- 创建 `gateway/AttachmentRouter.py`：Attachment REST API（`POST/GET/DELETE /attachments`）
 - 创建 `frontend/index.html`：React SPA（Chat UI + Session 管理 + 附件上传），使用 React 18 CDN + Babel standalone
-- 创建 `desktop/app.py`：PyQt6 桌面应用，后台运行 Gateway，嵌入 QWebEngineView 加载 React 前端
+- 创建 `desktop/DesktopApp.py`：PyQt6 桌面应用，后台运行 Gateway，嵌入 QWebEngineView 加载 React 前端
 - 安装 `PyQt6-WebEngine` 依赖
 
 ### 新增文件
 
 - `gateway/__init__.py`（已有）
-- `gateway/schemas.py`
-- `gateway/gateway_server.py`
-- `gateway/session_api.py`
-- `gateway/attachment_store.py`
-- `gateway/attachment_api.py`
+- `gateway/GatewaySchemas.py`
+- `gateway/GatewayServer.py`
+- `gateway/SessionRouter.py`
+- `gateway/AttachmentStore.py`
+- `gateway/AttachmentRouter.py`
 - `frontend/index.html`
-- `desktop/app.py`
+- `desktop/DesktopApp.py`
 
 ### 验证结果
 
@@ -336,20 +336,20 @@
 
 ### 所做工作
 
-- 创建 `agent/scheduler/scheduler.py`：抽象 `Scheduler` 接口（`start()`, `stop()`, `createTask()`, `updateTask()`, `deleteTask()`, `enableTask()`, `disableTask()`, `triggerTask()`, `listTasks()`）
-- 创建 `agent/scheduler/task.py`：`SchedulerTask` 数据结构，平台无关（task_id, session_id, name, prompt, cron_expression, enabled, created_at, updated_at），支持序列化/反序列化
-- 创建 `agent/scheduler/scheduler_store.py`：Task 持久化到 `data/tasks/`，程序重启恢复
-- 创建 `agent/scheduler/cron_scheduler.py`：基于 APScheduler 的 Unix Cron 实现，封装所有平台细节
-- 创建 `agent/scheduler/scheduler_manager.py`：`SchedulerManager`，唯一入口，负责创建/更新/删除/启用/禁用/触发任务，触发时调用 AgentRuntime.run()
-- 修改 `main.py`：新增 `/schedule create/update/delete/enable/disable/list/trigger` 命令
+- 创建 `agent/scheduler/Scheduler.py`：抽象 `Scheduler` 接口（`start()`, `stop()`, `createTask()`, `updateTask()`, `deleteTask()`, `enableTask()`, `disableTask()`, `triggerTask()`, `listTasks()`）
+- 创建 `agent/scheduler/SchedulerTask.py`：`SchedulerTask` 数据结构，平台无关（task_id, session_id, name, prompt, cron_expression, enabled, created_at, updated_at），支持序列化/反序列化
+- 创建 `agent/scheduler/SchedulerStore.py`：Task 持久化到 `data/tasks/`，程序重启恢复
+- 创建 `agent/scheduler/CronScheduler.py`：基于 APScheduler 的 Unix Cron 实现，封装所有平台细节
+- 创建 `agent/scheduler/SchedulerManager.py`：`SchedulerManager`，唯一入口，负责创建/更新/删除/启用/禁用/触发任务，触发时调用 AgentRuntime.run()
+- 修改 `Main.py`：新增 `/schedule create/update/delete/enable/disable/list/trigger` 命令
 
 ### 新增文件
 
-- `agent/scheduler/scheduler.py`
-- `agent/scheduler/task.py`
-- `agent/scheduler/scheduler_store.py`
-- `agent/scheduler/cron_scheduler.py`
-- `agent/scheduler/scheduler_manager.py`
+- `agent/scheduler/Scheduler.py`
+- `agent/scheduler/SchedulerTask.py`
+- `agent/scheduler/SchedulerStore.py`
+- `agent/scheduler/CronScheduler.py`
+- `agent/scheduler/SchedulerManager.py`
 
 ### 验证结果
 
@@ -373,32 +373,32 @@
 
 ### 所做工作
 
-- 创建 `agent/workspace/workspace.py`：`Workspace` 数据结构（workspace_id, root_path, created_at），每 Session 绑定一个
-- 创建 `agent/workspace/path_resolver.py`：`PathResolver`，解析相对路径、阻止 `..`/绝对路径/软链接逃逸
-- 创建 `agent/workspace/workspace_manager.py`：`WorkspaceManager`，set/get/delete Workspace + 创建 PathResolver
-- 创建 `agent/approval/approval.py`：`ApprovalRequest`（approval_id, session_id, tool_call_id, tool_name, status: pending/approved/rejected），支持序列化
-- 创建 `agent/approval/approval_store.py`：`ApprovalStore`，持久化 Approval 到 `data/approvals/`
-- 创建 `agent/approval/approval_manager.py`：`ApprovalManager`，同步模式（CLI input）和异步模式（Gateway），approve/reject/pending list
-- 创建 `agent/tools/workspace_tools.py`：
+- 创建 `agent/workspace/Workspace.py`：`Workspace` 数据结构（workspace_id, root_path, created_at），每 Session 绑定一个
+- 创建 `agent/workspace/PathResolver.py`：`PathResolver`，解析相对路径、阻止 `..`/绝对路径/软链接逃逸
+- 创建 `agent/workspace/WorkspaceManager.py`：`WorkspaceManager`，set/get/delete Workspace + 创建 PathResolver
+- 创建 `agent/approval/ApprovalRequest.py`：`ApprovalRequest`（approval_id, session_id, tool_call_id, tool_name, status: pending/approved/rejected），支持序列化
+- 创建 `agent/approval/ApprovalStore.py`：`ApprovalStore`，持久化 Approval 到 `data/approvals/`
+- 创建 `agent/approval/ApprovalManager.py`：`ApprovalManager`，同步模式（CLI input）和异步模式（Gateway），approve/reject/pending list
+- 创建 `agent/tools/WorkspaceTools.py`：
   - `SetWorkspaceTool`（set_workspace）：创建工作目录
   - `GetWorkspaceTool`（get_workspace）：获取工作目录路径
   - `UpdateFileTool`（update_file）：创建/覆盖/追加文件
   - `ShellTool`（run_command）：执行 Shell 命令，cwd 校验
   - `DownloadTool`（create_download）：注册文件供 Gateway 下载
-- 修改 `agent/runtime/agent_runtime.py`：新增审批流程 `_executeWithApproval()`，CLI 模式同步等待用户确认，无需审批工具（echo/download/get_workspace）直接执行
-- 修改 `main.py`：注册所有 Workspace Tools，新增 `/approval list/approve/reject` 命令
+- 修改 `agent/runtime/AgentRuntime.py`：新增审批流程 `_executeWithApproval()`，CLI 模式同步等待用户确认，无需审批工具（echo/download/get_workspace）直接执行
+- 修改 `Main.py`：注册所有 Workspace Tools，新增 `/approval list/approve/reject` 命令
 
 ### 新增/修改文件
 
-- `agent/workspace/workspace.py`（新增）
-- `agent/workspace/path_resolver.py`（新增）
-- `agent/workspace/workspace_manager.py`（新增）
-- `agent/approval/approval.py`（新增）
-- `agent/approval/approval_store.py`（新增）
-- `agent/approval/approval_manager.py`（新增）
-- `agent/tools/workspace_tools.py`（新增）
-- `agent/runtime/agent_runtime.py`（修改）
-- `main.py`（修改）
+- `agent/workspace/Workspace.py`（新增）
+- `agent/workspace/PathResolver.py`（新增）
+- `agent/workspace/WorkspaceManager.py`（新增）
+- `agent/approval/ApprovalRequest.py`（新增）
+- `agent/approval/ApprovalStore.py`（新增）
+- `agent/approval/ApprovalManager.py`（新增）
+- `agent/tools/WorkspaceTools.py`（新增）
+- `agent/runtime/AgentRuntime.py`（修改）
+- `Main.py`（修改）
 
 ### 验证结果
 
@@ -421,34 +421,34 @@
 
 ### 所做工作
 
-- 创建 `agent/skills/skill.py`：`Skill` dataclass（name, description, instructions, resources, templates, checklists），`toIndexEntry()` 轻量索引，`toContextBlock()` 完整上下文
-- 创建 `agent/skills/skill_loader.py`：`SkillLoader`，从 `skills/<name>/SKILL.md` 加载 YAML frontmatter + Markdown body
-- 创建 `agent/skills/skill_registry.py`：`SkillRegistry`，扫描 skills/ 目录、加载 Skill、构建 index
-- 创建 `agent/skills/skill_usage.py`：`SkillUsageTracker`，记录 Skill 使用到 `data/skill_usage/` JSONL
-- 创建 `agent/tools/skill_tools.py`：`SelectSkillTool`，LLM 通过此 tool 请求加载 Skill
+- 创建 `agent/skills/Skill.py`：`Skill` dataclass（name, description, instructions, resources, templates, checklists），`toIndexEntry()` 轻量索引，`toContextBlock()` 完整上下文
+- 创建 `agent/skills/SkillLoader.py`：`SkillLoader`，从 `skills/<name>/SKILL.md` 加载 YAML frontmatter + Markdown body
+- 创建 `agent/skills/SkillRegistry.py`：`SkillRegistry`，扫描 skills/ 目录、加载 Skill、构建 index
+- 创建 `agent/skills/SkillUsageTracker.py`：`SkillUsageTracker`，记录 Skill 使用到 `data/skill_usage/` JSONL
+- 创建 `agent/tools/SkillTools.py`：`SelectSkillTool`，LLM 通过此 tool 请求加载 Skill
 - 创建 3 个示例 Skill：
   - `skills/course-report/SKILL.md`：课程报告生成
   - `skills/material-summary/SKILL.md`：学习资料整理
   - `skills/presentation-outline/SKILL.md`：演示文稿大纲
-- 修改 `agent/context/context_builder.py`：增加 Skill Index（轻量）和 Selected Skill（完整），输出顺序 System → Soul → Skill Index → Memory → Selected Skill → Summary → Recent Turns
-- 修改 `agent/runtime/agent_runtime.py`：支持 `skill_name` 参数（explicit skill），增加 `_handleSelectSkill()` 处理 auto skill 选择
-- 修改 `agent/runtime/chat_service.py`：新增 `sendWithSkill()` 方法
-- 修改 `main.py`：新增 `/skill list`、`/skill show <name>`、`/skill <name> <task>`、`/skill usage` 命令
+- 修改 `agent/context/ContextBuilder.py`：增加 Skill Index（轻量）和 Selected Skill（完整），输出顺序 System → Soul → Skill Index → Memory → Selected Skill → Summary → Recent Turns
+- 修改 `agent/runtime/AgentRuntime.py`：支持 `skill_name` 参数（explicit skill），增加 `_handleSelectSkill()` 处理 auto skill 选择
+- 修改 `agent/runtime/ChatService.py`：新增 `sendWithSkill()` 方法
+- 修改 `Main.py`：新增 `/skill list`、`/skill show <name>`、`/skill <name> <task>`、`/skill usage` 命令
 
 ### 新增/修改文件
 
-- `agent/skills/skill.py`（新增）
-- `agent/skills/skill_loader.py`（新增）
-- `agent/skills/skill_registry.py`（新增）
-- `agent/skills/skill_usage.py`（新增）
-- `agent/tools/skill_tools.py`（新增）
+- `agent/skills/Skill.py`（新增）
+- `agent/skills/SkillLoader.py`（新增）
+- `agent/skills/SkillRegistry.py`（新增）
+- `agent/skills/SkillUsageTracker.py`（新增）
+- `agent/tools/SkillTools.py`（新增）
 - `skills/course-report/SKILL.md`（新增）
 - `skills/material-summary/SKILL.md`（新增）
 - `skills/presentation-outline/SKILL.md`（新增）
-- `agent/context/context_builder.py`（修改）
-- `agent/runtime/agent_runtime.py`（修改）
-- `agent/runtime/chat_service.py`（修改）
-- `main.py`（修改）
+- `agent/context/ContextBuilder.py`（修改）
+- `agent/runtime/AgentRuntime.py`（修改）
+- `agent/runtime/ChatService.py`（修改）
+- `Main.py`（修改）
 
 ### 验证结果
 

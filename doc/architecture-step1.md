@@ -8,8 +8,8 @@ Step 1 在 Step 0 的基础上实现了最小 CLI 多轮对话能力。程序能
 
 ```
 agent/runtime/
-├── conversation.py    # 对话历史管理
-├── chat_service.py    # 协调层
+├── Conversation.py    # 对话历史管理
+├── ChatService.py    # 协调层
 ```
 
 ## 模块职责
@@ -30,7 +30,7 @@ agent/runtime/
 - LLM 失败时不追加空 assistant，用户消息保留
 - 不知道 stdin、stdout
 
-### main.py（修改）
+### Main.py（修改）
 
 - while True 循环
 - 读取 stdin，判断命令，调用 ChatService，输出结果

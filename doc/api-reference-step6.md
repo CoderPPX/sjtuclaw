@@ -5,12 +5,12 @@
 ### 启动
 
 ```bash
-python desktop/app.py   # 启动桌面应用（含 Gateway）
+python desktop/DesktopApp.py   # 启动桌面应用（含 Gateway）
 ```
 
-或通过 main.py 直接 CLI 模式：
+或通过 Main.py 直接 CLI 模式：
 ```bash
-python main.py          # 纯 CLI 模式（不启动 Gateway）
+python Main.py          # 纯 CLI 模式（不启动 Gateway）
 ```
 
 ## Gateway API
@@ -87,7 +87,7 @@ python main.py          # 纯 CLI 模式（不启动 Gateway）
 ## 桌面应用 (PyQt6)
 
 ```python
-# desktop/app.py
+# desktop/DesktopApp.py
 class DesktopApp(QMainWindow):
     """PyQt6 窗口，内嵌 QWebEngineView 加载 React 前端"""
 ```

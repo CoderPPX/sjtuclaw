@@ -38,7 +38,7 @@ class ChatService:
   - 失败时用户消息保留，不追加空 assistant
   - 抛出 LLMError
 
-## main.py
+## Main.py
 
 ```python
 def main() -> None

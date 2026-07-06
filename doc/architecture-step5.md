@@ -24,37 +24,37 @@ User → ChatService → AgentRuntime → CompactionManager → ContextBuilder
 
 ```
 agent/runtime/
-├── messages.py         # BaseMessage, User, Assistant, System, ToolCall, ToolResult
-├── agent_runtime.py    # Agent Loop + Tool Loop
-├── chat_response.py    # ChatResponse dataclass
+├── Messages.py         # BaseMessage, User, Assistant, System, ToolCall, ToolResult
+├── AgentRuntime.py    # Agent Loop + Tool Loop
+├── ChatResponse.py    # ChatResponse dataclass
 ```
 
 ### Tool Protocol
 
 ```
 agent/tools/
-├── tool_definition.py  # ToolDefinition (provider-agnostic)
-├── tool_call.py        # ToolCall
-├── tool_result.py      # ToolResult
-├── tool.py             # Abstract Tool base class
-├── tool_registry.py    # Tool Registry
-├── tool_executor.py    # Tool Executor
+├── ToolDefinition.py  # ToolDefinition (provider-agnostic)
+├── ToolCall.py        # ToolCall
+├── ToolResult.py      # ToolResult
+├── Tool.py             # Abstract Tool base class
+├── ToolRegistry.py    # Tool Registry
+├── ToolExecutor.py    # Tool Executor
 ```
 
 ### Provider Adapter
 
 ```
 agent/providers/
-├── adapter.py          # Abstract ProviderAdapter interface
-├── openai_adapter.py   # OpenAI Adapter
-├── anthropic_adapter.py # Anthropic Adapter
+├── ProviderAdapter.py          # Abstract ProviderAdapter interface
+├── OpenAIAdapter.py        # OpenAI Adapter
+├── AnthropicAdapter.py    # Anthropic Adapter
 ```
 
 ### Internal Response
 
 ```
 agent/runtime/
-└── chat_response.py    # ChatResponse(assistant_message, tool_calls, stop_reason)
+└── ChatResponse.py    # ChatResponse(assistant_message, tool_calls, stop_reason)
 ```
 
 ## 关键设计决策

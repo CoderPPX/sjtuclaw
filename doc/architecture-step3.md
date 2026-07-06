@@ -8,10 +8,10 @@ Step 3 实现了 Stable Context，包括 System Prompt、Soul、Memory、Context
 
 ```
 agent/context/
-    context_builder.py    # 上下文构建器
+    ContextBuilder.py    # 上下文构建器
 agent/memory/
-    memory.py             # Memory 数据结构
-    memory_store.py       # Memory 持久化
+    Memory.py             # Memory 数据结构
+    MemoryStore.py       # Memory 持久化
 config/
     system_prompt.md      # 系统提示词
     soul.md               # Agent 人格定义

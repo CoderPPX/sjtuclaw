@@ -19,11 +19,11 @@ CLI ──► SchedulerManager (唯一入口)
 
 ```
 agent/scheduler/
-├── scheduler.py            # Scheduler 抽象接口
-├── task.py                 # SchedulerTask 数据结构
-├── scheduler_store.py      # Task JSON 持久化
-├── cron_scheduler.py       # Unix Cron 实现
-└── scheduler_manager.py    # 调度管理器（唯一入口）
+├── Scheduler.py            # Scheduler 抽象接口
+├── SchedulerTask.py                 # SchedulerTask 数据结构
+├── SchedulerStore.py      # Task JSON 持久化
+├── CronScheduler.py       # Unix Cron 实现
+└── SchedulerManager.py    # 调度管理器（唯一入口）
 ```
 
 ## 关键设计决策

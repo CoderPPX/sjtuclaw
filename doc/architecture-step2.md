@@ -8,9 +8,9 @@ Step 2 在 Step 1 的基础上实现了多 Session 管理与 JSON 持久化。�
 
 ```
 agent/sessions/
-├── session.py            # Session 数据结构
-├── session_store.py      # JSON 持久化
-├── session_manager.py    # Session 管理
+├── Session.py            # Session 数据结构
+├── SessionStore.py      # JSON 持久化
+├── SessionManager.py    # Session 管理
 ```
 
 ## 模块职责

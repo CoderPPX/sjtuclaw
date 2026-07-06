@@ -30,7 +30,7 @@
   - 类名：PascalCase（如 `ModelConfig`）
   - 方法/函数名：camelCase（如 `loadModel()`, `appendUser()`）
   - 属性通常通过 getter/setter 实现：getter 函数名与属性名相同（如 `messages()`），setter 如 `setApiKey()`。
-  - 文件名：snake_case（如 `model_config.py`）
+  - 文件名：PascalCase，与主类名一致（如 `ModelConfig.py`）。含多个类的模块以分组概念命名（如 `Messages.py`、`WorkspaceTools.py`）
 - 所有代码必须包含**完整的类型注解**。
 - 模块之间**单一职责**，通过接口通信，不允许循环依赖。
 - 不允许硬编码 API Key 或任何敏感信息。
