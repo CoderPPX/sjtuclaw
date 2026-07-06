@@ -1,6 +1,5 @@
 """Workspace and advanced tools for Step 8."""
 
-import os
 import subprocess
 import uuid
 from pathlib import Path
@@ -11,7 +10,6 @@ from agent.tools.tool_call import ToolCall
 from agent.tools.tool_result import ToolResult
 from agent.workspace.workspace_manager import WorkspaceManager
 from agent.workspace.path_resolver import PathResolverError
-from gateway.attachment_store import AttachmentStore
 
 
 class SetWorkspaceTool(Tool):
@@ -29,7 +27,7 @@ class SetWorkspaceTool(Tool):
         )
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
-        ws = self._wm.setWorkspace(tool_call.tool_call_id[:8] if not hasattr(tool_call, '_session_id') else "")
+        ws = self._wm.setWorkspace(tool_call.session_id)
         return ToolResult(
             tool_call_id=tool_call.tool_call_id,
             tool_name="set_workspace",
@@ -52,7 +50,7 @@ class GetWorkspaceTool(Tool):
         )
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
-        ws = self._wm.getWorkspace(tool_call.tool_call_id[:8])
+        ws = self._wm.getWorkspace(tool_call.session_id)
         if ws is None:
             return ToolResult(
                 tool_call_id=tool_call.tool_call_id,
@@ -95,7 +93,7 @@ class UpdateFileTool(Tool):
         content = args.get("content", "")
         operation = args.get("operation", "create")
 
-        resolver = self._wm.getResolver(tool_call.tool_call_id[:8])
+        resolver = self._wm.getResolver(tool_call.session_id)
         if resolver is None:
             return ToolResult(
                 tool_call_id=tool_call.tool_call_id,
@@ -156,7 +154,7 @@ class ShellTool(Tool):
         command = args.get("command", "")
         timeout = args.get("timeout", 30)
 
-        ws = self._wm.getWorkspace("")
+        ws = self._wm.getWorkspace(tool_call.session_id)
         if ws is None:
             return ToolResult(
                 tool_call_id=tool_call.tool_call_id,
@@ -167,7 +165,7 @@ class ShellTool(Tool):
 
         cwd = str(ws.root_path)
         # Validate cwd is within workspace
-        resolver = self._wm.getResolver("")
+        resolver = self._wm.getResolver(tool_call.session_id)
         if resolver and not resolver.validate(Path(cwd)):
             return ToolResult(
                 tool_call_id=tool_call.tool_call_id,
@@ -234,7 +232,7 @@ class DownloadTool(Tool):
         args = tool_call.arguments
         path_str = args.get("path", "")
 
-        resolver = self._wm.getResolver("")
+        resolver = self._wm.getResolver(tool_call.session_id)
         if resolver is None:
             return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="create_download",
                               result="No workspace set.", is_error=True)

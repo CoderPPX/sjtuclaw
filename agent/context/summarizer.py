@@ -56,11 +56,8 @@ class Summarizer:
                 content=f"对话历史：\n{formatted}"
             ))
 
-        try:
-            response = self._llm_client.chat(messages)
-            return response.assistant_message
-        except LLMError:
-            raise
+        response = self._llm_client.chat(messages)
+        return response.assistant_message
 
     def _formatTurns(self, turns: list[BaseMessage]) -> str:
         """Format conversation turns as readable text."""

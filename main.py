@@ -78,8 +78,11 @@ def handleScheduleCommand(args: str, sm: SchedulerManager) -> bool:
     parts = args.strip().split()
     if not parts: return False
     cmd = parts[0]
-    session = sm._session_manager.current()
     if cmd == "create" and len(parts) >= 4:
+        session = sm._session_manager.current()
+        if session is None:
+            print("No active session.", file=sys.stderr)
+            return True
         t = sm.createTask(session.session_id, parts[1], " ".join(parts[3:]), parts[2].replace("_", " "))
         print(f"Task: {t.task_id[:8]}")
     elif cmd == "delete" and len(parts) >= 2: print("Deleted" if sm.deleteTask(parts[1]) else "Not found")
@@ -156,6 +159,8 @@ def handleSkillCommand(args: str, registry: SkillRegistry, chat_service: ChatSer
                 print(f"Assistant> {reply}")
             except LLMError as e:
                 print(f"LLM request failed: {e}", file=sys.stderr)
+            except Exception as e:
+                print(f"Unexpected error: {e}", file=sys.stderr)
         return True
 
     return False
@@ -222,6 +227,8 @@ def main() -> None:
             print(f"Assistant> {reply}")
         except LLMError as e:
             print(f"LLM request failed: {e}", file=sys.stderr)
+        except Exception as e:
+            print(f"Unexpected error: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -38,11 +38,11 @@ class BaseMessage:
         _type = data.get("_type", "")
         ts = datetime.fromisoformat(data["timestamp"]) if "timestamp" in data else datetime.now(timezone.utc)
         if _type == "user":
-            return UserMessage(content=data["content"], timestamp=ts)
+            return UserMessage(content=data.get("content", ""), timestamp=ts)
         elif _type == "assistant":
-            return AssistantMessage(content=data["content"], timestamp=ts)
+            return AssistantMessage(content=data.get("content", ""), timestamp=ts)
         elif _type == "system":
-            return SystemMessage(content=data["content"], timestamp=ts)
+            return SystemMessage(content=data.get("content", ""), timestamp=ts)
         elif _type == "tool_call":
             return ToolCallMessage(
                 content=data.get("content", ""),

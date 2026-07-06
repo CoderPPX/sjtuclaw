@@ -1,10 +1,9 @@
-import json
-from typing import Any, cast
+from typing import Any
 
-from anthropic.types import Message, ContentBlock
+from anthropic.types import Message
 
 from agent.providers.adapter import ProviderAdapter
-from agent.runtime.messages import BaseMessage, SystemMessage, UserMessage, AssistantMessage, ToolCallMessage, ToolResultMessage
+from agent.runtime.messages import BaseMessage, SystemMessage, ToolCallMessage, ToolResultMessage
 from agent.runtime.chat_response import ChatResponse
 from agent.tools.tool_definition import ToolDefinition
 from agent.tools.tool_call import ToolCall

@@ -25,34 +25,38 @@ def loadModel(name: str | None = None) -> ModelConfig:
             requested model does not exist.
     """
     if not CONFIG_PATH.exists():
-        raise ModelLoadError(f"config/models.json not found")
+        raise ModelLoadError("config/models.json not found")
 
     try:
         with open(CONFIG_PATH, "r") as f:
             data = json.load(f)
-    except json.JSONDecodeError as e:
-        raise ModelLoadError(f"config/models.json is not valid JSON: {e}")
+    except (json.JSONDecodeError, OSError) as e:
+        raise ModelLoadError(f"Failed to load config/models.json: {e}")
 
     if not isinstance(data, dict):
         raise ModelLoadError("config/models.json must be a JSON object")
+
+    default = data.get("default")
+    if name is None:
+        if not isinstance(default, str) or not default:
+            raise ModelLoadError("'default' must be a non-empty string")
+        name = default
 
     models = data.get("models")
     if not isinstance(models, dict):
         raise ModelLoadError("config/models.json must contain a 'models' dictionary")
 
-    if name is None:
-        default = data.get("default")
-        if not default:
-            raise ModelLoadError("default model not found")
-        name = default
-
     model_data = models.get(name)
     if model_data is None:
-        raise ModelLoadError(f"default model {name} not found")
+        # Distinguish between default and explicit lookup
+        if name == default:
+            raise ModelLoadError(f"default model '{name}' not found in models")
+        else:
+            raise ModelLoadError(f"model '{name}' not found in models")
 
     required_fields = ["type", "base_url", "api_key", "model"]
     for field in required_fields:
-        if field not in model_data:
+        if field not in model_data or model_data[field] is None:
             raise ModelLoadError(f"model '{name}' is missing field '{field}'")
 
     return ModelConfig(**model_data)

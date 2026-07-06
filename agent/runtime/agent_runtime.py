@@ -64,6 +64,9 @@ class AgentRuntime:
             if skill:
                 self._context_builder.setSelectedSkill(skill_name)
 
+        # Set session context for tool execution
+        self._tool_executor.setSessionId(session_id)
+
         # Append user message
         conversation.addMessage(UserMessage(content=user_message))
 
@@ -105,6 +108,9 @@ class AgentRuntime:
                         break
 
                 for tc in response.tool_calls:
+                    # select_skill is handled above, skip execution here
+                    if tc.tool_name == "select_skill":
+                        continue
                     result = self._executeWithApproval(session_id, tc, conversation)
                     conversation.addMessage(
                         ToolResultMessage(

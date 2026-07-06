@@ -79,7 +79,7 @@ class ContextBuilder:
 
         # Recent Turns
         all_msgs = session.conversation.getMessages()
-        compacted_up_to = session.compacted_up_to
+        compacted_up_to = min(max(0, session.compacted_up_to), len(all_msgs))
         uncompacted = all_msgs[compacted_up_to:]
         keep_turns = self._runtime_config.keep_recent_turns
         recent_msg_count = keep_turns * 2

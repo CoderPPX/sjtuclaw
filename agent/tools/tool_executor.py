@@ -12,6 +12,11 @@ class ToolExecutor:
 
     def __init__(self, tool_registry: ToolRegistry) -> None:
         self._tool_registry = tool_registry
+        self._session_id: str = ""
+
+    def setSessionId(self, session_id: str) -> None:
+        """Set the current session ID for tool execution context."""
+        self._session_id = session_id
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Execute a single tool call.
@@ -31,6 +36,10 @@ class ToolExecutor:
                 result=f"Tool '{tool_call.tool_name}' not found",
                 is_error=True,
             )
+
+        # Inject session_id into tool call for workspace context
+        if self._session_id and not tool_call.session_id:
+            tool_call.session_id = self._session_id
 
         try:
             return tool.execute(tool_call)

@@ -76,7 +76,13 @@ class MemoryStore:
     def _loadSingle(self, path: Path) -> Memory | None:
         try:
             data = json.loads(path.read_text())
-            created_at = datetime.fromisoformat(data["created_at"]) if "created_at" in data else None
+            created_at_val = data.get("created_at")
+            created_at: datetime | None = None
+            if created_at_val:
+                try:
+                    created_at = datetime.fromisoformat(created_at_val)
+                except (ValueError, TypeError):
+                    created_at = None
             return Memory(
                 memory_id=data["memory_id"],
                 content=data["content"],

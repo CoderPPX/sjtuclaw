@@ -27,4 +27,4 @@ class Summary:
 
     @property
     def is_empty(self) -> bool:
-        return not self._content
+        return not self._content.strip()

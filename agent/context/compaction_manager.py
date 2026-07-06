@@ -3,7 +3,7 @@ from agent.context.summary import Summary
 from agent.context.summarizer import Summarizer
 from agent.context.token_estimator import TokenEstimator
 from agent.context.runtime_config import RuntimeConfig
-from agent.runtime.messages import BaseMessage, ToolCallMessage, ToolResultMessage
+from agent.runtime.messages import BaseMessage, SystemMessage, ToolCallMessage, ToolResultMessage
 from agent.providers.llm_client import LLMError
 
 
@@ -54,7 +54,7 @@ class CompactionManager:
                 break
 
             old_turns = self._selectTurnsForCompaction(
-                session, keep_turns, context_messages
+                session, keep_turns
             )
             if not old_turns:
                 break
@@ -77,7 +77,6 @@ class CompactionManager:
         self,
         session: Session,
         keep_turns: int,
-        context_messages: list[BaseMessage],
     ) -> list[BaseMessage]:
         """Select old turns for compaction that haven't been compacted yet.
 
@@ -97,7 +96,6 @@ class CompactionManager:
 
     def _buildCompactedContext(self, session: Session) -> list[BaseMessage]:
         """Build a compacted context view for token estimation."""
-        from agent.runtime.messages import SystemMessage
         messages: list[BaseMessage] = []
         if session.summary and not session.summary.is_empty:
             messages.append(SystemMessage(content=f"[Summary] {session.summary.content}"))

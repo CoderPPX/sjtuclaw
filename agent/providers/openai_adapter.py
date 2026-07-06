@@ -4,7 +4,7 @@ from typing import Any
 from openai.types.chat import ChatCompletion
 
 from agent.providers.adapter import ProviderAdapter
-from agent.runtime.messages import BaseMessage, UserMessage, AssistantMessage, SystemMessage, ToolCallMessage, ToolResultMessage
+from agent.runtime.messages import BaseMessage, ToolCallMessage, ToolResultMessage
 from agent.runtime.chat_response import ChatResponse
 from agent.tools.tool_definition import ToolDefinition
 from agent.tools.tool_call import ToolCall

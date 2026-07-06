@@ -71,6 +71,8 @@ class Session:
 
     @compacted_up_to.setter
     def compacted_up_to(self, value: int) -> None:
+        if value < 0:
+            raise ValueError("compacted_up_to must be non-negative")
         self._compacted_up_to = value
         self._updated_at = datetime.now(timezone.utc)
 

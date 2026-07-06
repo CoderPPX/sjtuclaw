@@ -92,8 +92,6 @@ class LLMClient:
 
             return self._adapter.parseResponse(response)
 
-        except LLMError:
-            raise
         except Exception as e:
             raise LLMError(f"LLM request failed: {e}")
 

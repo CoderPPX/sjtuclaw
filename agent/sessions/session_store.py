@@ -77,14 +77,27 @@ class SessionStore:
             msg = BaseMessage.fromDict(msg_data)
             session.conversation.addMessage(msg)
 
-        # Restore summary if present
+        # Restore summary if present (safe key access)
         summary_data = data.get("summary")
-        if summary_data:
-            updated_at = datetime.fromisoformat(summary_data["updated_at"])
-            session.summary = Summary(
-                content=summary_data["content"],
-                updated_at=updated_at,
+        if summary_data and isinstance(summary_data, dict):
+            summary_content = summary_data.get("content", "")
+            summary_updated_at = None
+            if summary_data.get("updated_at"):
+                try:
+                    summary_updated_at = datetime.fromisoformat(summary_data["updated_at"])
+                except (ValueError, TypeError):
+                    summary_updated_at = None
+            session._summary = Summary(
+                content=summary_content,
+                updated_at=summary_updated_at,
             )
+
+        # Restore original updated_at after creating the session
+        if data.get("updated_at"):
+            try:
+                session._updated_at = datetime.fromisoformat(data["updated_at"])
+            except (ValueError, TypeError):
+                pass
 
         return session
 
