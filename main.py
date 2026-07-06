@@ -15,278 +15,165 @@ from agent.tools.tool import Tool
 from agent.tools.tool_definition import ToolDefinition
 from agent.tools.tool_call import ToolCall
 from agent.tools.tool_result import ToolResult
+from agent.tools.workspace_tools import (
+    SetWorkspaceTool, GetWorkspaceTool, UpdateFileTool, ShellTool, DownloadTool,
+)
+from agent.workspace.workspace_manager import WorkspaceManager
+from agent.approval.approval_manager import ApprovalManager
 from agent.runtime.agent_runtime import AgentRuntime
 from agent.runtime.chat_service import ChatService
 from agent.scheduler.scheduler_manager import SchedulerManager
-from agent.scheduler.task import SchedulerTask
 
 
 class EchoTool(Tool):
-    """Simple echo tool for testing."""
-
     @property
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
-            name="echo",
-            description="Echo back the input text",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "text": {
-                        "type": "string",
-                        "description": "The text to echo",
-                    },
-                },
-                "required": ["text"],
-            },
-        )
-
-    def execute(self, tool_call: ToolCall) -> ToolResult:
-        text = tool_call.arguments.get("text", "")
-        return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
-            tool_name="echo",
-            result=text,
-        )
+            name="echo", description="Echo back the input text",
+            parameters={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
+    def execute(self, tc: ToolCall) -> ToolResult:
+        return ToolResult(tool_call_id=tc.tool_call_id, tool_name="echo", result=tc.arguments.get("text", ""))
 
 
-def handleSessionCommand(args: str, session_manager: SessionManager) -> bool:
+def handleSessionCommand(args: str, sm: SessionManager) -> bool:
     parts = args.strip().split()
-    if not parts:
-        return False
+    if not parts: return False
     cmd = parts[0]
-
     if cmd == "new":
-        s = session_manager.new()
-        print(f"Created session: {s.session_id[:8]} ({s.title})")
-        return True
+        print(f"Created: {sm.new().session_id[:8]}")
     elif cmd == "list":
-        for s in session_manager.list():
-            marker = " ← current" if s.session_id == session_manager.current().session_id else ""
+        for s in sm.list():
+            marker = " ←" if s.session_id == sm.current().session_id else ""
             print(f"  {s.session_id[:8]} {s.title}{marker}")
-        return True
     elif cmd == "switch" and len(parts) >= 2:
-        s = session_manager.switch(parts[1])
-        if s:
-            print(f"Switched to session: {s.session_id[:8]} ({s.title})")
-        else:
-            print(f"Session not found: {parts[1]}")
-        return True
+        s = sm.switch(parts[1])
+        print(f"Switched: {s.session_id[:8]}" if s else "Not found")
     elif cmd == "rename" and len(parts) >= 3:
-        if session_manager.rename(parts[1], " ".join(parts[2:])):
-            print("Session renamed.")
-        else:
-            print(f"Session not found: {parts[1]}")
-        return True
+        print("Renamed" if sm.rename(parts[1], " ".join(parts[2:])) else "Not found")
     elif cmd == "delete" and len(parts) >= 2:
-        if session_manager.delete(parts[1]):
-            print(f"Session deleted. Current: {session_manager.current().session_id[:8]}")
+        if sm.delete(parts[1]):
+            print(f"Deleted. Current: {sm.current().session_id[:8]}")
         else:
-            print(f"Session not found: {parts[1]}")
-        return True
-    return False
-
-
-def handleMemoryCommand(args: str, memory_store: MemoryStore) -> bool:
-    parts = args.strip().split()
-    if not parts:
-        return False
-    cmd = parts[0]
-
-    if cmd == "add" and len(parts) >= 2:
-        mem = memory_store.add(" ".join(parts[1:]))
-        print(f"Memory added: {mem.memory_id[:8]}")
-        return True
-    elif cmd == "list":
-        memories = memory_store.list()
-        if not memories:
-            print("No memories.")
-        else:
-            for m in memories:
-                print(f"  {m.memory_id[:8]} {m.content}")
-        return True
-    elif cmd == "delete" and len(parts) >= 2:
-        memory_store.delete(parts[1])
-        print(f"Memory deleted: {parts[1][:8]}")
-        return True
-    return False
-
-
-def handleScheduleCommand(args: str, scheduler_manager: SchedulerManager) -> bool:
-    """Handle /schedule commands. Returns True if handled."""
-    parts = args.strip().split()
-    if not parts:
-        return False
-    cmd = parts[0]
-    session = scheduler_manager._session_manager.current()
-
-    if cmd == "create" and len(parts) >= 4:
-        # /schedule create <name> <cron> <prompt...>
-        # cron format: */5 * * * * → use underscore: */5_*_*_*_*
-        name = parts[1]
-        cron = parts[2].replace("_", " ")
-        prompt = " ".join(parts[3:])
-        if not session:
-            print("No active session.")
-            return True
-        task = scheduler_manager.createTask(session.session_id, name, prompt, cron)
-        print(f"Task created: {task.task_id[:8]} ({name})")
-        return True
-
-    elif cmd == "update" and len(parts) >= 4:
-        task_id = parts[1]
-        field = parts[2]
-        value = " ".join(parts[3:])
-        kwargs = {}
-        if field == "name":
-            kwargs["name"] = value
-        elif field == "prompt":
-            kwargs["prompt"] = value
-        elif field == "cron":
-            kwargs["cron_expression"] = value.replace("_", " ")
-        if scheduler_manager.updateTask(task_id, **kwargs):
-            print("Task updated.")
-        else:
-            print("Task not found.")
-        return True
-
-    elif cmd == "delete" and len(parts) >= 2:
-        if scheduler_manager.deleteTask(parts[1]):
-            print("Task deleted.")
-        else:
-            print("Task not found.")
-        return True
-
-    elif cmd == "enable" and len(parts) >= 2:
-        if scheduler_manager.enableTask(parts[1]):
-            print("Task enabled.")
-        else:
-            print("Task not found.")
-        return True
-
-    elif cmd == "disable" and len(parts) >= 2:
-        if scheduler_manager.disableTask(parts[1]):
-            print("Task disabled.")
-        else:
-            print("Task not found.")
-        return True
-
-    elif cmd == "list":
-        tasks = scheduler_manager.listTasks()
-        if not tasks:
-            print("No scheduled tasks.")
-        else:
-            for t in tasks:
-                status = "enabled" if t.enabled else "disabled"
-                print(f"  {t.task_id[:8]} [{status}] {t.name} ({t.cron_expression})")
-        return True
-
-    elif cmd == "trigger" and len(parts) >= 2:
-        if scheduler_manager.triggerTask(parts[1]):
-            print("Task triggered.")
-        else:
-            print("Task not found.")
-        return True
-
-    return False
-
-
-def handleToolsCommand(tool_registry: ToolRegistry) -> None:
-    tools = tool_registry.listAll()
-    if not tools:
-        print("No tools registered.")
+            print("Not found")
     else:
-        for t in tools:
-            print(f"  {t.definition.name}: {t.definition.description}")
+        return False
+    return True
+
+
+def handleMemoryCommand(args: str, ms: MemoryStore) -> bool:
+    parts = args.strip().split()
+    if not parts: return False
+    cmd = parts[0]
+    if cmd == "add" and len(parts) >= 2:
+        print(f"Added: {ms.add(' '.join(parts[1:])).memory_id[:8]}")
+    elif cmd == "list":
+        memories = ms.list()
+        if not memories: print("No memories.")
+        else:
+            for m in memories: print(f"  {m.memory_id[:8]} {m.content}")
+    elif cmd == "delete" and len(parts) >= 2:
+        ms.delete(parts[1]); print(f"Deleted: {parts[1][:8]}")
+    else: return False
+    return True
+
+
+def handleScheduleCommand(args: str, sm: SchedulerManager) -> bool:
+    parts = args.strip().split()
+    if not parts: return False
+    cmd = parts[0]
+    session = sm._session_manager.current()
+    if cmd == "create" and len(parts) >= 4:
+        name, cron = parts[1], parts[2].replace("_", " ")
+        prompt = " ".join(parts[3:])
+        t = sm.createTask(session.session_id, name, prompt, cron)
+        print(f"Task: {t.task_id[:8]}")
+    elif cmd == "delete" and len(parts) >= 2:
+        print("Deleted" if sm.deleteTask(parts[1]) else "Not found")
+    elif cmd == "enable" and len(parts) >= 2:
+        print("Enabled" if sm.enableTask(parts[1]) else "Not found")
+    elif cmd == "disable" and len(parts) >= 2:
+        print("Disabled" if sm.disableTask(parts[1]) else "Not found")
+    elif cmd == "list":
+        tasks = sm.listTasks()
+        if not tasks: print("No tasks.")
+        else:
+            for t in tasks: print(f"  {t.task_id[:8]} [{'enabled' if t.enabled else 'disabled'}] {t.name}")
+    elif cmd == "trigger" and len(parts) >= 2:
+        print("Triggered" if sm.triggerTask(parts[1]) else "Not found")
+    else: return False
+    return True
+
+
+def handleApprovalCommand(args: str, am: ApprovalManager) -> bool:
+    parts = args.strip().split()
+    if not parts: return False
+    cmd = parts[0]
+    if cmd == "list":
+        pending = am.listPending()
+        if not pending: print("No pending approvals.")
+        else:
+            for a in pending: print(f"  {a.approval_id[:8]} {a.tool_name} [{a.status}]")
+    elif cmd == "approve" and len(parts) >= 2:
+        a = am.approve(parts[1])
+        print(f"Approved: {a.approval_id[:8]}" if a else "Not found")
+    elif cmd == "reject" and len(parts) >= 2:
+        a = am.reject(parts[1])
+        print(f"Rejected: {a.approval_id[:8]}" if a else "Not found")
+    else: return False
+    return True
 
 
 def main() -> None:
-    try:
-        config = loadModel()
-    except ModelLoadError as e:
-        print(f"Configuration error: {e}", file=sys.stderr)
-        sys.exit(1)
+    try: config = loadModel()
+    except ModelLoadError as e: print(f"Error: {e}", file=sys.stderr); sys.exit(1)
+    try: client = LLMClient(config)
+    except LLMError as e: print(f"Error: {e}", file=sys.stderr); sys.exit(1)
+    try: rc = RuntimeConfig()
+    except RuntimeConfigError as e: print(f"Error: {e}", file=sys.stderr); sys.exit(1)
+    try: cb = ContextBuilder(rc)
+    except ContextBuildError as e: print(f"Error: {e}", file=sys.stderr); sys.exit(1)
 
-    try:
-        client = LLMClient(config)
-    except LLMError as e:
-        print(f"Failed to initialize LLM client: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    try:
-        runtime_config = RuntimeConfig()
-    except RuntimeConfigError as e:
-        print(f"Runtime configuration error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    try:
-        context_builder = ContextBuilder(runtime_config)
-    except ContextBuildError as e:
-        print(f"Context configuration error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    token_estimator = TokenEstimator()
+    te = TokenEstimator()
     summarizer = Summarizer(client)
-    compaction_manager = CompactionManager(summarizer, token_estimator, runtime_config)
+    cm = CompactionManager(summarizer, te, rc)
 
-    tool_registry = ToolRegistry()
-    tool_registry.register(EchoTool())
-    tool_executor = ToolExecutor(tool_registry)
+    wm = WorkspaceManager()
+    am = ApprovalManager()
+    # CLI mode: interactive approval
+    am.interactive = True
 
-    session_manager = SessionManager()
-    memory_store = MemoryStore()
+    tr = ToolRegistry()
+    tr.register(EchoTool())
+    tr.register(SetWorkspaceTool(wm))
+    tr.register(GetWorkspaceTool(wm))
+    tr.register(UpdateFileTool(wm))
+    tr.register(ShellTool(wm))
+    tr.register(DownloadTool(wm))
 
-    agent_runtime = AgentRuntime(
-        session_manager=session_manager,
-        llm_client=client,
-        context_builder=context_builder,
-        compaction_manager=compaction_manager,
-        tool_registry=tool_registry,
-        tool_executor=tool_executor,
-        runtime_config=runtime_config,
-    )
+    executor = ToolExecutor(tr)
+    sm = SessionManager()
+    ms = MemoryStore()
 
-    scheduler_manager = SchedulerManager(agent_runtime, session_manager)
-    scheduler_manager.start()
-
-    chat_service = ChatService(session_manager, agent_runtime)
+    ar = AgentRuntime(sm, client, cb, cm, tr, executor, rc, am, wm)
+    sched_mgr = SchedulerManager(ar, sm)
+    sched_mgr.start()
+    cs = ChatService(sm, ar)
 
     while True:
-        try:
-            user_input = input("User> ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-
+        try: user_input = input("User> ")
+        except (EOFError, KeyboardInterrupt): print(); break
         text = user_input.strip()
-
-        if text == "/exit":
-            scheduler_manager.stop()
-            session_manager.saveAll()
-            print("bye.")
-            break
-
-        if not text:
-            continue
-
-        if text.startswith("/session"):
-            handleSessionCommand(text[len("/session"):], session_manager)
-            continue
-
-        if text.startswith("/memory"):
-            handleMemoryCommand(text[len("/memory"):], memory_store)
-            continue
-
-        if text.startswith("/schedule"):
-            handleScheduleCommand(text[len("/schedule"):], scheduler_manager)
-            continue
-
+        if text == "/exit": sched_mgr.stop(); sm.saveAll(); print("bye."); break
+        if not text: continue
+        if text.startswith("/session"): handleSessionCommand(text[len("/session"):], sm); continue
+        if text.startswith("/memory"): handleMemoryCommand(text[len("/memory"):], ms); continue
+        if text.startswith("/schedule"): handleScheduleCommand(text[len("/schedule"):], sched_mgr); continue
+        if text.startswith("/approval"): handleApprovalCommand(text[len("/approval"):], am); continue
         if text == "/tools":
-            handleToolsCommand(tool_registry)
+            for t in tr.listAll(): print(f"  {t.definition.name}: {t.definition.description}")
             continue
-
         try:
-            reply = chat_service.send(text)
+            reply = cs.send(text)
             print(f"Assistant> {reply}")
         except LLMError as e:
             print(f"LLM request failed: {e}", file=sys.stderr)

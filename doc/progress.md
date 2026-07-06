@@ -366,3 +366,51 @@
 - Task 平台无关，不保存 cron 文件路径
 - 未实现 Windows Task Scheduler、macOS Launchd
 - 未实现 Workspace、Approval、Skill
+
+## Step 8 —— Workspace、Advanced Tools 与 Approval
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `agent/workspace/workspace.py`：`Workspace` 数据结构（workspace_id, root_path, created_at），每 Session 绑定一个
+- 创建 `agent/workspace/path_resolver.py`：`PathResolver`，解析相对路径、阻止 `..`/绝对路径/软链接逃逸
+- 创建 `agent/workspace/workspace_manager.py`：`WorkspaceManager`，set/get/delete Workspace + 创建 PathResolver
+- 创建 `agent/approval/approval.py`：`ApprovalRequest`（approval_id, session_id, tool_call_id, tool_name, status: pending/approved/rejected），支持序列化
+- 创建 `agent/approval/approval_store.py`：`ApprovalStore`，持久化 Approval 到 `data/approvals/`
+- 创建 `agent/approval/approval_manager.py`：`ApprovalManager`，同步模式（CLI input）和异步模式（Gateway），approve/reject/pending list
+- 创建 `agent/tools/workspace_tools.py`：
+  - `SetWorkspaceTool`（set_workspace）：创建工作目录
+  - `GetWorkspaceTool`（get_workspace）：获取工作目录路径
+  - `UpdateFileTool`（update_file）：创建/覆盖/追加文件
+  - `ShellTool`（run_command）：执行 Shell 命令，cwd 校验
+  - `DownloadTool`（create_download）：注册文件供 Gateway 下载
+- 修改 `agent/runtime/agent_runtime.py`：新增审批流程 `_executeWithApproval()`，CLI 模式同步等待用户确认，无需审批工具（echo/download/get_workspace）直接执行
+- 修改 `main.py`：注册所有 Workspace Tools，新增 `/approval list/approve/reject` 命令
+
+### 新增/修改文件
+
+- `agent/workspace/workspace.py`（新增）
+- `agent/workspace/path_resolver.py`（新增）
+- `agent/workspace/workspace_manager.py`（新增）
+- `agent/approval/approval.py`（新增）
+- `agent/approval/approval_store.py`（新增）
+- `agent/approval/approval_manager.py`（新增）
+- `agent/tools/workspace_tools.py`（新增）
+- `agent/runtime/agent_runtime.py`（修改）
+- `main.py`（修改）
+
+### 验证结果
+
+- Workspace 创建/获取，PathResolver 阻止 traversal/absolute 路径
+- ApprovalRequest 创建/序列化/恢复
+- ApprovalManager 创建 pending / approve / reject 正常
+- 不需要审批的工具（echo, download, get_workspace）直接执行
+- Update File、Shell 需要审批
+- Real API 测试通过
+
+### 注意事项
+
+- Workspace 未设置时，涉及文件的 Tool 返回错误，不自动创建
+- CLI 模式使用同步交互审批（input），Gateway 模式使用异步审批
+- 未实现 Skill、MCP、Remote Tool
