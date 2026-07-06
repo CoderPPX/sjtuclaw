@@ -17,6 +17,8 @@ from agent.tools.tool_call import ToolCall
 from agent.tools.tool_result import ToolResult
 from agent.runtime.agent_runtime import AgentRuntime
 from agent.runtime.chat_service import ChatService
+from agent.scheduler.scheduler_manager import SchedulerManager
+from agent.scheduler.task import SchedulerTask
 
 
 class EchoTool(Tool):
@@ -49,64 +51,52 @@ class EchoTool(Tool):
 
 
 def handleSessionCommand(args: str, session_manager: SessionManager) -> bool:
-    """Handle /session commands. Returns True if handled."""
     parts = args.strip().split()
     if not parts:
         return False
-
     cmd = parts[0]
 
     if cmd == "new":
-        session = session_manager.new()
-        print(f"Created session: {session.session_id[:8]} ({session.title})")
+        s = session_manager.new()
+        print(f"Created session: {s.session_id[:8]} ({s.title})")
         return True
-
     elif cmd == "list":
         for s in session_manager.list():
             marker = " ← current" if s.session_id == session_manager.current().session_id else ""
             print(f"  {s.session_id[:8]} {s.title}{marker}")
         return True
-
     elif cmd == "switch" and len(parts) >= 2:
-        session = session_manager.switch(parts[1])
-        if session:
-            print(f"Switched to session: {session.session_id[:8]} ({session.title})")
+        s = session_manager.switch(parts[1])
+        if s:
+            print(f"Switched to session: {s.session_id[:8]} ({s.title})")
         else:
             print(f"Session not found: {parts[1]}")
         return True
-
     elif cmd == "rename" and len(parts) >= 3:
         if session_manager.rename(parts[1], " ".join(parts[2:])):
-            print(f"Session renamed.")
+            print("Session renamed.")
         else:
             print(f"Session not found: {parts[1]}")
         return True
-
     elif cmd == "delete" and len(parts) >= 2:
         if session_manager.delete(parts[1]):
-            current = session_manager.current()
-            print(f"Session deleted. Current: {current.session_id[:8]} ({current.title})")
+            print(f"Session deleted. Current: {session_manager.current().session_id[:8]}")
         else:
             print(f"Session not found: {parts[1]}")
         return True
-
     return False
 
 
 def handleMemoryCommand(args: str, memory_store: MemoryStore) -> bool:
-    """Handle /memory commands. Returns True if handled."""
     parts = args.strip().split()
     if not parts:
         return False
-
     cmd = parts[0]
 
     if cmd == "add" and len(parts) >= 2:
-        content = " ".join(parts[1:])
-        mem = memory_store.add(content)
+        mem = memory_store.add(" ".join(parts[1:]))
         print(f"Memory added: {mem.memory_id[:8]}")
         return True
-
     elif cmd == "list":
         memories = memory_store.list()
         if not memories:
@@ -115,24 +105,99 @@ def handleMemoryCommand(args: str, memory_store: MemoryStore) -> bool:
             for m in memories:
                 print(f"  {m.memory_id[:8]} {m.content}")
         return True
-
     elif cmd == "delete" and len(parts) >= 2:
         memory_store.delete(parts[1])
         print(f"Memory deleted: {parts[1][:8]}")
+        return True
+    return False
+
+
+def handleScheduleCommand(args: str, scheduler_manager: SchedulerManager) -> bool:
+    """Handle /schedule commands. Returns True if handled."""
+    parts = args.strip().split()
+    if not parts:
+        return False
+    cmd = parts[0]
+    session = scheduler_manager._session_manager.current()
+
+    if cmd == "create" and len(parts) >= 4:
+        # /schedule create <name> <cron> <prompt...>
+        # cron format: */5 * * * * → use underscore: */5_*_*_*_*
+        name = parts[1]
+        cron = parts[2].replace("_", " ")
+        prompt = " ".join(parts[3:])
+        if not session:
+            print("No active session.")
+            return True
+        task = scheduler_manager.createTask(session.session_id, name, prompt, cron)
+        print(f"Task created: {task.task_id[:8]} ({name})")
+        return True
+
+    elif cmd == "update" and len(parts) >= 4:
+        task_id = parts[1]
+        field = parts[2]
+        value = " ".join(parts[3:])
+        kwargs = {}
+        if field == "name":
+            kwargs["name"] = value
+        elif field == "prompt":
+            kwargs["prompt"] = value
+        elif field == "cron":
+            kwargs["cron_expression"] = value.replace("_", " ")
+        if scheduler_manager.updateTask(task_id, **kwargs):
+            print("Task updated.")
+        else:
+            print("Task not found.")
+        return True
+
+    elif cmd == "delete" and len(parts) >= 2:
+        if scheduler_manager.deleteTask(parts[1]):
+            print("Task deleted.")
+        else:
+            print("Task not found.")
+        return True
+
+    elif cmd == "enable" and len(parts) >= 2:
+        if scheduler_manager.enableTask(parts[1]):
+            print("Task enabled.")
+        else:
+            print("Task not found.")
+        return True
+
+    elif cmd == "disable" and len(parts) >= 2:
+        if scheduler_manager.disableTask(parts[1]):
+            print("Task disabled.")
+        else:
+            print("Task not found.")
+        return True
+
+    elif cmd == "list":
+        tasks = scheduler_manager.listTasks()
+        if not tasks:
+            print("No scheduled tasks.")
+        else:
+            for t in tasks:
+                status = "enabled" if t.enabled else "disabled"
+                print(f"  {t.task_id[:8]} [{status}] {t.name} ({t.cron_expression})")
+        return True
+
+    elif cmd == "trigger" and len(parts) >= 2:
+        if scheduler_manager.triggerTask(parts[1]):
+            print("Task triggered.")
+        else:
+            print("Task not found.")
         return True
 
     return False
 
 
 def handleToolsCommand(tool_registry: ToolRegistry) -> None:
-    """List all registered tools."""
     tools = tool_registry.listAll()
     if not tools:
         print("No tools registered.")
     else:
         for t in tools:
-            d = t.definition
-            print(f"  {d.name}: {d.description}")
+            print(f"  {t.definition.name}: {t.definition.description}")
 
 
 def main() -> None:
@@ -164,10 +229,8 @@ def main() -> None:
     summarizer = Summarizer(client)
     compaction_manager = CompactionManager(summarizer, token_estimator, runtime_config)
 
-    # Set up tools
     tool_registry = ToolRegistry()
     tool_registry.register(EchoTool())
-
     tool_executor = ToolExecutor(tool_registry)
 
     session_manager = SessionManager()
@@ -183,6 +246,9 @@ def main() -> None:
         runtime_config=runtime_config,
     )
 
+    scheduler_manager = SchedulerManager(agent_runtime, session_manager)
+    scheduler_manager.start()
+
     chat_service = ChatService(session_manager, agent_runtime)
 
     while True:
@@ -195,6 +261,7 @@ def main() -> None:
         text = user_input.strip()
 
         if text == "/exit":
+            scheduler_manager.stop()
             session_manager.saveAll()
             print("bye.")
             break
@@ -208,6 +275,10 @@ def main() -> None:
 
         if text.startswith("/memory"):
             handleMemoryCommand(text[len("/memory"):], memory_store)
+            continue
+
+        if text.startswith("/schedule"):
+            handleScheduleCommand(text[len("/schedule"):], scheduler_manager)
             continue
 
         if text == "/tools":

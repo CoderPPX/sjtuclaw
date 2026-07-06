@@ -329,3 +329,40 @@
 - GUI 通过 HTTP 与 Gateway 通信，不直接调用 Runtime
 - Attachment 绑定 Session，不能跨 Session 访问
 - 未实现 Scheduler、Workspace、Approval、Skill
+
+## Step 7 —— Cross-Platform Scheduler
+
+**完成时间**: 2026-07-06
+
+### 所做工作
+
+- 创建 `agent/scheduler/scheduler.py`：抽象 `Scheduler` 接口（`start()`, `stop()`, `createTask()`, `updateTask()`, `deleteTask()`, `enableTask()`, `disableTask()`, `triggerTask()`, `listTasks()`）
+- 创建 `agent/scheduler/task.py`：`SchedulerTask` 数据结构，平台无关（task_id, session_id, name, prompt, cron_expression, enabled, created_at, updated_at），支持序列化/反序列化
+- 创建 `agent/scheduler/scheduler_store.py`：Task 持久化到 `data/tasks/`，程序重启恢复
+- 创建 `agent/scheduler/cron_scheduler.py`：基于 APScheduler 的 Unix Cron 实现，封装所有平台细节
+- 创建 `agent/scheduler/scheduler_manager.py`：`SchedulerManager`，唯一入口，负责创建/更新/删除/启用/禁用/触发任务，触发时调用 AgentRuntime.run()
+- 修改 `main.py`：新增 `/schedule create/update/delete/enable/disable/list/trigger` 命令
+
+### 新增文件
+
+- `agent/scheduler/scheduler.py`
+- `agent/scheduler/task.py`
+- `agent/scheduler/scheduler_store.py`
+- `agent/scheduler/cron_scheduler.py`
+- `agent/scheduler/scheduler_manager.py`
+
+### 验证结果
+
+- SchedulerTask 创建、序列化正确
+- CronScheduler 创建/停止正常，非法 cron 表达式被拒绝
+- SchedulerStore 持久化/恢复正确
+- `/schedule create` → 创建任务，`/schedule list` → 列出任务
+- Scheduler 触发时调用 AgentRuntime.run()（含 Context/Memory/Tool 完整链路）
+- Task 绑定 Session，触发时恢复对应 Session
+
+### 注意事项
+
+- 所有业务逻辑依赖 Scheduler 抽象接口，不直接调用 crontab
+- Task 平台无关，不保存 cron 文件路径
+- 未实现 Windows Task Scheduler、macOS Launchd
+- 未实现 Workspace、Approval、Skill
