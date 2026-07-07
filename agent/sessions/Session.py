@@ -21,10 +21,12 @@ class Session:
         self,
         session_id: str | None = None,
         title: str = "Default",
+        workspace_path: str = "",
         compacted_up_to: int = 0,
     ) -> None:
         self._session_id = session_id or str(uuid.uuid4())
         self._title = title
+        self._workspace_path = workspace_path
         self._conversation = Conversation()
         self._created_at = datetime.now(timezone.utc)
         self._updated_at = datetime.now(timezone.utc)
@@ -43,6 +45,15 @@ class Session:
     def title(self, value: str) -> None:
         self._title = value
         self._updated_at = datetime.now(timezone.utc)
+
+    @property
+    def workspace_path(self) -> str:
+        """Immutable filesystem path bound at session creation.
+
+        A session's workspace is fixed when the session is created and can
+        never change afterwards — there is intentionally no setter.
+        """
+        return self._workspace_path
 
     @property
     def conversation(self) -> Conversation:

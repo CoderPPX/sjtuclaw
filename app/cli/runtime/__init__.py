@@ -17,7 +17,7 @@ from agent.tools.Tool import Tool
 from agent.tools.ToolDefinition import ToolDefinition
 from agent.tools.ToolCall import ToolCall
 from agent.tools.ToolResult import ToolResult
-from agent.tools.WorkspaceTools import SetWorkspaceTool, GetWorkspaceTool, UpdateFileTool, ShellTool, DownloadTool
+from agent.tools.WorkspaceTools import GetWorkspaceTool, ReadFileTool, WriteFileTool, SearchFileTool, ShellTool, DownloadTool
 from agent.tools.SkillTools import SelectSkillTool
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
@@ -82,9 +82,10 @@ def buildRuntime() -> None:
 
     _tool_registry = ToolRegistry()
     _tool_registry.register(EchoTool())
-    _tool_registry.register(SetWorkspaceTool(_workspace_manager))
     _tool_registry.register(GetWorkspaceTool(_workspace_manager))
-    _tool_registry.register(UpdateFileTool(_workspace_manager))
+    _tool_registry.register(ReadFileTool(_workspace_manager))
+    _tool_registry.register(WriteFileTool(_workspace_manager))
+    _tool_registry.register(SearchFileTool(_workspace_manager))
     _tool_registry.register(ShellTool(_workspace_manager))
     _tool_registry.register(DownloadTool(_workspace_manager))
 

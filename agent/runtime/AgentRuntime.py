@@ -13,7 +13,7 @@ from agent.runtime.Messages import (
     BaseMessage, UserMessage, AssistantMessage,
     ToolCallMessage, ToolResultMessage,
 )
-from typing import Callable
+from typing import Any, Callable
 
 from agent.skills.SkillUsageTracker import SkillUsageRecord, SkillUsageTracker
 from agent.runtime.StreamEvents import (
@@ -56,6 +56,11 @@ class AgentRuntime:
         """Swap the active LLM client (used when the default model changes)."""
         self._llm_client = llm_client
 
+    def _touchAndPersist(self, session: Any, session_id: str) -> None:
+        """Mark the session updated and persist it so its history survives a restart."""
+        session.touch()
+        self._session_manager.save(session_id)
+
     def run(self, session_id: str, user_message: str, skill_name: str | None = None) -> str:
         """Process a user message through the full agent loop.
 
@@ -65,6 +70,11 @@ class AgentRuntime:
         session = self._session_manager.switch(session_id)
         if session is None:
             raise LLMError(f"Session not found: {session_id}")
+
+        # Re-establish the in-memory workspace binding for this session
+        # (the path is persisted on the session; the binding is in-memory).
+        if self._workspace_manager is not None and session.workspace_path:
+            self._workspace_manager.ensureBound(session.session_id, session.workspace_path)
 
         conversation = session.conversation
 
@@ -79,6 +89,7 @@ class AgentRuntime:
 
         # Append user message
         conversation.addMessage(UserMessage(content=user_message))
+        self._touchAndPersist(session, session_id)
 
         max_iterations = self._runtime_config.max_tool_iterations
 
@@ -132,17 +143,17 @@ class AgentRuntime:
                         )
                     )
 
-                session.touch()
+                self._touchAndPersist(session, session_id)
                 continue
 
             # No tool calls — final
-            session.touch()
+            self._touchAndPersist(session, session_id)
             self._context_builder.setSelectedSkill(None)  # Clear skill for next turn
             return response.assistant_message
 
         error_msg = f"Agent loop exceeded max_tool_iterations ({max_iterations})"
         conversation.addMessage(AssistantMessage(content=f"[Error] {error_msg}"))
-        session.touch()
+        self._touchAndPersist(session, session_id)
         return error_msg
 
     def runStream(
@@ -170,6 +181,11 @@ class AgentRuntime:
         if session is None:
             raise LLMError(f"Session not found: {session_id}")
 
+        # Re-establish the in-memory workspace binding for this session
+        # (the path is persisted on the session; the binding is in-memory).
+        if self._workspace_manager is not None and session.workspace_path:
+            self._workspace_manager.ensureBound(session.session_id, session.workspace_path)
+
         conversation = session.conversation
 
         if skill_name and self._skill_registry:
@@ -179,6 +195,7 @@ class AgentRuntime:
 
         self._tool_executor.setSessionId(session_id)
         conversation.addMessage(UserMessage(content=user_message))
+        self._touchAndPersist(session, session_id)
 
         max_iterations = self._runtime_config.max_tool_iterations
 
@@ -247,18 +264,18 @@ class AgentRuntime:
                         result=result.result,
                         is_error=result.is_error,
                     ))
-                session.touch()
+                self._touchAndPersist(session, session_id)
                 continue  # next LLM turn with tool results
 
             # No tool calls — final
-            session.touch()
+            self._touchAndPersist(session, session_id)
             self._context_builder.setSelectedSkill(None)
             on_event(StatusEvent(status="Idle"))
             return full_text
 
         error_msg = f"Agent loop exceeded max_tool_iterations ({max_iterations})"
         conversation.addMessage(AssistantMessage(content=f"[Error] {error_msg}"))
-        session.touch()
+        self._touchAndPersist(session, session_id)
         on_event(StatusEvent(status="Idle"))
         return error_msg
 

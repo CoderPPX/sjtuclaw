@@ -132,15 +132,17 @@ def serveGateway(
     """Run the Gateway in a background thread."""
     attachment_store: AttachmentStore = AttachmentStore()
     attachment_index: AttachmentIndex = AttachmentIndex(attachment_store)
-    from app.cli.runtime import getContextBuilder, getRuntimeConfig, reloadModels
+    from app.cli.runtime import getContextBuilder, getRuntimeConfig, getWorkspaceManager, reloadModels
     try:
         cb = getContextBuilder()
         rc = getRuntimeConfig()
+        wm = getWorkspaceManager()
     except Exception:
-        cb = rc = None
+        cb = rc = wm = None
     app = createGatewayApp(
         session_manager, agent_runtime, attachment_store, attachment_index,
         context_builder=cb, runtime_config=rc, model_reloader=reloadModels,
+        workspace_manager=wm,
     )
 
     @app.get("/ui")

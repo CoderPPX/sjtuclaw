@@ -33,6 +33,7 @@ class SessionStore:
         data: dict[str, Any] = {
             "session_id": session.session_id,
             "title": session.title,
+            "workspace_path": session.workspace_path,
             "messages": [m.toDict() for m in session.conversation.getMessages()],
             "created_at": session.created_at.isoformat(),
             "updated_at": session.updated_at.isoformat(),
@@ -70,6 +71,7 @@ class SessionStore:
         session = Session(
             session_id=data["session_id"],
             title=data.get("title", "Default"),
+            workspace_path=data.get("workspace_path", ""),
             compacted_up_to=compacted_up_to,
         )
 
