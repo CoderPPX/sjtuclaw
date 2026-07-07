@@ -1,4 +1,4 @@
-"""Conversation panel — incremental rendering, auto-scroll."""
+"""Conversation panel — incremental rendering, streaming, auto-scroll."""
 
 from __future__ import annotations
 
@@ -12,20 +12,26 @@ from textual import work
 from agent.runtime.Messages import (
     AssistantMessage, BaseMessage, ToolCallMessage, ToolResultMessage, UserMessage,
 )
+from agent.runtime.StreamEvents import (
+    AssistantDeltaEvent, AssistantDoneEvent, StatusEvent,
+    ToolCallEvent, ToolResultEvent,
+)
 from app.cli.runtime import getChatService, getSessionManager
 from app.cli.widgets.message_widgets import (
-    AssistantMessageWidget, ErrorMessageWidget, SystemMessageWidget,
-    ToolCallWidget, ToolResultWidget, UserMessageWidget,
+    AssistantMessageWidget, ErrorMessageWidget, StreamingMessageWidget,
+    SystemMessageWidget, ToolCallWidget, ToolResultWidget, UserMessageWidget,
 )
 
 
 class ConversationView(Static):
-    """Main conversation panel. Renders one widget per message, incrementally."""
+    """Main conversation panel. Renders one widget per message, incrementally,
+    and streams assistant replies token-by-token."""
 
     def __init__(self) -> None:
         super().__init__()
         self._renderedCount: int = 0
         self._renderedSessionId: str | None = None
+        self._streamingWidget: StreamingMessageWidget | None = None
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="msg-list")
@@ -39,7 +45,6 @@ class ConversationView(Static):
         cur = sm.current()
         vs = self.query_one("#msg-list", VerticalScroll)
 
-        # Session switched → full rebuild
         if cur is None:
             vs.remove_children()
             self._renderedCount = 0
@@ -51,19 +56,16 @@ class ConversationView(Static):
             self._renderedSessionId = cur.session_id
 
         messages = cur.conversation.getMessages()
-        # If history shrank (e.g. /clear), rebuild
         if len(messages) < self._renderedCount:
             vs.remove_children()
             self._renderedCount = 0
 
-        # Mount only new messages
         for msg in messages[self._renderedCount:]:
             widget = self._widgetFor(msg)
             if widget is not None:
                 vs.mount(widget)
         self._renderedCount = len(messages)
 
-        # Auto-scroll to bottom
         try:
             vs.scroll_end(animate=False)
         except Exception:
@@ -81,7 +83,6 @@ class ConversationView(Static):
         return SystemMessageWidget(content=msg.content[:120])
 
     def appendError(self, text: str) -> None:
-        """Append an error message (used when send fails)."""
         vs = self.query_one("#msg-list", VerticalScroll)
         vs.mount(ErrorMessageWidget(content=text))
         try:
@@ -89,14 +90,81 @@ class ConversationView(Static):
         except Exception:
             pass
 
+    # ── Streaming UI hooks (run on the UI thread via call_from_thread) ──
+    def beginStreaming(self) -> None:
+        """Mount an empty streaming widget and scroll to it."""
+        vs = self.query_one("#msg-list", VerticalScroll)
+        self._streamingWidget = StreamingMessageWidget()
+        vs.mount(self._streamingWidget)
+        try:
+            vs.scroll_end(animate=False)
+        except Exception:
+            pass
+
+    def appendStreamDelta(self, text: str) -> None:
+        if self._streamingWidget is not None:
+            self._streamingWidget.appendText(text)
+            vs = self.query_one("#msg-list", VerticalScroll)
+            try:
+                vs.scroll_end(animate=False)
+            except Exception:
+                pass
+
+    def endStreaming(self) -> None:
+        """Replace the streaming widget with the final AssistantMessageWidget."""
+        vs = self.query_one("#msg-list", VerticalScroll)
+        if self._streamingWidget is not None:
+            try:
+                self._streamingWidget.remove()
+            except Exception:
+                pass
+            self._streamingWidget = None
+        # The final AssistantMessage is already in the conversation history;
+        # refreshMessages will mount it as a normal AssistantMessageWidget.
+        try:
+            vs.scroll_end(animate=False)
+        except Exception:
+            pass
+
+    def appendToolCall(self, tool_name: str, arguments: str) -> None:
+        vs = self.query_one("#msg-list", VerticalScroll)
+        vs.mount(ToolCallWidget(tool_name=tool_name, arguments=arguments))
+        try:
+            vs.scroll_end(animate=False)
+        except Exception:
+            pass
+
+    def appendToolResult(self, result: str, is_error: bool) -> None:
+        vs = self.query_one("#msg-list", VerticalScroll)
+        vs.mount(ToolResultWidget(result=result, is_error=is_error))
+        try:
+            vs.scroll_end(animate=False)
+        except Exception:
+            pass
+
     @work(thread=True, exclusive=True, name="send-message")
     def sendMessage(self, text: str) -> None:
-        """Send a message via ChatService (runs in worker thread)."""
+        """Send a message via ChatService with streaming (runs in worker thread)."""
         app = self.app
         cs = getChatService()
+
+        def on_event(ev: Any) -> None:
+            if isinstance(ev, StatusEvent):
+                app.call_from_thread(self._set_status, ev.status)
+                if ev.status == "Streaming":
+                    app.call_from_thread(self.beginStreaming)
+            elif isinstance(ev, AssistantDeltaEvent):
+                app.call_from_thread(self.appendStreamDelta, ev.text)
+            elif isinstance(ev, AssistantDoneEvent):
+                app.call_from_thread(self.endStreaming)
+            elif isinstance(ev, ToolCallEvent):
+                app.call_from_thread(self.appendToolCall, ev.tool_name, str(ev.arguments))
+            elif isinstance(ev, ToolResultEvent):
+                app.call_from_thread(self.appendToolResult, ev.result, ev.is_error)
+
         try:
             app.call_from_thread(self._set_status, "Thinking")
-            reply = cs.send(text)
+            reply = cs.sendStream(text, on_event)
             app.call_from_thread(self._after_send)
         except Exception as exc:
             app.call_from_thread(self.appendError, f"{exc}")
@@ -105,17 +173,44 @@ class ConversationView(Static):
 
     @work(thread=True, exclusive=True, name="send-skill")
     def sendMessageWithSkill(self, text: str, skill_name: str) -> None:
-        """Send a message with an explicit skill applied."""
+        """Send a message with an explicit skill applied (streaming)."""
         app = self.app
         cs = getChatService()
+
+        def on_event(ev: Any) -> None:
+            if isinstance(ev, StatusEvent):
+                app.call_from_thread(self._set_status, ev.status)
+                if ev.status == "Streaming":
+                    app.call_from_thread(self.beginStreaming)
+            elif isinstance(ev, AssistantDeltaEvent):
+                app.call_from_thread(self.appendStreamDelta, ev.text)
+            elif isinstance(ev, AssistantDoneEvent):
+                app.call_from_thread(self.endStreaming)
+            elif isinstance(ev, ToolCallEvent):
+                app.call_from_thread(self.appendToolCall, ev.tool_name, str(ev.arguments))
+            elif isinstance(ev, ToolResultEvent):
+                app.call_from_thread(self.appendToolResult, ev.result, ev.is_error)
+
         try:
             app.call_from_thread(self._set_status, "Thinking")
-            reply = cs.sendWithSkill(text, skill_name)
+            reply = self._agentRunSkill(cs, text, skill_name, on_event)
             app.call_from_thread(self._after_send)
         except Exception as exc:
             app.call_from_thread(self.appendError, f"{exc}")
             app.call_from_thread(self._set_status, "Error")
             app.call_from_thread(self._after_send)
+
+    def _agentRunSkill(self, cs: Any, text: str, skill_name: str, on_event: Any) -> str:
+        """Run a skill turn via streaming. ChatService.sendStream doesn't take
+        skill_name, so drive AgentRuntime.runStream directly through the
+        session the ChatService would use."""
+        sm = getSessionManager()
+        cur = sm.current()
+        if cur is None:
+            from agent.providers.LLMClient import LLMError
+            raise LLMError("No active session")
+        from app.cli.runtime import getRuntime
+        return getRuntime().runStream(cur.session_id, text, on_event, skill_name=skill_name)
 
     def _set_status(self, status: str) -> None:
         try:
@@ -130,7 +225,6 @@ class ConversationView(Static):
             self.app._refreshSidebar()
         except Exception:
             pass
-        # Re-enable input
         from app.cli.widgets.input_bar import InputArea
         try:
             inp = self.screen.query_one(InputArea)

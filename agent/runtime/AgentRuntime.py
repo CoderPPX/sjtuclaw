@@ -13,7 +13,13 @@ from agent.runtime.Messages import (
     BaseMessage, UserMessage, AssistantMessage,
     ToolCallMessage, ToolResultMessage,
 )
+from typing import Callable
+
 from agent.skills.SkillUsageTracker import SkillUsageRecord, SkillUsageTracker
+from agent.runtime.StreamEvents import (
+    AssistantDeltaEvent, AssistantDoneEvent, ToolCallEvent, ToolResultEvent,
+    StatusEvent, RuntimeEvent,
+)
 
 
 class AgentRuntime:
@@ -133,6 +139,119 @@ class AgentRuntime:
         error_msg = f"Agent loop exceeded max_tool_iterations ({max_iterations})"
         conversation.addMessage(AssistantMessage(content=f"[Error] {error_msg}"))
         session.touch()
+        return error_msg
+
+    def runStream(
+        self,
+        session_id: str,
+        user_message: str,
+        on_event: Callable[[RuntimeEvent], None],
+        skill_name: str | None = None,
+    ) -> str:
+        """Streaming variant of run(): emits events as the LLM produces text.
+
+        Events (via on_event):
+            StatusEvent("Streaming")         — before LLM stream starts
+            AssistantDeltaEvent(text)        — each text fragment
+            AssistantDoneEvent(full_text)    — when the LLM turn completes
+            ToolCallEvent(...)               — when the LLM requests a tool
+            ToolResultEvent(...)             — after a tool executes
+            StatusEvent("Calling Tool") / StatusEvent("Idle")
+
+        Tool calls are executed between streamed turns; the loop continues
+        until the LLM produces a final assistant message with no tool calls.
+        Returns the final assistant text.
+        """
+        session = self._session_manager.switch(session_id)
+        if session is None:
+            raise LLMError(f"Session not found: {session_id}")
+
+        conversation = session.conversation
+
+        if skill_name and self._skill_registry:
+            skill = self._skill_registry.get(skill_name)
+            if skill:
+                self._context_builder.setSelectedSkill(skill_name)
+
+        self._tool_executor.setSessionId(session_id)
+        conversation.addMessage(UserMessage(content=user_message))
+
+        max_iterations = self._runtime_config.max_tool_iterations
+
+        for _ in range(max_iterations):
+            final_messages = self._context_builder.build(session)
+            self._compaction_manager.compactIfNeeded(session, final_messages)
+            final_messages = self._context_builder.build(session)
+            tool_defs = self._tool_registry.definitions()
+
+            on_event(StatusEvent(status="Streaming"))
+            text_buf: list[str] = []
+            tool_calls: list[ToolCall] = []
+
+            try:
+                for delta in self._llm_client.chatStream(final_messages, tool_defs):
+                    if delta.type == "text":
+                        text_buf.append(delta.text)
+                        on_event(AssistantDeltaEvent(text=delta.text))
+                    elif delta.type == "tool_call":
+                        tool_calls.append(ToolCall(
+                            tool_call_id=delta.tool_call_id,
+                            tool_name=delta.tool_name,
+                            arguments=delta.arguments,
+                        ))
+                    # "done" ends the stream; tool_calls collected above
+            except LLMError:
+                raise
+
+            full_text = "".join(text_buf)
+            if full_text:
+                conversation.addMessage(AssistantMessage(content=full_text))
+            on_event(AssistantDoneEvent(text=full_text))
+
+            if tool_calls:
+                for tc in tool_calls:
+                    conversation.addMessage(ToolCallMessage(
+                        content=full_text,
+                        tool_call_id=tc.tool_call_id,
+                        tool_name=tc.tool_name,
+                        arguments=tc.arguments,
+                    ))
+                # select_skill special-case
+                for tc in tool_calls:
+                    if tc.tool_name == "select_skill":
+                        self._handleSelectSkill(session_id, tc, conversation)
+                # Execute tools (skip select_skill)
+                for tc in tool_calls:
+                    if tc.tool_name == "select_skill":
+                        continue
+                    on_event(StatusEvent(status="Calling Tool"))
+                    result = self._executeWithApproval(session_id, tc, conversation)
+                    conversation.addMessage(ToolResultMessage(
+                        tool_call_id=result.tool_call_id,
+                        tool_name=result.tool_name,
+                        content=result.result,
+                        result=result.result,
+                        is_error=result.is_error,
+                    ))
+                    on_event(ToolResultEvent(
+                        tool_call_id=result.tool_call_id,
+                        tool_name=result.tool_name,
+                        result=result.result,
+                        is_error=result.is_error,
+                    ))
+                session.touch()
+                continue  # next LLM turn with tool results
+
+            # No tool calls — final
+            session.touch()
+            self._context_builder.setSelectedSkill(None)
+            on_event(StatusEvent(status="Idle"))
+            return full_text
+
+        error_msg = f"Agent loop exceeded max_tool_iterations ({max_iterations})"
+        conversation.addMessage(AssistantMessage(content=f"[Error] {error_msg}"))
+        session.touch()
+        on_event(StatusEvent(status="Idle"))
         return error_msg
 
     def _handleSelectSkill(self, session_id: str, tc: ToolCall, conversation) -> None:
