@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Any, Optional
 
 
 class ChatRequest(BaseModel):
@@ -29,6 +29,9 @@ class SessionResponse(BaseModel):
     updated_at: str
     message_count: int = 0
     compacted_up_to: int = 0
+    # Typed message history so the UI can render the agent's process
+    # (user / assistant / tool_call / tool_result) distinctly.
+    messages: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AttachmentResponse(BaseModel):

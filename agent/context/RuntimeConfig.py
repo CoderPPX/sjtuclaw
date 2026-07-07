@@ -55,6 +55,10 @@ class RuntimeConfig:
             )
         self._max_tool_iterations = max_iter
 
+    def reload(self) -> None:
+        """Re-read config/runtime.json from disk (used by Settings)."""
+        self.__init__()
+
     @property
     def context_compaction_threshold(self) -> int:
         return self._context_compaction_threshold

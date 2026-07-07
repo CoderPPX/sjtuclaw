@@ -23,6 +23,7 @@
    - 执行 `git add -A` 并 `git commit -m "Complete Step X: <简短描述>"`。
    - 如果是 Bootstrap，commit 消息为 `"Initial project bootstrap"`。
 6. **确认完成后**，仅输出一条消息，格式为 `"StepX completed successfully."`（Bootstrap 则输出 `"Bootstrap completed successfully."`）。不要输出多余的解释。
+7. **注意事项**：不要把代码打印到控制台中
 
 ## 编码规范
 

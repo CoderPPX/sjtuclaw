@@ -220,6 +220,10 @@ class AgentRuntime:
                 for tc in tool_calls:
                     if tc.tool_name == "select_skill":
                         self._handleSelectSkill(session_id, tc, conversation)
+                # Emit tool call events to the stream
+                for tc in tool_calls:
+                    if tc.tool_name != "select_skill":
+                        on_event(ToolCallEvent(tool_call_id=tc.tool_call_id, tool_name=tc.tool_name, arguments=tc.arguments))
                 # Execute tools (skip select_skill)
                 for tc in tool_calls:
                     if tc.tool_name == "select_skill":

@@ -339,7 +339,7 @@ class InputArea(Vertical):
 
     def _cmdSession(self, args: list[str], sm: Any) -> None:
         if not args:
-            self.app.notify("Usage: /session new|list|switch|delete", severity="warning")
+            self.app.notify("Usage: /session new|list|switch|rename|delete", severity="warning")
             return
         sub = args[0]
         if sub == "new":
@@ -354,6 +354,10 @@ class InputArea(Vertical):
             s = sm.switch(args[1])
             self.app.notify(f"Switched to {s.title}" if s else "Not found",
                             severity="warning" if not s else "information")
+        elif sub == "rename" and len(args) >= 3:
+            ok = sm.renameSession(args[1], " ".join(args[2:]))
+            self.app.notify("Renamed" if ok else "Duplicate name or not found",
+                            severity="warning" if not ok else "information")
         elif sub == "delete" and len(args) >= 2:
             ok = sm.delete(args[1])
             self.app.notify("Deleted" if ok else "Not found",
