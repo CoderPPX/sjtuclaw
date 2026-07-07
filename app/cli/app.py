@@ -120,3 +120,13 @@ class SJTUClawApp(App):
             self.screen.query_one("ConversationView").refreshMessages()
         except Exception:
             pass
+
+
+def main() -> None:
+    """Entry point for the Textual CLI."""
+    app = SJTUClawApp()
+    app.run()
+
+
+if __name__ == "__main__":
+    main()
