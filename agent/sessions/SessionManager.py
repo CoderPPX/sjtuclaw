@@ -85,7 +85,7 @@ class SessionManager:
             if self._sessions:
                 self._current_session_id = next(iter(self._sessions))
             else:
-                self.new()
+                self._current_session_id = None  # no auto-Default on delete
         return True
 
     def current(self) -> Session | None:
