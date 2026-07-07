@@ -131,9 +131,9 @@ class ConversationView(Static):
         except Exception:
             pass
         # Re-enable input
-        from app.cli.widgets.input_bar import CliInput
+        from app.cli.widgets.input_bar import InputArea
         try:
-            inp = self.screen.query_one(CliInput)
+            inp = self.screen.query_one(InputArea)
             inp.enableInput()
         except Exception:
             pass

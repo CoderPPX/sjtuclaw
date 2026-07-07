@@ -1,287 +1,269 @@
-# Task：实现 Textual CLI（Step0~Step9 全功能）
+# Task：实现 SJTUClaw Textual CLI（完整 TUI）
 
-## 背景
+## 项目背景
 
-SJTUClaw 的 Step0~Step9 已全部实现，包括：Runtime、Provider、Session、Context Builder、Memory、Summary/Compaction、Tool Registry、Agent Loop、Gateway、Scheduler、Workspace、Approval、Skill System。现在需要在 `app/cli` 下实现完整的 Textual CLI。**本任务仅实现 CLI。**绝对不要修改 Runtime、Provider、Tool 及任何业务逻辑。CLI 只是 Runtime 的可视化层。
-
----
-
-# 核心原则
-
-整个 CLI 必须遵循以下原则：Runtime 是唯一的数据源（Single Source of Truth）。CLI 不保存业务状态，不拼 Prompt，不管理 Session，不执行 Tool，不调用 Provider。CLI 所有操作全部调用 Runtime 已有接口。Runtime 发生变化时，CLI 仅负责刷新 UI。
+SJTUClaw Step0~Step9 已全部完成。目前 Runtime 已实现：Provider、Session、Context Builder、Memory、Summary/Compaction、Tool Registry、Agent Loop、Workspace、Approval、Scheduler、Skill System。现在需要实现一个完整的 Textual CLI。整个 CLI 必须只是 Runtime 的展示层（Presentation Layer），绝不能包含业务逻辑。CLI 的职责只有：展示 Runtime 状态、接收用户输入、调用 Runtime API、接收 Runtime Event、更新界面。CLI 不允许管理 Session、拼接 Prompt、调用 LLM、执行 Tool、保存 Memory、保存 Workspace、实现任何 Agent Logic。所有业务逻辑必须复用 Runtime。
 
 ---
 
-# 目录
+# 总体设计原则
 
-所有代码放到 `app/cli`。建议组织如下：
+整个 CLI 采用 **Runtime First** 架构。
 ```
-app/cli/
-    app.py
-    screens/
-    widgets/
-    views/
-    panels/
-    events/
-    css/
-    assets/
-    __init__.py
+                   User
+                     │
+               Textual CLI
+                     │
+        Runtime Public API/Event
+                     │
+                Agent Runtime
+                     │
+       Session / Tool / Memory ...
 ```
-允许根据实际情况增加目录。不要修改 Runtime。
+Runtime 是唯一的数据源（Single Source of Truth）。所有 Widget 都只能通过 Runtime 提供的数据刷新，不要维护第二份状态。
 
 ---
 
-# UI 布局
+# 整体界面
 
-整个界面采用固定布局。
 ```
-┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ SJTUClaw                    Provider / Model                    Current Session              │
-├──────────────────────┬───────────────────────────────────────────────────────────────────────┤
-│                      │                                                                       │
-│ Sessions             │                                                                       │
-│ Workspace            │                      Conversation                                     │
-│ Skills               │                                                                       │
-│ Memory               │                                                                       │
-│ Scheduler            │                                                                       │
-│                      │                                                                       │
-│                      │                                                                       │
-├──────────────────────┼───────────────────────────────────────────────────────────────────────┤
-│ Status               │ > User Input                                                         │
-├──────────────────────┴───────────────────────────────────────────────────────────────────────┤
-│ F1 Help   Ctrl+N Session   Ctrl+L Clear   Ctrl+C Quit                                       │
-└──────────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ SJTUClaw                  Provider:gpt-4.1                  Session:default                Status:Streaming │
+├──────────────────────┬───────────────────────────────────────────────────────────────────────────────────────┤
+│                      │                                                                                       │
+│ Sessions             │                                                                                       │
+│ Workspace            │                           Conversation                                                │
+│ Skills               │                                                                                       │
+│ Memory               │                                                                                       │
+│ Scheduler            │                                                                                       │
+│ Logs                 │                                                                                       │
+│                      │                                                                                       │
+│                      │                                                                                       │
+├──────────────────────┼───────────────────────────────────────────────────────────────────────────────────────┤
+│ Status               │ > 帮我总结 README                                                                    │
+├──────────────────────┴───────────────────────────────────────────────────────────────────────────────────────┤
+│ F1 Help   Ctrl+N Session   Ctrl+P Command   Ctrl+L Clear   Ctrl+C Quit                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
-布局固定，不要运行时动态改变布局。
+
+布局固定，运行期间不要改变布局。
+
+---
+
+# 页面组成
+
+整个页面由六部分组成：Header、Sidebar、Conversation、Status、Input、Footer。
 
 ---
 
 # Header
 
-Header 显示 SJTUClaw、当前 Provider、当前 Model、当前 Session Name、Runtime Status。例如：`SJTUClaw      OpenAI:gpt-4.1      Session: default`。Header 必须自动刷新。
+Header 永远位于顶部。显示：SJTUClaw、Provider、Model、Current Session、Runtime Status。例如：`SJTUClaw  OpenAI:gpt-4.1  Session:default  Streaming`。Header 数据全部来自 Runtime，不允许维护缓存，Runtime 状态改变立即刷新。
 
 ---
 
-# Footer
+# Sidebar
 
-使用 Textual Footer。至少支持：F1 Help、Ctrl+N New Session、Ctrl+L Clear、Ctrl+C Quit。以后允许继续增加。
-
----
-
-# 左侧 Sidebar
-
-Sidebar 固定宽度，使用 TabbedContent。包含五个 Tab：Sessions、Workspace、Skills、Memory、Scheduler。不要弹窗，全部放 Sidebar。
+左侧 Sidebar 固定宽度，建议 28~35 Columns。使用 TabbedContent。包含：Sessions、Workspace、Skills、Memory、Scheduler、Logs。Sidebar 只负责展示。
 
 ---
 
 ## Sessions
 
-显示已有 Session。支持新建、删除、切换、刷新。使用 ListView。切换 Session 后 Conversation 自动刷新。
+显示所有 Session。数据来自 Runtime → SessionManager → Session List。支持新建、删除、重命名、切换、刷新。点击 Session 触发 Runtime.switch_session() → Conversation Reload。CLI 不保存聊天记录，Conversation 永远重新读取 Runtime。
 
 ---
 
 ## Workspace
 
-直接显示 Runtime Workspace。推荐使用 DirectoryTree。支持浏览目录、展开目录、查看文件。不要编辑文件，不要直接修改文件。
+显示 Workspace。推荐 DirectoryTree。目录来自 Runtime → Workspace Manager → Workspace Root。支持展开目录、折叠目录、查看文件、刷新目录。不要编辑文件、删除文件、直接修改文件，所有修改必须通过 Runtime。
 
 ---
 
 ## Skills
 
-显示所有已安装 Skill，包括名称、描述（如果 Runtime 提供）。支持刷新。不要加载 Skill，不要卸载 Skill，Runtime 已负责。
+显示 Installed Skills、Loaded Skills、Skill Description。数据来自 Runtime → Skill Registry。支持刷新。不要负责 Load、Unload、Install。
 
 ---
 
 ## Memory
 
-显示当前用户 Memory。如果 Runtime 支持，显示 Pin、Summary、User Memory。只负责展示。
+显示 Pinned Memory、User Memory、Summary。数据来自 Runtime → Memory Store。CLI 不修改 Memory。
 
 ---
 
 ## Scheduler
 
-显示当前所有 Task，包括 Pending、Running、Finished。只展示 Runtime 数据。
+显示 Pending、Running、Finished、Failed。数据来自 Runtime → Scheduler。支持刷新。不要直接创建 Job。
+
+---
+
+## Logs
+
+显示 Runtime Event。例如：Tool Start、Tool End、Approval、Error、Scheduler Trigger、Memory Update。Logs 仅用于 Debug。
 
 ---
 
 # Conversation
 
-Conversation 是整个界面的主体。使用 VerticalScroll，不要直接使用一个 Markdown Widget。Conversation 应支持无限滚动，新消息自动滚动到底部，允许查看历史。
+Conversation 是整个页面主体。使用 VerticalScroll。Conversation 不保存消息，每条消息都是一个 Widget。不要整个窗口只有 Markdown。必须支持：UserMessage、AssistantMessage、ToolCallMessage、ToolResultMessage、ApprovalMessage、ErrorMessage、SystemMessage。不同 Widget 使用不同样式。
 
 ---
 
-# Message Widget
+## UserMessage
 
-不要把所有消息都渲染成 Markdown。至少区分：UserMessage、AssistantMessage、ToolCallMessage、ToolResultMessage、ApprovalMessage、SystemMessage、ErrorMessage。每一种单独实现 Widget。例如：
-```
-User
-你好
-```
-```
-Assistant
-你好，请问需要什么帮助？
-```
-```
-🔧 Tool
-read_file("README.md")
-```
-```
-📄 Observation
-...
-```
-```
-Approval Required
-Write file:
-src/main.py
-```
-不要把 Tool 混在 Assistant 回复里。
+显示 User 及内容。
 
 ---
 
-# Markdown
+## AssistantMessage
 
-Assistant Message 支持 Markdown、Code Block、Table、List、Quote。代码块需要保持缩进。支持长文本滚动。
+支持 Markdown、Code Block、Table、List、Quote、Streaming。
+
+---
+
+## ToolCallMessage
+
+例如：`🔧 Tool  read_file("README.md")`。Tool 独立显示，不要混入 Assistant。
+
+---
+
+## ToolResultMessage
+
+例如：`📄 Observation  ......`。支持折叠，默认展开。
+
+---
+
+## ApprovalMessage
+
+例如：`Approval Required  Write: src/main.py`。按钮 Approve、Reject。点击按钮触发 Runtime.approve() 或 Runtime.reject()，不要自己修改状态。
+
+---
+
+## ErrorMessage
+
+Runtime 抛出异常时 Conversation 插入 Error 及内容，程序继续运行。
 
 ---
 
 # Streaming
 
-Runtime 如果支持 Streaming，CLI 必须支持逐 Token 更新，不要等待全部结束再显示。Streaming 过程中 Status 显示 `Streaming...`。
-
----
-
-# Input
-
-底部使用 Input Widget。要求：Enter 发送消息，Shift+Enter 换行。发送期间 Input 禁止重复提交，结束后恢复。
-
----
-
-# Slash Command
-
-CLI 必须支持 Slash Command。当用户输入 `/` 时，立即弹出命令补全菜单（Command Palette）。菜单跟随输入实时过滤。支持 ↑ ↓ 选择、Tab 自动补全、Enter 确认、Esc 关闭。不要阻塞输入框。
-
----
-
-# Command 列表
-
-至少支持：`/help`、`/session new`、`/session list`、`/session switch`、`/session delete`、`/workspace`、`/memory list`、`/memory add`、`/memory delete`、`/skill list`、`/skill reload`、`/scheduler list`、`/scheduler add`、`/scheduler remove`、`/clear`、`/exit`。如果 Runtime 已提供更多命令，则自动加载。不要在 CLI 中写死命令逻辑。CLI 应尽量从 Runtime 或 Command Registry 获取命令定义。
-
----
-
-# 自动补全
-
-Command 必须支持自动补全。例如输入 `/se` 显示 `/session new`、`/session list`、`/session switch`、`/session delete`。继续输入 `/session s` 显示 `/session switch`。Tab 自动补全 `/session switch`。
-
----
-
-# Command Help
-
-选中命令后右侧（或下方）显示帮助信息。例如：
-```
-/session switch
-切换到指定 Session。
-Usage: /session switch <session_name>
-```
-帮助信息应来自 Command 定义，不要写死在 UI 中。
-
----
-
-# 参数提示
-
-支持参数提示。例如输入 `/session switch` 自动列出 default、test、paper。输入 `/skill` 自动列出 python、latex、paper、report。输入 `/workspace` 自动补全 Workspace 下路径。所有参数补全都应调用 Runtime 已有接口，不要重复扫描文件系统。
-
----
-
-# 模糊匹配
-
-Command Palette 应支持模糊匹配。例如输入 `/mem` 匹配 `/memory list`、`/memory add`、`/memory delete`。输入 `/sch` 匹配 `/scheduler list`、`/scheduler add`、`/scheduler remove`。
-
----
-
-# Command History
-
-Slash Command 应支持历史记录。按 ↑ 浏览历史命令，支持再次执行。
-
----
-
-# Unknown Command
-
-输入 `/abc` 不要崩溃。显示：`Unknown command: /abc`，`输入 /help 查看所有命令。`
-
----
-
-# Command Architecture
-
-不要在 Input Widget 中使用大量 if/else 判断命令。建议实现：CommandRegistry → CommandDefinition → CompletionEngine → CommandPalette → CommandExecutor。其中 CommandDefinition 至少包含：name、description、usage、aliases、argument schema、completion callback、execute callback（调用 Runtime）。CLI 仅负责展示命令、自动补全、参数提示、调用 Runtime。不要在 CLI 中实现任何业务逻辑。
-
----
-
-# 验收标准（补充）
-
-完成后确认：输入 "/" 自动弹出命令菜单、支持实时过滤、支持模糊搜索、支持 Tab 自动补全、支持参数自动补全、支持 Workspace 路径补全、支持 Session 名称补全、支持 Skill 名称补全、支持命令历史、支持帮助信息、Unknown Command 不会导致程序崩溃、Command Palette 不影响普通聊天输入。
+Runtime 如果支持 Streaming，Conversation 必须支持逐 Token 更新，不要等待全部完成。Streaming 结束自动切换 Finished。
 
 ---
 
 # Status
 
-输入框左侧增加 Status。至少包括：Idle、Thinking、Calling Tool、Waiting Approval、Streaming、Finished、Error。状态完全来自 Runtime，不要自行维护状态。
+位于输入框左侧。显示：Idle、Thinking、Calling Tool、Waiting Approval、Streaming、Finished、Error。数据来自 Runtime Event，不要自己维护状态。
 
 ---
 
-# Approval
+# Input
 
-Runtime 发出 Approval 请求时，Conversation 插入一个 Approval Message。允许 Approve、Reject。Approval 完成后立即恢复 Agent，不要阻塞整个 UI。
-
----
-
-# Tool
-
-Tool 开始时 Conversation 插入 Tool Started，Tool 完成时插入 Tool Result。不要隐藏 Tool，所有 Tool 都必须可见，方便 Debug。
+底部 Input Widget。支持 Enter 发送消息，Shift+Enter 换行。发送期间 Input Disable，结束恢复。
 
 ---
 
-# Runtime Event
+# Slash Command
 
-如果 Runtime 已实现事件机制，CLI 必须监听。例如：AssistantDelta、ToolStart、ToolEnd、Approval、SessionChanged、MemoryUpdated、SchedulerUpdated、WorkspaceUpdated。UI 根据事件刷新，不要主动轮询。如果 Runtime 暂无事件接口，则使用已有公开 API 实现最小侵入式刷新，不要修改 Runtime。
+输入 `/` 立即弹出 Command Palette。支持实时过滤、Tab 自动补全、Esc 关闭、↑↓ 选择、Enter 执行。
+
+---
+
+## Command
+
+至少支持：`/help`、`/session new`、`/session switch`、`/session delete`、`/session list`、`/workspace`、`/memory list`、`/memory add`、`/memory delete`、`/skill list`、`/scheduler list`、`/scheduler add`、`/scheduler remove`、`/clear`、`/exit`。CLI 不实现命令，Command 全部调用 Runtime。
+
+---
+
+## 参数补全
+
+例如 `/session switch` 自动列出 default、test、demo。`/skill` 列出 python、paper、latex。`/workspace` 补全路径。补全数据全部来自 Runtime。
 
 ---
 
 # 快捷键
 
-至少支持：Ctrl+N 新建 Session、Ctrl+L 清空 Conversation、Ctrl+R 重新生成最后一次回复（如果 Runtime 已支持）、Ctrl+C 退出、F1 帮助。快捷键必须集中管理，不要散落各处。
+支持：Ctrl+N 新建 Session、Ctrl+P 打开 Command Palette、Ctrl+L 清空 Conversation、Ctrl+R 重新生成、Ctrl+C 退出、F1 帮助。统一管理。
 
 ---
 
-# CSS
+# Runtime 与 UI 关系
 
-所有样式放 `app/cli/css/`，不要在 Python 中硬编码颜色。支持深色主题、Textual 默认主题。不要依赖终端颜色。
-
----
-
-# 日志
-
-CLI 自身可以输出调试日志。但不要打印 Runtime 内部对象，不要打印 API Key，不要打印完整 Prompt。
+所有 Widget 都绑定 Runtime。例如：Session Widget → Runtime.list_sessions()，Workspace Widget → Runtime.workspace()，Memory Widget → Runtime.memory()，Scheduler Widget → Runtime.scheduler()，Conversation → Runtime.messages()。不要复制数据。
 
 ---
 
-# 异常处理
+# Runtime Event
 
-任何 Runtime 异常都不能导致 CLI 崩溃。Conversation 插入 Error 及错误信息，程序继续运行。
-
----
-
-# 性能要求
-
-Conversation 支持至少 1000 条消息。Sidebar 切换流畅。Streaming 不卡顿。不要频繁重建整个界面，尽量只更新发生变化的 Widget。
+CLI 必须监听 Runtime Event。例如：UserMessage、AssistantDelta、AssistantFinished、ToolStart、ToolResult、ApprovalRequested、ApprovalFinished、MemoryUpdated、WorkspaceUpdated、SchedulerUpdated、SessionChanged、RuntimeStatusChanged、Error。UI 收到事件更新对应 Widget，不要刷新整个页面。
 
 ---
 
-# 禁止事项
+# 推荐架构
 
-禁止修改 Runtime、Provider、Tool Registry、Session、Context Builder、Memory、Workspace、Approval、Scheduler、Skill、Gateway。禁止新增任何业务逻辑。禁止重复实现 Runtime 功能。禁止直接调用 OpenAI。禁止直接调用 Anthropic。禁止重新拼 Prompt。CLI 必须完全复用已有 Runtime。
+```
+TextualApp
+├── Header
+├── Sidebar
+│      ├── Sessions
+│      ├── Workspace
+│      ├── Skills
+│      ├── Memory
+│      ├── Scheduler
+│      └── Logs
+├── Conversation
+│      ├── UserMessage
+│      ├── AssistantMessage
+│      ├── ToolCall
+│      ├── ToolResult
+│      ├── Approval
+│      └── Error
+├── StatusBar
+├── Input
+└── Footer
+```
+所有组件均通过 Runtime API 和 Runtime Event 通信。组件之间禁止直接通信。例如 Conversation 不允许直接访问 Session Widget，Memory Widget 不允许直接刷新 Workspace。所有刷新必须经过 Runtime。
+
+---
+
+# 推荐代码结构
+
+```
+app/cli/
+    app.py
+    css/
+    widgets/
+        conversation.py
+        sidebar.py
+        status.py
+        input.py
+        header.py
+        footer.py
+    messages/
+        assistant.py
+        user.py
+        tool.py
+        approval.py
+        error.py
+    panels/
+        sessions.py
+        workspace.py
+        skills.py
+        memory.py
+        scheduler.py
+        logs.py
+    commands/
+        registry.py
+        palette.py
+        completion.py
+    events/
+        dispatcher.py
+```
+所有 UI 代码集中在 app/cli，不要修改 Runtime。
 
 ---
 
 # 验收标准
 
-完成后请逐项验证：能正常启动 Textual CLI、Header 正确显示 Runtime 信息、Footer 快捷键正常、Sidebar 五个 Tab 全部可用、Session 可切换且 Conversation 同步刷新、Workspace 正确显示目录树、Skills 正确显示已加载 Skill、Memory 正确显示 Runtime Memory、Scheduler 正确显示任务、Conversation 正确显示所有历史消息、User/Assistant/Tool/Approval/Error 使用不同 Widget、Assistant 支持 Markdown 与代码块、Streaming 正常逐 Token 更新、Tool 调用过程完整可见、Approval 可交互、Runtime 状态正确显示、快捷键全部正常、Runtime 异常不会导致 CLI 崩溃、整个实现未修改 Runtime 任意代码。全部通过后结束任务。
+完成后验证：CLI 能正常启动、Header 自动显示 Runtime 信息、Footer 快捷键正常、Sidebar 六个 Panel 全部正常显示、Session 切换立即刷新 Conversation、Workspace 正确显示目录树、Skills 正确显示所有 Skill、Memory 正确显示 Runtime Memory、Scheduler 正确显示任务、Logs 正确显示 Runtime Event、Conversation 正确显示全部 Message 类型、Assistant 支持 Markdown/代码块/表格、Streaming 正常逐 Token 更新、Tool 调用全过程可见、Approval 可交互、Runtime 状态实时刷新、Slash Command 正常工作、Command Palette 支持自动补全、Session/Skill/Workspace 参数支持补全、Unknown Command 不会导致程序崩溃、Runtime 异常不会导致 CLI 崩溃、整个 CLI 未修改 Runtime 的任何业务逻辑、所有数据均来自 Runtime 不存在重复状态。

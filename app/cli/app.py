@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from textual.app import App, ComposeResult
+from textual.app import App
 from textual.binding import Binding
 from textual.reactive import reactive
 
+from app.cli.command_registry import loadRuntimeCommands
 from app.cli.screens.main import MainScreen
-from app.cli.runtime import buildRuntime, getSessionManager, getModelName
+from app.cli.runtime import (
+    buildRuntime, getApprovalManager, getModelName, getSessionManager,
+)
+from app.cli.widgets.header import CliHeader
+from app.cli.widgets.overlays import (
+    ApprovalDialog, CommandPaletteOverlay, HelpDialog,
+)
+from app.cli.command_registry import CompletionEngine
 
 
 class SJTUClawApp(App):
@@ -18,6 +26,7 @@ class SJTUClawApp(App):
 
     BINDINGS = [
         Binding("ctrl+n", "new_session", "New Session", show=True),
+        Binding("ctrl+p", "command_palette", "Command", show=True),
         Binding("ctrl+l", "clear_conversation", "Clear", show=True),
         Binding("ctrl+r", "regenerate", "Regen", show=True),
         Binding("f1", "show_help", "Help", show=True),
@@ -34,29 +43,28 @@ class SJTUClawApp(App):
 
     def on_mount(self) -> None:
         self.push_screen("main")
-        self.set_interval(1.0, self._refreshHeader)
 
-    def _refreshHeader(self) -> None:
-        sm = getSessionManager()
-        cur = sm.current()
-        session_name = cur.title if cur else "none"
-        self.sub_title = f"{getModelName()}  |  Session: {session_name}  |  {self.status}"
-
-    def watch_status(self, value: str) -> None:
-        self._refreshHeader()
-
-    # ── Status helper (called by widgets via app.status) ───────────────
+    # ── Status ──────────────────────────────────────────────────────────
     def setStatus(self, status: str) -> None:
         self.status = status
         try:
             self.screen.query_one("StatusBar").setStatus(status)
         except Exception:
             pass
+        try:
+            self.screen.query_one(CliHeader).setStatus(status)
+        except Exception:
+            pass
+
+    def setCurrentTool(self, tool_name: str) -> None:
+        try:
+            self.screen.query_one("StatusBar").setCurrentTool(tool_name)
+        except Exception:
+            pass
 
     # ── Actions ─────────────────────────────────────────────────────────
     def action_new_session(self) -> None:
-        sm = getSessionManager()
-        sm.new()
+        getSessionManager().new()
         self._refreshSidebar()
         self._refreshConversation()
 
@@ -67,18 +75,40 @@ class SJTUClawApp(App):
         self._refreshConversation()
 
     def action_show_help(self) -> None:
-        from app.cli.command_registry import loadRuntimeCommands
-        lines = ["[bold]Commands:[/bold]"]
-        for c in loadRuntimeCommands():
-            lines.append(f"  [cyan]/{c.name}[/cyan]  —  {c.description}")
-        lines.append("")
-        lines.append("[bold]Keys:[/bold]  Ctrl+N New  Ctrl+L Clear  Ctrl+R Regen  F1 Help  Ctrl+C Quit")
-        self.notify("\n".join(lines), title="Help", timeout=15)
+        self.push_screen(HelpDialog(loadRuntimeCommands()))
+
+    def action_command_palette(self) -> None:
+        cmds = loadRuntimeCommands()
+        engine = CompletionEngine(cmds)
+        self.push_screen(CommandPaletteOverlay(cmds, engine), self._onPaletteSelect)
+
+    def _onPaletteSelect(self, name: object) -> None:
+        if not name:
+            return
+        from app.cli.widgets.input_bar import InputArea
+        try:
+            ia = self.screen.query_one(InputArea)
+            ia._setLine(f"/{name} ")  # noqa: SLF001
+            ia.palette.show(f"/{name} ")
+            ia.chatInput.focus()
+        except Exception:
+            pass
 
     def action_regenerate(self) -> None:
         self.notify("Regenerate not supported by runtime yet", severity="warning")
 
-    # ── Refresh helpers (call after runtime state changes) ─────────────
+    # ── Approval overlay ────────────────────────────────────────────────
+    def showApprovalDialog(self, approval) -> None:
+        def onResult(decision: object) -> None:
+            am = getApprovalManager()
+            if decision == "approve":
+                am.approve(approval.approval_id)
+            else:
+                am.reject(approval.approval_id)
+            self._refreshConversation()
+        self.push_screen(ApprovalDialog(approval), onResult)
+
+    # ── Refresh helpers ─────────────────────────────────────────────────
     def _refreshSidebar(self) -> None:
         try:
             self.screen.query_one("CliSidebar").refreshAll()
@@ -90,12 +120,3 @@ class SJTUClawApp(App):
             self.screen.query_one("ConversationView").refreshMessages()
         except Exception:
             pass
-
-
-def main() -> None:
-    app = SJTUClawApp()
-    app.run()
-
-
-if __name__ == "__main__":
-    main()

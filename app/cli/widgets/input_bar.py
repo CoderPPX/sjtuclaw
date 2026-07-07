@@ -1,51 +1,32 @@
-"""Input bar with non-modal slash command palette."""
+"""Input area: multiline TextArea + non-modal command palette + Ctrl+P overlay."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from textual import events, work
 from textual.app import ComposeResult
-from textual.containers import Vertical
-from textual.widgets import Input, Static
-from textual import events
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Input, ListView, ListItem, Static, TextArea
 
 from app.cli.command_registry import CommandDefinition, CompletionEngine, loadRuntimeCommands
 from app.cli.runtime import (
-    getSessionManager, getSkillRegistry, getSchedulerManager, getMemoryStore,
+    getMemoryStore, getSchedulerManager, getSessionManager, getSkillRegistry,
 )
+from app.cli.widgets.log_bus import log
 
 
-class CommandPalette(Vertical):
-    """Floating, non-modal command completion panel. Does NOT steal focus."""
-
-    DEFAULT_CSS = """
-    CommandPalette {
-        layer: overlay;
-        dock: bottom;
-        offset: 0 -3;
-        width: 1fr;
-        max-height: 14;
-        border: solid $accent;
-        background: $surface;
-        display: none;
-    }
-    CommandPalette.visible { display: block; }
-    #cmd-list { height: 1fr; }
-    .cmd-item { padding: 0 1; }
-    .cmd-item--sel { background: $primary; color: $text; text-style: bold; }
-    .cmd-item--dim { color: $text-muted; }
-    #cmd-help { height: 2; padding: 0 1; color: $text-muted; border-top: solid $border; background: $boost; }
-    """
+class CommandPalette(Static):
+    """Floating, non-modal command completion panel. Renders as a single
+    Static text block (containers can't render their own content)."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._engine = CompletionEngine(loadRuntimeCommands())
         self._matches: list[CommandDefinition] = []
         self._selected: int = 0
-
-    def compose(self) -> ComposeResult:
-        yield Static(id="cmd-list")
-        yield Static(id="cmd-help")
+        self._curArgPart: str = ""
 
     def show(self, prefix: str) -> None:
         self._compute(prefix)
@@ -55,29 +36,24 @@ class CommandPalette(Vertical):
         self.remove_class("visible")
         self._matches = []
         self._selected = 0
+        self.update("")
 
     @property
-    def visible(self) -> bool:
+    def isOpen(self) -> bool:
         return self.has_class("visible")
 
     def _compute(self, prefix: str) -> None:
-        # Strip leading "/"
         body = prefix[1:] if prefix.startswith("/") else prefix
-        # Split into command part and arg part (guard against empty/whitespace)
         parts = body.split(maxsplit=1)
         cmd_part = parts[0] if parts else ""
-        arg_part = parts[1] if len(parts) > 1 else ""
+        self._curArgPart = parts[1] if len(parts) > 1 else ""
         self._matches = self._engine.fuzzyMatch(cmd_part) if cmd_part else self._engine.fuzzyMatch("")
-        if not self._matches:
-            self._matches = []
         self._selected = 0
-        self._render(arg_part)
+        self._renderPalette()
 
-    def _render(self, arg_part: str = "") -> None:
-        lst = self.query_one("#cmd-list", Static)
+    def _renderPalette(self) -> None:
         if not self._matches:
-            lst.update("[dim]No matching commands. Type /help[/dim]")
-            self.query_one("#cmd-help", Static).update("")
+            self.update("[dim]No matching commands. Type /help[/dim]")
             return
         lines: list[str] = []
         for i, cmd in enumerate(self._matches):
@@ -87,18 +63,14 @@ class CommandPalette(Vertical):
                 lines.append(f"{marker}[bold]{name}[/bold]  —  {cmd.description}")
             else:
                 lines.append(f"{marker}{name}  —  {cmd.description}")
-        lst.update("\n".join(lines))
-        # Help line for selected
         sel = self._matches[self._selected]
-        help_text = f"{sel.usage}\n{sel.description}"
-        # If arg completions apply, append them
-        arg_opts = self.argOptions(sel, arg_part)
-        if arg_opts:
-            help_text += "\nArgs: " + "  ".join(arg_opts[:8])
-        self.query_one("#cmd-help", Static).update(help_text)
+        help_text = f"\n[dim]{sel.usage} — {sel.description}[/dim]"
+        opts = self.argOptions(sel, self._curArgPart)
+        if opts:
+            help_text += "\n[dim]Args: " + "  ".join(opts[:8]) + "[/dim]"
+        self.update("\n".join(lines) + help_text)
 
     def argOptions(self, cmd: CommandDefinition, arg_part: str) -> list[str]:
-        """Return completion options for the current command's first arg."""
         if not cmd.arguments:
             return []
         arg = cmd.arguments[0]
@@ -113,174 +85,200 @@ class CommandPalette(Vertical):
         if not self._matches:
             return
         self._selected = (self._selected + delta) % len(self._matches)
-        self._render()
+        self._renderPalette()
 
     def selectedCommand(self) -> CommandDefinition | None:
         if not self._matches or self._selected >= len(self._matches):
             return None
         return self._matches[self._selected]
 
-    def autocompleteToken(self) -> str | None:
-        """Return the command name to autocomplete (e.g. 'session switch')."""
-        sel = self.selectedCommand()
-        return sel.name if sel else None
 
+class ChatInput(TextArea):
+    """Multiline input. Enter sends, Shift+Enter inserts newline."""
 
-class CliInput(Vertical):
-    """Bottom input bar with slash command support."""
+    BINDINGS = [
+        Binding("enter", "send", "Send", show=False),
+    ]
 
-    DEFAULT_CSS = """
-    CliInput { height: 3; }
-    #msg-input { height: 3; border: none; }
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
         self._history: list[str] = []
         self._historyIdx: int = -1
-        self._sending: bool = False
 
-    def compose(self) -> ComposeResult:
-        yield Input(placeholder="> Type a message, or / for commands…", id="msg-input")
+    def action_send(self) -> None:
+        text = self.text.strip()
+        if not text:
+            return
+        # If palette visible and input is a partial command, autocomplete on Enter
+        owner = self.ownerInput
+        if owner is not None and owner.palette.isOpen and text.startswith("/"):
+            sel = owner.palette.selectedCommand()
+            parts = text[1:].split(maxsplit=1)
+            cmd_part = parts[0] if parts else ""
+            if sel and cmd_part and cmd_part != sel.name and not sel.name.startswith(cmd_part + " "):
+                self.text = f"/{sel.name} "
+                self.action_cursor_line_end()
+                return
+        # Submit
+        self.text = ""
+        if owner is not None:
+            owner.palette.hide()
+        self._history.append(text)
+        self._historyIdx = len(self._history)
+        if owner is not None:
+            owner.dispatchSubmit(text)
 
-    def on_mount(self) -> None:
-        self.query_one("#msg-input", Input).focus()
-
-    @property
-    def palette(self) -> CommandPalette:
-        return self.screen.query_one(CommandPalette)
-
-    @property
-    def input(self) -> Input:
-        return self.query_one("#msg-input", Input)
-
-    def enableInput(self) -> None:
-        self._sending = False
-        self.input.disabled = False
-        self.input.focus()
-
-    def disableInput(self) -> None:
-        self._sending = True
-        self.input.disabled = True
-
-    # ── Live filtering ──────────────────────────────────────────────────
-    def on_input_changed(self, event: Input.Changed) -> None:
-        value = event.value
-        if value.startswith("/"):
-            self.palette.show(value)
-        else:
-            if self.palette.visible:
-                self.palette.hide()
-
-    # ── Key handling for palette navigation ────────────────────────────
     def on_key(self, event: events.Key) -> None:
-        if self.palette.visible:
+        # Enter sends (Shift+Enter falls through to default newline)
+        if event.key == "enter":
+            event.prevent_default()
+            event.stop()
+            self.action_send()
+            return
+        owner = self.ownerInput
+        if owner is not None and owner.palette.isOpen:
             if event.key == "up":
-                self.palette.moveSelection(-1)
+                owner.palette.moveSelection(-1)
                 event.prevent_default()
                 event.stop()
                 return
             if event.key == "down":
-                self.palette.moveSelection(1)
+                owner.palette.moveSelection(1)
                 event.prevent_default()
                 event.stop()
                 return
             if event.key == "tab":
-                self._autocomplete()
+                owner.autocomplete()
                 event.prevent_default()
                 event.stop()
                 return
             if event.key == "escape":
-                self.palette.hide()
+                owner.palette.hide()
                 event.prevent_default()
                 event.stop()
                 return
-        # Command history with Up when input empty or at prompt
-        if event.key == "up" and not self.palette.visible:
-            if self._history and self._historyIdx > 0:
-                self._historyIdx -= 1
-                self.input.value = self._history[self._historyIdx]
-                self.input.cursor_position = len(self.input.value)
-                event.prevent_default()
-                event.stop()
-            return
-        if event.key == "down" and not self.palette.visible:
-            if self._historyIdx < len(self._history) - 1:
-                self._historyIdx += 1
-                self.input.value = self._history[self._historyIdx]
-                self.input.cursor_position = len(self.input.value)
-                event.prevent_default()
-                event.stop()
-            elif self._historyIdx == len(self._history) - 1:
-                # Past the end → clear input
-                self._historyIdx = len(self._history)
-                self.input.value = ""
-                event.prevent_default()
-                event.stop()
-            return
+        # Command history
+        if owner is not None and not owner.palette.isOpen:
+            if event.key == "up":
+                if self._history and self._historyIdx > 0:
+                    self._historyIdx -= 1
+                    self.text = self._history[self._historyIdx]
+                    self.action_cursor_line_end()
+                    event.prevent_default()
+                    event.stop()
+                return
+            if event.key == "down":
+                if self._historyIdx < len(self._history) - 1:
+                    self._historyIdx += 1
+                    self.text = self._history[self._historyIdx]
+                    self.action_cursor_line_end()
+                    event.prevent_default()
+                    event.stop()
+                elif self._historyIdx == len(self._history) - 1:
+                    self._historyIdx = len(self._history)
+                    self.text = ""
+                    event.prevent_default()
+                    event.stop()
+                return
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        text = event.value.strip()
-        if not text:
+    @property
+    def ownerInput(self) -> "InputArea | None":
+        try:
+            return self.app.screen.query_one(InputArea)
+        except Exception:
+            return None
+
+
+class InputArea(Vertical):
+    """Bottom input area: prompt + multiline input + command palette overlay."""
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="chat-input-row"):
+            yield Static(">", id="chat-prompt")
+            yield ChatInput(id="chat-input", soft_wrap=True, show_line_numbers=False)
+        yield CommandPalette(id="cmd-palette")
+
+    def on_mount(self) -> None:
+        self.query_one(ChatInput).focus()
+
+    @property
+    def palette(self) -> CommandPalette:
+        return self.query_one(CommandPalette)
+
+    @property
+    def chatInput(self) -> ChatInput:
+        return self.query_one(ChatInput)
+
+    def enableInput(self) -> None:
+        self.chatInput.disabled = False
+        self.chatInput.focus()
+
+    def disableInput(self) -> None:
+        self.chatInput.disabled = True
+
+    # ── Live filtering as user types ───────────────────────────────────
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if event.text_area.id == "chat-input":
+            value = self.chatInput.text
+            # Only react when the current line starts with "/"
+            line = value.splitlines()[-1] if value else ""
+            if line.startswith("/"):
+                self.palette.show(line)
+            else:
+                if self.palette.isOpen:
+                    self.palette.hide()
+
+    def autocomplete(self) -> None:
+        sel = self.palette.selectedCommand()
+        if sel is None:
             return
-        # If palette visible and input is a partial command, Tab-style autocomplete on Enter
-        if self.palette.visible and text.startswith("/"):
-            parts = text[1:].split(maxsplit=1)
-            cmd_part = parts[0]
-            # If the typed command part isn't a full command name, autocomplete
-            sel = self.palette.selectedCommand()
-            if sel and cmd_part and cmd_part != sel.name and not sel.name.startswith(cmd_part + " "):
-                # Complete the command name
-                self.input.value = f"/{sel.name} "
-                self.input.cursor_position = len(self.input.value)
-                return
-        # Submit
-        self.input.value = ""
-        self.palette.hide()
-        self._history.append(text)
-        self._historyIdx = len(self._history)
+        value = self.chatInput.text
+        line = value.splitlines()[-1] if value else ""
+        body = line[1:] if line.startswith("/") else line
+        parts = body.split(maxsplit=1)
+        cmd_part = parts[0] if parts else ""
+        arg_part = parts[1] if len(parts) > 1 else ""
+        if cmd_part == sel.name or sel.name.startswith(cmd_part + " "):
+            opts = self.palette.argOptions(sel, arg_part)
+            if opts:
+                for opt in opts:
+                    if not arg_part or opt.startswith(arg_part):
+                        self._setLine(f"/{sel.name} {opt} ")
+                        self.palette.show(self._currentLine())
+                        return
+            self._setLine(f"/{sel.name} ")
+            self.palette.show(self._currentLine())
+            return
+        self._setLine(f"/{sel.name} ")
+        self.palette.show(self._currentLine())
+
+    def _currentLine(self) -> str:
+        v = self.chatInput.text
+        return v.splitlines()[-1] if v else ""
+
+    def _setLine(self, line: str) -> None:
+        # Replace the last line with `line`
+        text = self.chatInput.text
+        if "\n" in text:
+            head = text.rsplit("\n", 1)[0]
+            self.chatInput.text = head + "\n" + line
+        else:
+            self.chatInput.text = line
+        self.chatInput.action_cursor_line_end()
+
+    # ── Submit dispatch ─────────────────────────────────────────────────
+    def dispatchSubmit(self, text: str) -> None:
+        log(f"submit: {text[:60]}")
         if text.startswith("/"):
             self._dispatchCommand(text)
         else:
             self._sendChat(text)
 
-    def _autocomplete(self) -> None:
-        sel = self.palette.selectedCommand()
-        if sel is None:
-            return
-        value = self.input.value
-        body = value[1:] if value.startswith("/") else value
-        parts = body.split(maxsplit=1)
-        cmd_part = parts[0] if parts else ""
-        arg_part = parts[1] if len(parts) > 1 else ""
-        # If command name is complete, complete the first argument instead
-        if cmd_part == sel.name or sel.name.startswith(cmd_part + " "):
-            opts = self.palette.argOptions(sel, arg_part)
-            if opts:
-                # Pick first option not already typed
-                for opt in opts:
-                    if not arg_part or opt.startswith(arg_part):
-                        self.input.value = f"/{sel.name} {opt} "
-                        self.input.cursor_position = len(self.input.value)
-                        self.palette.show(self.input.value)
-                        return
-            # No arg options: just ensure trailing space
-            self.input.value = f"/{sel.name} "
-            self.input.cursor_position = len(self.input.value)
-            self.palette.show(self.input.value)
-            return
-        # Otherwise complete the command name
-        self.input.value = f"/{sel.name} "
-        self.input.cursor_position = len(self.input.value)
-        self.palette.show(self.input.value)
-
     def _sendChat(self, text: str) -> None:
-        if self._sending:
-            return
         from app.cli.widgets.conversation import ConversationView
         self.disableInput()
         try:
-            cv = self.screen.query_one(ConversationView)
+            cv = self.app.screen.query_one(ConversationView)
             cv.sendMessage(text)
         except Exception as exc:
             self.app.notify(f"Failed to send: {exc}", severity="error")
@@ -289,15 +287,16 @@ class CliInput(Vertical):
     # ── Command dispatch (calls Runtime only) ──────────────────────────
     def _dispatchCommand(self, text: str) -> None:
         parts = text.split()
-        name = parts[0][1:]  # strip /
+        name = parts[0][1:]
         args = parts[1:]
-        # Normalise aliases per cli.md: scheduler↔schedule, add→create, remove→delete
         if name == "scheduler":
             name = "schedule"
-        if args and args[0] == "add":
-            args[0] = "create"
-        if args and args[0] == "remove":
-            args[0] = "delete"
+        # add/remove aliases only apply to schedule commands
+        if name == "schedule" and args:
+            if args[0] == "add":
+                args[0] = "create"
+            elif args[0] == "remove":
+                args[0] = "delete"
         sm = getSessionManager()
         try:
             if name == "help":
@@ -333,6 +332,7 @@ class CliInput(Vertical):
                 )
         except Exception as exc:
             self.app.notify(f"Command failed: {exc}", severity="error", timeout=8)
+            log(f"cmd error: {exc}")
         finally:
             self.app._refreshSidebar()
             self.app._refreshConversation()
@@ -388,21 +388,18 @@ class CliInput(Vertical):
             lines = [f"{s.name}: {s.description}" for s in reg.listAll()]
             self.app.notify("\n".join(lines) or "No skills", title="Skills", timeout=10)
         elif args[0] == "reload":
-            # Re-scan skills/ directory (Runtime owns loading; CLI just triggers rescan)
-            reg._scan()  # noqa: SLF001 — no public rescan API; minimal-invasive
+            reg._scan()  # noqa: SLF001 — minimal-invasive rescan
             self.app.notify(f"Reloaded {len(reg.listAll())} skills", timeout=4)
         elif args[0] == "show" and len(args) >= 2:
             s = reg.get(args[1])
-            self.app.notify(s.toContextBlock() if s else "Not found",
-                            title=args[1], timeout=12)
+            self.app.notify(s.toContextBlock() if s else "Not found", title=args[1], timeout=12)
         else:
-            # /skill <name> <task...>
             skill_name = args[0]
             task = " ".join(args[1:])
             from app.cli.runtime import getChatService
             self.disableInput()
             from app.cli.widgets.conversation import ConversationView
-            cv = self.screen.query_one(ConversationView)
+            cv = self.app.query_one(ConversationView)
             cv.sendMessageWithSkill(task, skill_name)
 
     def _cmdSchedule(self, args: list[str]) -> None:
@@ -454,8 +451,7 @@ class CliInput(Vertical):
         sub = args[0]
         if sub == "list":
             lines = [f"{a.approval_id[:8]}  {a.tool_name}  [{a.status}]" for a in am.listPending()]
-            self.app.notify("\n".join(lines) or "No pending approvals",
-                            title="Approvals", timeout=10)
+            self.app.notify("\n".join(lines) or "No pending approvals", title="Approvals", timeout=10)
         elif sub == "approve" and len(args) >= 2:
             a = am.approve(args[1])
             self.app.notify(f"Approved {a.approval_id[:8]}" if a else "Not found",
