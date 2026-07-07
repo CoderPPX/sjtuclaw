@@ -52,6 +52,10 @@ class AgentRuntime:
     def setSkillRegistry(self, registry) -> None:
         self._skill_registry = registry
 
+    def setLlmClient(self, llm_client: LLMClient) -> None:
+        """Swap the active LLM client (used when the default model changes)."""
+        self._llm_client = llm_client
+
     def run(self, session_id: str, user_message: str, skill_name: str | None = None) -> str:
         """Process a user message through the full agent loop.
 

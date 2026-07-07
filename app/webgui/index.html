@@ -498,7 +498,7 @@ function ModelsTab() {
         <div className="settings-save-row"><button className="dialog-confirm" onClick={doAdd} disabled={saving||!add.model.trim()}>Add</button></div>
       </div>
       {flash && <div className="settings-note" style={{marginTop:"10px", color:"var(--petrol)"}}>{flash}</div>}
-      <div className="settings-note" style={{marginTop:"14px"}}>Model changes write to config/models.json. The active LLM client is built at startup — restart the server for new keys/URLs to take effect.</div>
+      <div className="settings-note" style={{marginTop:"14px"}}>Model changes write to config/models.json and rebuild the active LLM client immediately — no restart needed.</div>
     </div>
   );
 }
