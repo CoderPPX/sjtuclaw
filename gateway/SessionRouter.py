@@ -1,9 +1,33 @@
 from fastapi import APIRouter, HTTPException
 
+from agent.runtime.Messages import (
+    AssistantMessage, BaseMessage, ToolCallMessage, ToolResultMessage, UserMessage,
+)
 from agent.sessions.SessionManager import SessionManager
 from gateway.GatewaySchemas import (
-    SessionResponse, SessionCreateRequest, SessionUpdateRequest,
+    SessionCreateRequest, SessionResponse, SessionUpdateRequest,
 )
+
+
+def serializeMessage(msg: BaseMessage) -> dict:
+    """Serialize a Protocol Message to a typed dict for the UI."""
+    if isinstance(msg, UserMessage):
+        return {"type": "user", "role": "user", "content": msg.content}
+    if isinstance(msg, AssistantMessage):
+        return {"type": "assistant", "role": "assistant", "content": msg.content}
+    if isinstance(msg, ToolCallMessage):
+        return {
+            "type": "tool_call", "role": "assistant",
+            "content": msg.content, "tool_name": msg.tool_name,
+            "arguments": msg.arguments,
+        }
+    if isinstance(msg, ToolResultMessage):
+        return {
+            "type": "tool_result", "role": "tool",
+            "content": msg.result, "tool_name": msg.tool_name,
+            "result": msg.result, "is_error": msg.is_error,
+        }
+    return {"type": "system", "role": msg.role, "content": msg.content}
 
 
 def createSessionRouter(session_manager: SessionManager) -> APIRouter:
@@ -47,6 +71,7 @@ def createSessionRouter(session_manager: SessionManager) -> APIRouter:
             updated_at=session.updated_at.isoformat(),
             message_count=len(session.conversation.getMessages()),
             compacted_up_to=session.compacted_up_to,
+            messages=[serializeMessage(m) for m in session.conversation.getMessages()],
         )
 
     @router.delete("/{session_id}")

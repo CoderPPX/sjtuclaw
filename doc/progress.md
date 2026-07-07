@@ -467,3 +467,120 @@
 - Skill Index 每轮自动进入 Context；完整 Skill 内容仅在选中后进入
 - Explicit Skill 无需 Approval；Auto Skill 需 Approval（select_skill tool）
 - Summary 不保存完整 Skill 内容，Skill 按需重新加载
+
+## WebGUI & Session 功能完善 (Task X)
+
+**完成时间**: 2026-07-07
+
+### Task 1：Session Rename
+- `agent/sessions/SessionManager.py`：新增 `renameSession()` 方法（`rename()` 别名），支持重名检测（不自动加序号，返回 False）
+- `app/cli/widgets/input_bar.py`：新增 `/session rename <id> <new_name>` 命令
+- `app/webgui/index.html`：Session 列表每个项增加 `⋯` 按钮 → 弹出 Context Menu（Rename / Delete）→ Rename 弹出居中对话框
+- TUI rename 自动补全（CommandDefinition 已含 `/session rename`）
+
+### Task 2：中文输入（IME Composition）
+- `app/webgui/index.html`：新增 `onCompositionStart`/`onCompositionEnd` 处理器，通过 `composingRef` 跟踪 IME 状态
+- Enter 键发送前检查 `composingRef.current`：若正在 composition 则跳过发送，仅让 IME 上屏
+- 不影响 Enter 发送消息的快捷键逻辑
+
+### Task 3：文件上传（Drag & Drop）
+- `app/webgui/index.html`：Conversation 区域新增 `onDragOver`/`onDragLeave`/`onDrop` 处理器
+- 拖入时显示 "Drop Files Here" 半透明覆盖层
+- 上传使用 `XMLHttpRequest` 支持 `onprogress` 事件 → 显示百分比进度条
+- 上传成功后 Conversation 自动插入 "Uploaded: filename" 事件
+- 支持点击上传（原有 📎 按钮）和拖拽上传两种方式
+- 文件通过 `POST /attachments?session_id=X` 交给 Runtime
+
+### Task 4：Streaming Output
+- `gateway/GatewayServer.py`：新增 `POST /chat/stream` SSE 端点
+  - 使用 `starlette.responses.StreamingResponse` + `asyncio.Queue`
+  - 在后台线程调用 `AgentRuntime.runStream()`，通过 `call_soon_threadsafe` 推送到 async queue
+  - 每帧输出 `data: {json}\n\n`（SSE 协议）
+  - `_serializeEvent()` 将 RuntimeEvent 转换为 JSON 字典
+- `agent/runtime/AgentRuntime.py`：修复 `runStream()` — 现在会为每个工具调用发出 `ToolCallEvent`（之前遗漏）
+- `app/webgui/index.html`：客户端使用 `fetch()` + `ReadableStream` 消费 SSE
+  - `parseSSE()` 异步生成器逐行解析 SSE 帧
+  - `msgReducer` 新增 `widen` action：通过 `useReducer` 只更新最后一条 assistant 消息内容（不重建整个 Conversation）
+  - `send()` 函数发送前添加空 assistant 占位消息，流式结束后标记完成
+  - 流式期间 assistant 节点脉冲动画 + 闪烁光标指示器
+- Runtime 层已经支持 streaming（`StreamDelta`/`StreamEvents`/`chatStream`/`runStream`）— 本任务完成 Gateway 和 WebGUI 层的集成
+
+### Task 5：Sidebar Layout
+- `app/webgui/index.html`：左侧 Sidebar 重新排列
+  - 顶部：Settings (齿轮图标) → 点击弹出 Settings 空 Dialog（支持 Close）
+  - 第二项：Start a Session（虚线边框按钮）
+  - 下方：Session List（保持不变，但每项增加了 More 按钮）
+- Settings 为 Modal Dialog，标题 "Settings"，内容 "Not yet configured"，支持 Esc 关闭
+
+### 修改模块
+- `agent/sessions/SessionManager.py`：新增 `renameSession()`
+- `agent/runtime/AgentRuntime.py`：修复流式传输中遗漏的 `ToolCallEvent` 发送
+- `app/cli/widgets/input_bar.py`：新增 `/session rename`
+- `gateway/GatewayServer.py`：新增 `POST /chat/stream` SSE 端点
+- `app/webgui/index.html`：全面重写（rename dialog, IME, drag-drop, streaming SSE, sidebar layout）
+- `app/webgui/DesktopApp.py`：无需修改（FRONTEND_PATH 不变）
+
+### 已知问题
+- Settings 对话框为空（内容待后续扩展）
+- Streaming 期间的 tool calls 在 Gateway 中可以工作，但 Web 端的 tool chips 渲染目前依赖消息历史（非流式插入）；流式 SSE 事件包含 tool_call events，但 `msgReducer` 目前仅处理了 text widen 和 add-tool/add-result，流式插入工具调用需要进一步的 reducer 逻辑完善
+- 需要 KDE Plasma + Fcitx5 环境做进一步的中文输入验证（IME 逻辑已实现）
+
+### 下一步计划
+- 完善 Gateway 流式传输中的 tool call 实时渲染
+- Settings dialog 功能实现
+
+
+## 中文输入修复 (IME Fix)
+
+**完成时间**: 2026-07-07
+
+### 根因（经并行调研 workflow 本地验证）
+
+**Qt 侧**：pip 安装的 PyQt6-Qt6 wheel 绑定 Qt 6.11.x，其 `platforminputcontexts` 目录只含 `libcompose` 和 `libibus`，**没有 fcitx 插件**。系统 fcitx5 插件（为系统 Qt 6.4.2 编译）ABI 不兼容无法加载。`QT_IM_MODULE=fcitx` 时 Qt 回退到 X11 死键 compose context，fcitx5 候选词无法弹出，中文无法输入。`WA_InputMethodEnabled`/`setFocusPolicy`/chromium flags 均非症结。
+
+**React 侧**：`<textarea value={input} onChange={...}>` 是 controlled。IME composition 期间，App 因 streaming token 频繁重渲染，React `updateWrapper` 在 commit 阶段把 `node.value` 重置回 stale state，打断 fcitx5 候选词选择。
+
+### 修复
+
+**Qt 侧（DesktopApp.py）**：新增 `_ensureImeContext()`，在 QApplication 创建前检测 bundled Qt 的 `platforminputcontexts` 是否含 fcitx 插件；若无且 `QT_IM_MODULE=fcitx`，自动 fallback 到 `QT_IM_MODULE=xim`，通过 fcitx5 的 XIM 前端（`XMODIFIERS=@im=fcitx`）驱动输入法。零安装、自适应。
+
+**React 侧（index.html）**：textarea 改为 **uncontrolled**——`defaultValue=""` + `taRef`，React 不再管理 value。`onChange` 只更新 `hasText`（用于 Send 按钮 disabled 状态）。`send()` 读 `taRef.current.value`，发送后 `taRef.current.value = ""`。彻底消除 React 在 composition 期间重置 value 的可能。同时保留 `nativeEvent.isComposing`/`keyCode===229`/`composingRef` 三重 IME guard 防止 Enter 误发。
+
+### 验证
+- bundled Qt `platforminputcontexts` 确认只含 libcompose/libibus（无 fcitx）
+- `_ensureImeContext()` 在 `QT_IM_MODULE=fcitx` 下正确 fallback 到 `xim`
+- JSX 经 @babel/preset-react 转译通过
+- Streaming 端到端正常（39 tokens，含 done）
+
+### 已知限制
+- XIM 模式下 preedit（候选词预览）可能在光标附近浮动窗口显示，而非内联；commit 中文到输入框正常工作
+- 彻底修复（内联 preedit）需改用系统 Qt（apt python3-pyqt6.qtwebengine）或为 Qt 6.11 编译 fcitx5-qt 插件，需用户操作 venv/apt
+
+## 独立 WebServer (Task: webserver.md)
+
+**完成时间**: 2026-07-07
+
+### 所做工作
+- 新增 `app/webserver/` 模块：独立 WebServer，单端口同时提供 Gateway 业务路由 + WebGUI 静态资源
+- `app/webserver/server.py`：`createWebServerApp()` 复用 `createGatewayApp`（不重复实现 Gateway），追加：
+  - `GET /` 和 `GET /ui` → 返回 `app/webgui/index.html`
+  - SPA history-route fallback：非 API/静态路径的 GET 404 返回 index.html（支持前端深链/刷新）
+  - API 路径（/chat, /sessions, /attachments, /health, /ui, /static）的 404 返回 JSON，不被 SPA fallback 遮蔽
+  - `/static` 挂载 StaticFiles（为未来 JS/CSS 资源预留）
+  - 开发模式：`Cache-Control: no-store`；生产模式：`public, max-age=300`
+- `app/webserver/main.py`：入口，`--host/--port/--dev` 参数 + `WEBSERVER_HOST/PORT/DEV` 环境变量；脚本启动时自动把项目根加入 sys.path
+- `app/webserver/__main__.py`：支持 `python -m app.webserver`
+- `app/webgui/index.html`：`API` 改为同源相对路径 `""`，使浏览器（WebServer :8000）与 PyQt6 WebView（DesktopApp :8765）行为完全一致
+
+### 验收
+- `python -m app.webserver` 和 `python app/webserver/main.py` 均可启动
+- `GET /` 返回完整 WebGUI（React SPA，相对 API）
+- `GET /health`、`POST /sessions`、`POST /chat/stream`（SSE 40 tokens）均经 Gateway 路由复用
+- `GET /some/spa/route` → SPA fallback 返回 index.html
+- `GET /sessions/<bad>` → JSON 404（不被 fallback 遮蔽）
+- 前端同源相对 API，WebServer 与 DesktopApp 行为一致
+- 开发/生产模式（缓存策略 + 日志级别）
+
+### 修改/新增文件
+- `app/webserver/__init__.py`、`__main__.py`、`main.py`、`server.py`（新增）
+- `app/webgui/index.html`（API 改相对路径）

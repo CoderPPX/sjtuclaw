@@ -25,7 +25,7 @@ class SessionManager:
         if self._sessions:
             self._current_session_id = next(iter(self._sessions))
         else:
-            self.new()
+            self._current_session_id = None  # allow zero sessions; no auto-Default
 
     def new(self) -> Session:
         """Create a new session, persist it, and set it as current."""
@@ -59,6 +59,10 @@ class SessionManager:
         session = self._sessions.get(session_id)
         if session is None:
             return False
+        # Check for duplicate names (no auto-numbering)
+        for s in self._sessions.values():
+            if s.session_id != session_id and s.title == title:
+                return False  # duplicate name — caller should report it
         session.title = title
         session.touch()
         try:
@@ -66,6 +70,10 @@ class SessionManager:
         except SessionStoreError:
             pass
         return True
+
+    def renameSession(self, session_id: str, new_name: str) -> bool:
+        """Alias for rename() matching the public API naming convention."""
+        return self.rename(session_id, new_name)
 
     def delete(self, session_id: str) -> bool:
         """Delete a session. Returns True on success."""

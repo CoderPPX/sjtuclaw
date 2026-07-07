@@ -47,6 +47,8 @@ _workspace_manager: WorkspaceManager | None = None
 _approval_manager: ApprovalManager | None = None
 _chat_service: ChatService | None = None
 _scheduler_manager: SchedulerManager | None = None
+_context_builder: ContextBuilder | None = None
+_runtime_config: RuntimeConfig | None = None
 _tool_registry: ToolRegistry | None = None
 _model_name: str = ""
 
@@ -55,7 +57,7 @@ def buildRuntime() -> None:
     """Initialize all runtime components once."""
     global _runtime, _session_manager, _memory_store, _skill_registry
     global _workspace_manager, _approval_manager, _chat_service, _scheduler_manager
-    global _tool_registry, _model_name
+    global _tool_registry, _model_name, _context_builder, _runtime_config
 
     if _runtime is not None:
         return
@@ -65,6 +67,8 @@ def buildRuntime() -> None:
     client = LLMClient(config)
     rc = RuntimeConfig()
     cb = ContextBuilder(rc)
+    _runtime_config = rc
+    _context_builder = cb
     te = TokenEstimator()
     summarizer = Summarizer(client)
     cm = CompactionManager(summarizer, te, rc)
@@ -144,3 +148,11 @@ def getModelName() -> str:
 def getToolRegistry() -> ToolRegistry:
     assert _tool_registry is not None
     return _tool_registry
+
+def getContextBuilder() -> ContextBuilder:
+    assert _context_builder is not None
+    return _context_builder
+
+def getRuntimeConfig() -> RuntimeConfig:
+    assert _runtime_config is not None
+    return _runtime_config

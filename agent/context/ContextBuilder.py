@@ -45,6 +45,11 @@ class ContextBuilder:
     def setSkillRegistry(self, registry: SkillRegistry) -> None:
         self._skill_registry = registry
 
+    def reload(self) -> None:
+        """Re-read system_prompt.md and soul.md from disk (used by Settings)."""
+        self._system_prompt = self._loadFile(SYSTEM_PROMPT_PATH, "system_prompt.md")
+        self._soul = self._loadFile(SOUL_PATH, "soul.md")
+
     def setSelectedSkill(self, skill_name: str | None) -> None:
         self._selected_skill_name = skill_name
 

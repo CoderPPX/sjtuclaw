@@ -5,15 +5,53 @@ The gateway only calls AgentRuntime.run() — it never touches LLM,
 Memory, Tool, Compaction, or Context directly.
 """
 
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from typing import Any, Iterator
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.responses import StreamingResponse
 
-from agent.sessions.SessionManager import SessionManager
 from agent.runtime.AgentRuntime import AgentRuntime
-from gateway.SessionRouter import createSessionRouter
+from agent.runtime.StreamEvents import (
+    AssistantDeltaEvent, AssistantDoneEvent, StatusEvent,
+    ToolCallEvent, ToolResultEvent,
+)
+from agent.sessions.SessionManager import SessionManager
 from gateway.AttachmentRouter import createAttachmentRouter
-from gateway.AttachmentStore import AttachmentStore, AttachmentIndex
+from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.GatewaySchemas import ChatRequest, ChatResponse
+from gateway.SessionRouter import createSessionRouter
+
+
+def _serializeEvent(ev: Any) -> dict[str, Any]:
+    """Serialize a RuntimeEvent to a JSON-safe dict for SSE."""
+    if isinstance(ev, AssistantDeltaEvent):
+        return {"type": "text", "text": ev.text}
+    if isinstance(ev, AssistantDoneEvent):
+        return {"type": "done", "full_text": ev.text}
+    if isinstance(ev, ToolCallEvent):
+        return {
+            "type": "tool_call",
+            "tool_call_id": ev.tool_call_id,
+            "tool_name": ev.tool_name,
+            "arguments": ev.arguments,
+        }
+    if isinstance(ev, ToolResultEvent):
+        return {
+            "type": "tool_result",
+            "tool_call_id": ev.tool_call_id,
+            "tool_name": ev.tool_name,
+            "result": ev.result,
+            "is_error": ev.is_error,
+        }
+    if isinstance(ev, StatusEvent):
+        return {"type": "status", "status": ev.status}
+    return {"type": "unknown"}
 
 
 def createGatewayApp(
@@ -21,6 +59,8 @@ def createGatewayApp(
     agent_runtime: AgentRuntime,
     attachment_store: AttachmentStore | None = None,
     attachment_index: AttachmentIndex | None = None,
+    context_builder: Any = None,
+    runtime_config: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -32,12 +72,11 @@ def createGatewayApp(
         allow_headers=["*"],
     )
 
-    # Health check
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    # Chat API
+    # Non-streaming chat (backward compatible)
     @app.post("/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:
         try:
@@ -52,6 +91,52 @@ def createGatewayApp(
                 error=str(e),
             )
 
+    # Streaming chat — SSE (Server-Sent Events) token-by-token
+    @app.post("/chat/stream")
+    async def chatStream(req: ChatRequest) -> StreamingResponse:
+        async def generate() -> Iterator[bytes]:
+            queue: asyncio.Queue = asyncio.Queue()
+            loop = asyncio.get_running_loop()
+
+            def onEvent(ev: Any) -> None:
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, ev)
+                except Exception:
+                    pass
+
+            def runInThread() -> None:
+                try:
+                    agent_runtime.runStream(req.session_id, req.message, onEvent)
+                except Exception as exc:
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait, {"error": str(exc)}
+                    )
+                finally:
+                    loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel
+
+            thread = threading.Thread(target=runInThread, daemon=True)
+            thread.start()
+
+            while True:
+                ev = await queue.get()
+                if ev is None:
+                    break
+                if isinstance(ev, dict) and "error" in ev:
+                    yield f"data: {json.dumps({'type':'error','detail':ev['error']}, ensure_ascii=False)}\n\n".encode("utf-8")
+                else:
+                    payload = json.dumps(_serializeEvent(ev), ensure_ascii=False)
+                    yield f"data: {payload}\n\n".encode("utf-8")
+
+        return StreamingResponse(
+            generate(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     # Session routes
     app.include_router(createSessionRouter(session_manager))
 
@@ -60,5 +145,9 @@ def createGatewayApp(
         app.include_router(
             createAttachmentRouter(attachment_store, attachment_index)
         )
+
+    # Config routes (Settings UI: models/runtime/personalize)
+    from gateway.ConfigRouter import ConfigRouter
+    app.include_router(ConfigRouter(context_builder, runtime_config).createRouter())
 
     return app
