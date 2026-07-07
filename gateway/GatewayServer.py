@@ -26,6 +26,7 @@ from gateway.AttachmentRouter import createAttachmentRouter
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.GatewaySchemas import ChatRequest, ChatResponse
 from gateway.SessionRouter import createSessionRouter
+from gateway.WorkspaceRouter import createWorkspaceRouter
 
 
 def _serializeEvent(ev: Any) -> dict[str, Any]:
@@ -62,6 +63,7 @@ def createGatewayApp(
     context_builder: Any = None,
     runtime_config: Any = None,
     model_reloader: Any = None,
+    workspace_manager: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -139,7 +141,10 @@ def createGatewayApp(
         )
 
     # Session routes
-    app.include_router(createSessionRouter(session_manager))
+    app.include_router(createSessionRouter(session_manager, workspace_manager))
+
+    # Workspace routes (path validation for the session-creation flow)
+    app.include_router(createWorkspaceRouter())
 
     # Attachment routes
     if attachment_store and attachment_index:

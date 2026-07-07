@@ -584,3 +584,158 @@
 ### 修改/新增文件
 - `app/webserver/__init__.py`、`__main__.py`、`main.py`、`server.py`（新增）
 - `app/webgui/index.html`（API 改相对路径）
+
+## Settings Dialog + 主题 + 配置持久化 (Task: settings)
+
+**完成时间**: 2026-07-07
+
+### 所做工作
+- 新增 `gateway/ConfigRouter.py`：统一的配置读写路由，三个资源端点：
+  - `GET/PUT /config/models` → 读写 `config/models.json`（`ModelsConfig{default, models}`）；PUT 写盘后调用 `model_reloader` 重建 LLM 客户端
+  - `GET/PUT /config/runtime` → 读写 `config/runtime.json`（`RuntimeConfigPayload{context_compaction_threshold, keep_recent_turns, max_tool_iterations}`）；PUT 后调用 `runtime_config.reload()`
+  - `GET/PUT /config/personalize` → 读写 `config/system_prompt.md` + `config/soul.md`（`PersonalizeConfig{system_prompt, soul}`）；PUT 后调用 `context_builder.reload()`
+  - 静态方法 `_readJson/_writeJson/_readText` 处理缺文件/解析失败（返回空，不抛异常，保证 GET 永不 500）
+- `GatewayServer.createGatewayApp()` 新增 `model_reloader` 形参，实例化 `ConfigRouter(context_builder, runtime_config, model_reloader).createRouter()` 并挂载到 `/config` 前缀
+- `app/webgui/index.html` 新增 `SettingsDialog`（4 标签页：Models / Runtime / Personalize / UI）：
+  - **ModelsTab**：增删模型条目（provider/base_url/api_key/model），设默认模型；实时 PUT `/config/models`
+  - **RuntimeTab**：编辑 context_compaction_threshold / keep_recent_turns / max_tool_iterations；PUT `/config/runtime`
+  - **PersonalizeTab**：双 textarea 编辑 system_prompt + soul；PUT `/config/personalize`
+  - **UITab**：深色/浅色主题切换
+  - 设置入口：header 齿轮按钮触发 `showSettings`
+- 主题系统：`:root` 为 Workbench 深色，`[data-theme="light"]` 为 Atelier 浅色，CSS 变量 `--bg/--fg/--ink/--panel/--paper/--petrol/--ember`；`App` 初始化读 `localStorage.getItem("sjtuclaw-theme")`（默认 dark），`setTheme` 写 localStorage + `document.documentElement.setAttribute("data-theme", t)`，`useEffect` 启动时同步 DOM
+- `app/cli/runtime/__init__.py`：暴露 `getContextBuilder()` / `getRuntimeConfig()` / `reloadModels()` 给 WebServer/DesktopApp 注入到 ConfigRouter
+- `app/webgui/DesktopApp.py`：构造 Gateway 时传入 `model_reloader=reloadModels`
+
+### 关键架构点
+- 配置写入后**立即热重载**，无需重启：models → 重建 `LLMClient` 注入 `AgentRuntime`；runtime → `RuntimeConfig.reload()`；personalize → `ContextBuilder.reload()` 重新拼接 system prompt
+- ConfigRouter 通过 `context_builder`/`runtime_config`/`model_reloader` 三个回调与运行时解耦，Gateway/WebServer/DesktopApp 三处入口行为一致
+- 前端所有 settings tab 均为受控表单 + 即时 PUT，无显式"保存"按钮（改即存）
+
+### 验证
+- `GET /config/models` / `GET /config/runtime` / `GET /config/personalize` 返回当前配置
+- `PUT` 各端点写盘后对应 reload 回调被调用，运行时立即生效
+- Settings 4 标签页切换正常，Models 增删改 + 默认模型切换可保存
+- 深/浅主题切换持久化（刷新后保留）
+
+### 修改/新增文件
+- `gateway/ConfigRouter.py`（新增）
+- `gateway/GatewayServer.py`（接入 ConfigRouter + model_reloader 形参）
+- `app/webgui/index.html`（SettingsDialog + 4 tab + 主题系统）
+- `app/webgui/DesktopApp.py`（传 model_reloader）
+- `app/cli/runtime/__init__.py`（暴露 getters + reloadModels）
+
+## 移除自动创建 Default Session
+
+**完成时间**: 2026-07-07
+
+### 问题
+网页端每次启动 / 新建 session 时，`SessionManager` 会自动创建一个名为 `Default` 的空 session，导致 session 列表出现冗余的 Default 项。
+
+### 修复
+- `agent/sessions/SessionManager.py`：
+  - `_loadExistingSessions()`：磁盘无 session 时 `_current_session_id = None`（允许零 session 状态），不再调用 `self.new()` 自动建 Default
+  - `delete()`：删除最后一个 session 后 `_current_session_id = None`，不再自动建 Default
+  - 保留 `renameSession()` 别名 + 重名检测
+- 前端无 session 时显示空态，由用户主动 `POST /sessions` 创建
+
+### 验证
+- 启动后 session 列表为空（无 Default）
+- 删除全部 session 后回到空态，不自动重建 Default
+
+### 修改/新增文件
+- `agent/sessions/SessionManager.py`
+
+## Default Model 变更通知后端即时更新 model 参数
+
+**完成时间**: 2026-07-07
+
+### 问题
+在 Settings → Models 切换默认模型后，仅写盘 `models.json`，但 `AgentRuntime` 仍持有旧 `LLMClient`，下一次对话仍用旧 model 参数，需重启才生效。
+
+### 修复
+- `agent/runtime/AgentRuntime.py`：新增 `setLlmClient(llm_client: LLMClient) -> None`，运行时替换活跃客户端（`runStream`/`run` 后续调用即用新 client）
+- `app/cli/runtime/__init__.py`：`reloadModels()` 重读 `config/models.json` → 构造新 `LLMClient` → `agent_runtime.setLlmClient(...)` → 更新 `_model_name = f"{type}:{model}"`；失败时返回旧 `_model_name` 不破坏运行时
+- `gateway/ConfigRouter.py`：`PUT /config/models` 写盘后调用 `model_reloader()`（即 `reloadModels`），重建活跃 LLM 客户端，立即生效
+- 前端 SettingsDialog ModelsTab 改默认模型后即时 PUT，后端即时重建客户端
+
+### 验证
+- 切换默认模型后 `getModelName()` 返回新值（如 `anthropic:test-model`）
+- 同一运行时实例内 `AgentRuntime._llm_client` 被替换为基于新模型的 `LLMClient`，无需重启
+
+### 修改/新增文件
+- `agent/runtime/AgentRuntime.py`（setLlmClient）
+- `app/cli/runtime/__init__.py`（reloadModels 重建客户端）
+- `gateway/ConfigRouter.py`（PUT /config/models 触发 model_reloader）
+
+## Workspace First：Session 创建时绑定 Workspace 且永久不可变
+
+**完成时间**: 2026-07-07
+
+### 目标
+SJTUClaw 改为 Workspace First 工作模式：每个 Session 在创建时绑定一个真实文件夹作为 Workspace，此后整个生命周期不可修改。需要其他 Workspace 时新建 Session，而非修改已有 Session。
+
+### 关键设计决策
+- **浏览器选择框不可行**：浏览器安全限制下 `webkitdirectory`/`showDirectoryPicker()` 都拿不到真实绝对磁盘路径。经确认采用**路径文本输入 + 后端校验存在性**方案，绑定真实文件夹（如 `/project/backend`），Agent 直接读写真实文件。
+- **Workspace 是 Session 的组成部分**（非用户设置）：持久化在 Session JSON 中，不是独立配置。
+- **不可变性在三层保证**：Session 模型无 setter、WorkspaceManager 拒绝重绑、API `PATCH` 用 `extra="forbid"` 拒绝 workspace 字段。
+
+### 所做工作
+
+**数据模型与持久化**
+- `agent/sessions/Session.py`：新增 `workspace_path` 字段（构造参数），**仅 getter 无 setter**（模型层不可变）。
+- `agent/sessions/SessionStore.py`：save/load 持久化 `workspace_path`。
+- `agent/sessions/SessionManager.py`：
+  - `new(workspace_path, title)` —— 必须传入存在的目录路径，否则 `ValueError`。不再有无参 `new()`。
+  - `_loadExistingSessions()` 跳过无 workspace 的历史 Session（stderr 警告），保证"不存在未绑定 Workspace 的 Session"。
+
+**Workspace 管理**
+- `agent/workspace/WorkspaceManager.py` 重写：
+  - `bindWorkspace(session_id, root_path)` —— 校验目录存在，绑定真实文件夹；**已绑定则拒绝重绑**（`WorkspaceManagerError`）。
+  - `ensureBound(session_id, root_path)` —— 幂等；进程重启后由 AgentRuntime 调用，依据 Session 持久化的路径重建内存绑定（不替换已存在绑定）。
+  - 移除原 `setWorkspace`（系统沙箱目录创建）与 `WORKSPACES_ROOT`。
+
+**工具（全部作用于当前 Session Workspace）**
+- `agent/tools/WorkspaceTools.py` 重写：
+  - 新增 `ReadFileTool`（`read_file`）、`SearchFileTool`（`search_file`， bounded walk + 跳过 node_modules/.git/二进制文件）。
+  - `UpdateFileTool` → `WriteFileTool`（`write_file`，overwrite/append）。
+  - 保留 `GetWorkspaceTool`/`ShellTool`/`DownloadTool`；**移除 `SetWorkspaceTool`**（违反不可变）。
+  - 所有工具通过 `getResolver(session_id)` 解析路径，PathResolver 拒绝绝对路径/穿越/符号链接逃逸 —— 工具无法跨 Workspace 工作。
+
+**Runtime**
+- `agent/runtime/AgentRuntime.py`：`run`/`runStream` 在 switch 后调用 `ensureBound`，确保工具总有 resolver（覆盖重启场景）。
+- `agent/approval/ApprovalManager.py`：`approved_direct` 移除 `set_workspace`，新增只读 `read_file`/`search_file`（无需审批）；`write_file`/`run_command` 仍需审批。
+
+**API**
+- `gateway/GatewaySchemas.py`：`SessionCreateRequest` 新增必填 `workspace`；`SessionUpdateRequest` 加 `model_config = ConfigDict(extra="forbid")`（含 workspace 的 PATCH 返回 422）；`SessionResponse` 新增 `workspace`。
+- `gateway/SessionRouter.py` 重写：`createSession` 调 `new(req.workspace, req.title)`（400 on invalid）+ `bindWorkspace`；`listSessions`/`getSession`/`updateSession` 均返回 workspace；PATCH 因 extra=forbid 拒绝 workspace。
+- `gateway/WorkspaceRouter.py`（新增）：`GET /workspace/validate?path=` 返回 `{valid, exists, is_dir, resolved}`，供前端实时校验。
+- `gateway/GatewayServer.py`：`createGatewayApp` 新增 `workspace_manager` 形参，挂载 SessionRouter（传 wm）与 WorkspaceRouter。
+
+**WebUI（`app/webgui/index.html`，沿用 Workbench/Atelier 设计系统）**
+- 新增 `WorkspaceDialog`：Serif 标题 "Where does this session live?" + Mono 路径输入 + 实时校验读数（petrol ✓ exists·directory / ember 错误）+ "The agent reads and writes files here. It can't be changed later." 提示。Create 按钮在校验通过前禁用；Cancel 不发请求、不创建 Session。
+- "Start a Session" 与技能卡片（无 session 时）均打开 WorkspaceDialog → 校验通过 → `POST /sessions {workspace, title}` → 进入聊天。
+- Topbar 三栏：左 session 标题、**中央 workspace 路径**（Mono + 📁 + petrol 左规则芯片，绝对居中）、右 status。点击历史 Session 直接加载其 workspace（无重新选择提示）。
+- Sidebar session 项两行：标题 + `📁 basename`（Mono，muted，title 显示全路径），区分不同 Workspace。
+- **全 UI 无 Change/Switch/Edit/Reset Workspace 入口**；Settings 无 workspace 标签；右键菜单仅 Rename/Delete。
+
+**接线**
+- `app/cli/runtime/__init__.py`：工具注册改为 GetWorkspace/ReadFile/WriteFile/SearchFile/Shell/Download（移除 SetWorkspace/UpdateFile）。
+- `app/webserver/server.py` 与 `app/webgui/DesktopApp.py`：构造 Gateway 时传入 `workspace_manager=getWorkspaceManager()`。
+
+### 验证（全部通过）
+- 后端不变量脚本 `/tmp/test_workspace.py`：9/9（创建必填 workspace、拒绝不存在路径、绑定真实文件夹、重绑拒绝、read/write/search 工具用 session workspace、无 workspace 报错、持久化往返、历史无 workspace Session 被跳过、UpdateRequest 拒绝 workspace）。
+- API 验收脚本 `/tmp/test_workspace_api.py`（FastAPI TestClient）：12/12（无 workspace→422、无效路径→400、有效→200 且返回 workspace、list/get 含 workspace、rename→200、PATCH workspace→422、validate 真假路径、重绑拒绝、无未绑定 Session）。
+- 真实 WebServer E2E（port 8137）：`/health`、`/workspace/validate`（真/假路径）、`POST /sessions`（返回 workspace）、`GET /sessions/{id}`（workspace 回显，无重新选择）、`PATCH` workspace→422、rename→200、DELETE→200。历史 legacy Session 启动时被正确跳过。
+- JSX 经 `@babel/standalone` preset-react 转译通过（无语法错误）。
+
+### 已知影响
+- **TUI 暂不支持**（按用户要求 "先放弃支持 TUI"）：`SessionManager.new()` 签名变为必填 workspace，`app/cli/widgets/input_bar.py`、`app/cli/app.py` 的 `sm.new()` 调用会报错；Web 路径不受影响（不导入 TUI 模块）。
+
+### 修改/新增文件
+- `agent/sessions/Session.py`、`SessionStore.py`、`SessionManager.py`
+- `agent/workspace/WorkspaceManager.py`（重写）
+- `agent/tools/WorkspaceTools.py`（重写）
+- `agent/runtime/AgentRuntime.py`、`agent/approval/ApprovalManager.py`
+- `gateway/GatewaySchemas.py`、`SessionRouter.py`（重写）、`WorkspaceRouter.py`（新增）、`GatewayServer.py`
+- `app/cli/runtime/__init__.py`、`app/webserver/server.py`、`app/webgui/DesktopApp.py`
+- `app/webgui/index.html`（WorkspaceDialog + topbar/workspace 读数 + sidebar hint）

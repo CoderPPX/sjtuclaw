@@ -66,6 +66,11 @@ class AgentRuntime:
         if session is None:
             raise LLMError(f"Session not found: {session_id}")
 
+        # Re-establish the in-memory workspace binding for this session
+        # (the path is persisted on the session; the binding is in-memory).
+        if self._workspace_manager is not None and session.workspace_path:
+            self._workspace_manager.ensureBound(session.session_id, session.workspace_path)
+
         conversation = session.conversation
 
         # Explicit skill: load immediately
@@ -169,6 +174,11 @@ class AgentRuntime:
         session = self._session_manager.switch(session_id)
         if session is None:
             raise LLMError(f"Session not found: {session_id}")
+
+        # Re-establish the in-memory workspace binding for this session
+        # (the path is persisted on the session; the binding is in-memory).
+        if self._workspace_manager is not None and session.workspace_path:
+            self._workspace_manager.ensureBound(session.session_id, session.workspace_path)
 
         conversation = session.conversation
 

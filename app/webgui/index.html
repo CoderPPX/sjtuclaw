@@ -329,6 +329,35 @@ body {
 
 .toast { position:fixed; top:16px; right:16px; background:var(--panel); border:1px solid var(--ember); border-left:3px solid var(--ember); color:#e0a89a; padding:10px 16px; border-radius:3px; font-size:13px; font-family:"IBM Plex Sans",sans-serif; z-index:400; max-width:340px; animation:rise .2s ease; }
 
+/* ── Workspace dialog ────────────────────────────────────────────── */
+.ws-dialog { width:460px; }
+.ws-thesis { font-family:"IBM Plex Serif",Georgia,serif; font-size:15px; color:var(--paper); margin-bottom:16px; line-height:1.4; }
+.ws-input { font-family:"IBM Plex Mono",monospace; font-size:12.5px; }
+.ws-input.ws-valid { border-color:var(--petrol); }
+.ws-input.ws-invalid { border-color:var(--ember); }
+.ws-validation { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; min-height:18px; margin:6px 0 4px; line-height:1.45; }
+.ws-ok { color:var(--petrol); }
+.ws-err { color:#e0a89a; }
+.ws-checking,.ws-hint { color:var(--muted-2); }
+.ws-resolved { color:var(--muted); font-family:"IBM Plex Mono",monospace; font-size:10.5px; }
+
+/* ── Topbar workspace readout (immutable mount-point) ────────────── */
+.topbar { position:relative; }
+.topbar-ws {
+  position:absolute; left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:7px; max-width:48%;
+  font-family:"IBM Plex Mono",monospace; font-size:11.5px;
+  background:var(--panel); border:1px solid var(--line); border-left:2px solid var(--petrol);
+  border-radius:3px; padding:4px 12px; color:var(--muted);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.topbar-ws .ws-glyph { color:var(--petrol); flex-shrink:0; }
+.topbar-ws .ws-path { color:var(--fg); overflow:hidden; text-overflow:ellipsis; }
+
+/* ── Sidebar session workspace hint ──────────────────────────────── */
+.session-meta { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.session-ws { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
 @media (prefers-reduced-motion:reduce) {
   .step,.toast { animation:none; }
   .status.working .status-dot,.step-pending .node,.step-streaming .node { animation:none; }
@@ -631,6 +660,75 @@ function RenameDialog({ session, onRename, onClose }) {
       </div>
     </div>);}
 
+/* ── Workspace dialog (session creation requires a workspace) ─────── */
+function WorkspaceDialog({ onClose, onCreated }) {
+  const [path, setPath] = useState("");
+  const [title, setTitle] = useState("New Session");
+  const [val, setVal] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [err, setErr] = useState("");
+  const ref = useRef(null);
+  useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+
+  const validate = async (p) => {
+    if (!p.trim()) { setVal(null); return; }
+    setChecking(true);
+    try {
+      const r = await fetch(API+"/workspace/validate?path="+encodeURIComponent(p));
+      setVal(await r.json());
+    } catch(e) { setVal(null); }
+    setChecking(false);
+  };
+
+  const create = async () => {
+    if (!val || !val.valid) { setErr("Choose an existing directory first."); return; }
+    setCreating(true); setErr("");
+    try {
+      const r = await fetch(API+"/sessions", {method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({workspace: val.resolved, title: title.trim()||"New Session"})});
+      if (!r.ok) { let d={}; try{d=await r.json();}catch(e){} throw new Error(d.detail || ("HTTP "+r.status)); }
+      const s = await r.json();
+      await onCreated(s);
+      onClose();
+    } catch(e) { setErr(e.message || "Couldn't create the session."); }
+    setCreating(false);
+  };
+
+  return (
+    <div className="overlay" onClick={e=>{if(e.target===e.currentTarget) onClose();}}>
+      <div className="dialog ws-dialog">
+        <div className="dialog-title">Select Workspace</div>
+        <div className="ws-thesis">Where does this session live?</div>
+        <div className="settings-field">
+          <label>Workspace directory — absolute path</label>
+          <input ref={ref} value={path} spellCheck={false}
+                 onChange={e=>{setPath(e.target.value); setVal(null); setErr("");}}
+                 onBlur={()=>validate(path)}
+                 onKeyDown={e=>{if(e.key==="Enter"){ if(val&&val.valid){create();} else {validate(path);} }}}
+                 placeholder="/home/you/project/backend"
+                 className={"ws-input"+(val?(val.valid?" ws-valid":" ws-invalid"):"")}/>
+        </div>
+        <div className="ws-validation">
+          {checking ? <span className="ws-checking">Checking…</span>
+           : val && val.valid ? <span className="ws-ok">✓ exists · directory <span className="ws-resolved">{val.resolved}</span></span>
+           : val ? <span className="ws-err">Not an existing directory. Pick a real folder on this machine.</span>
+           : <span className="ws-hint">The agent reads and writes files in this folder. It can't be changed later.</span>}
+        </div>
+        <div className="settings-field">
+          <label>Session title</label>
+          <input value={title} onChange={e=>setTitle(e.target.value)} placeholder="New Session"/>
+        </div>
+        {err && <div className="ws-validation"><span className="ws-err">{err}</span></div>}
+        <div className="dialog-row">
+          <button className="dialog-cancel" onClick={onClose}>Cancel</button>
+          <button className="dialog-confirm" onClick={create} disabled={creating || !(val && val.valid)}>{creating?"Creating…":"Create Session"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ── App ──────────────────────────────────────────────────────────── */
 function App() {
   const [sessions, setSessions] = useState([]);
@@ -648,6 +746,8 @@ function App() {
   const [ctxMenu, setCtxMenu] = useState(null); // { sessionId, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showWorkspace, setShowWorkspace] = useState(false);
+  const [pendingSkill, setPendingSkill] = useState(null);
   const [theme, setThemeState] = useState(() => localStorage.getItem("sjtuclaw-theme") || "dark");
   const [dropActive, setDropActive] = useState(false);
   const [uploading, setUploading] = useState(0); // 0=done, 0-100=percent
@@ -689,12 +789,17 @@ function App() {
     catch(e){}
   }, [api]);
 
-  const createSession = async () => {
-    try {
-      const s = await api("/sessions", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({title:"New Session"}) });
-      setSessions(p => [...p, s]);
-      await switchSession(s.session_id);
-    } catch(e) { flash("Couldn't create a session."); }
+  const startSession = useCallback(() => { setShowWorkspace(true); }, []);
+
+  const onSessionCreated = async (s) => {
+    setSessions(p => [...p, s]);
+    await switchSession(s.session_id);
+    if (pendingSkill && taRef.current) {
+      taRef.current.value = "Use the "+pendingSkill+" skill to help me: ";
+      setHasText(true);
+      taRef.current.focus();
+    }
+    setPendingSkill(null);
   };
 
   const switchSession = async (id) => {
@@ -823,7 +928,7 @@ function App() {
   };
 
   const pickSkill = async (name) => {
-    if (!currentId) await createSession();
+    if (!currentId) { setPendingSkill(name); setShowWorkspace(true); return; }
     if (taRef.current) { taRef.current.value = "Use the "+name+" skill to help me: "; setHasText(true); taRef.current.focus(); }
   };
 
@@ -842,17 +947,23 @@ function App() {
         <div className="brand"><span className="brand-mark">SJTU</span><span className="brand-name">Claw</span></div>
         <div className="side-top">
           <button className="side-btn settings" onClick={() => setShowSettings(true)}>Settings</button>
-          <button className="side-btn new-sess" onClick={createSession}>Start a Session</button>
+          <button className="side-btn new-sess" onClick={startSession}>Start a Session</button>
         </div>
         <div className="drawer-label">Sessions</div>
         <div className="session-list">
-          {sessions.map(s => (
-            <div key={s.session_id} className={"session"+(s.session_id===currentId?" active":"")} onClick={()=>switchSession(s.session_id)}>
-              <span className="session-title">{s.title}</span>
+          {sessions.map(s => {
+            const wsName = s.workspace ? (s.workspace.split("/").filter(Boolean).pop() || s.workspace) : "";
+            return (
+            <div key={s.session_id} className={"session"+(s.session_id===currentId?" active":"")} onClick={()=>switchSession(s.session_id)} title={s.workspace||""}>
+              <div className="session-meta">
+                <span className="session-title">{s.title}</span>
+                {wsName && <span className="session-ws">📁 {wsName}</span>}
+              </div>
               <span className="session-id">{short(s.session_id)}</span>
               <button className="more-btn" onClick={(e)=>{e.stopPropagation(); showCtx(s.session_id,e);}} title="More">⋯</button>
             </div>
-          ))}
+            );
+          })}
           {sessions.length===0 && <div style={{padding:"8px 12px",fontSize:"12px",color:"var(--muted-2)"}}>No sessions yet.</div>}
         </div>
       </aside>
@@ -866,10 +977,12 @@ function App() {
       )}
       {renameTarget && <RenameDialog session={renameTarget} onRename={renameSession} onClose={()=>setRenameTarget(null)}/>}
       {showSettings && <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}/>}
+      {showWorkspace && <WorkspaceDialog onClose={()=>{setShowWorkspace(false); setPendingSkill(null);}} onCreated={onSessionCreated}/>}
 
       <main className="main">
         <div className="topbar">
           <div className="topbar-title">{cur ? cur.title : <span className="muted">No session selected</span>}</div>
+          {cur && cur.workspace && <div className="topbar-ws" title={cur.workspace}><span className="ws-glyph">📁</span><span className="ws-path">{cur.workspace}</span></div>}
           <div className={"status"+(loading?" working":"")+(toast?" error":"")}>
             <span className="status-dot"></span>
             {streaming?"streaming":loading?"working":toast?"error":"idle"}

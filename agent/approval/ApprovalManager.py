@@ -28,7 +28,7 @@ class ApprovalManager:
 
     def requiresApproval(self, tool_name: str) -> bool:
         """Check if a tool requires approval."""
-        approved_direct = ["echo", "download", "get_workspace", "select_skill", "create_download", "set_workspace"]
+        approved_direct = ["echo", "download", "get_workspace", "select_skill", "create_download", "read_file", "search_file"]
         return tool_name not in approved_direct
 
     def createApproval(

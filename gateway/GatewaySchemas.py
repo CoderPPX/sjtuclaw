@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Any, Optional
 
 
@@ -15,16 +15,21 @@ class ChatResponse(BaseModel):
 
 
 class SessionCreateRequest(BaseModel):
-    title: str = "Default"
+    workspace: str
+    title: str = "New Session"
 
 
 class SessionUpdateRequest(BaseModel):
+    # Workspace is immutable: forbid any extra field (notably "workspace")
+    # so attempts to mutate it via PATCH are rejected with 422.
+    model_config = ConfigDict(extra="forbid")
     title: str
 
 
 class SessionResponse(BaseModel):
     session_id: str
     title: str
+    workspace: str = ""
     created_at: str
     updated_at: str
     message_count: int = 0

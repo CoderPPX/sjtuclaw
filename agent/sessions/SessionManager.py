@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 
 from agent.sessions.Session import Session
 from agent.sessions.SessionStore import SessionStore, SessionStoreError
@@ -19,17 +20,33 @@ class SessionManager:
         for sid in sids:
             try:
                 session = self._store.load(sid)
-                self._sessions[sid] = session
             except SessionStoreError as e:
                 print(f"Warning: Failed to load session {sid[:8]}...: {e}", file=sys.stderr)
+                continue
+            # Invariant: every session must have a bound workspace. Legacy
+            # sessions persisted before workspace-binding are skipped.
+            if not session.workspace_path:
+                print(f"Warning: Skipping session {sid[:8]}... (no bound workspace)", file=sys.stderr)
+                continue
+            self._sessions[sid] = session
         if self._sessions:
             self._current_session_id = next(iter(self._sessions))
         else:
             self._current_session_id = None  # allow zero sessions; no auto-Default
 
-    def new(self) -> Session:
-        """Create a new session, persist it, and set it as current."""
-        session = Session()
+    def new(self, workspace_path: str, title: str = "New Session") -> Session:
+        """Create a new session bound to an immutable workspace, persist it,
+        and set it as current.
+
+        The workspace path must point to an existing directory — a session
+        can never exist without a bound workspace.
+        """
+        if not workspace_path or not str(workspace_path).strip():
+            raise ValueError("A workspace path is required to create a session")
+        root = Path(workspace_path).expanduser()
+        if not root.is_dir():
+            raise ValueError(f"Workspace does not exist or is not a directory: {workspace_path}")
+        session = Session(title=title, workspace_path=str(root))
         self._sessions[session.session_id] = session
         self._current_session_id = session.session_id
         try:
