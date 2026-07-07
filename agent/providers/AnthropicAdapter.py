@@ -1,10 +1,10 @@
-from typing import Any
+from typing import Any, Iterator
 
 from anthropic.types import Message
 
 from agent.providers.ProviderAdapter import ProviderAdapter
 from agent.runtime.Messages import BaseMessage, SystemMessage, ToolCallMessage, ToolResultMessage
-from agent.runtime.ChatResponse import ChatResponse
+from agent.runtime.ChatResponse import ChatResponse, StreamDelta
 from agent.tools.ToolDefinition import ToolDefinition
 from agent.tools.ToolCall import ToolCall
 
@@ -93,3 +93,31 @@ class AnthropicAdapter(ProviderAdapter):
             tool_calls=tool_calls,
             stop_reason=stop_reason,
         )
+
+    def parseStream(self, stream: Any) -> Iterator[StreamDelta]:
+        """Yield StreamDelta chunks from an Anthropic MessageStream.
+
+        Text is streamed live via text_stream. Tool-use blocks are not part
+        of the text stream; after it ends we read the final message and emit
+        one StreamDelta per tool_use block, then "done".
+        """
+        # Stream text incrementally
+        for text in stream.text_stream:
+            if text:
+                yield StreamDelta(type="text", text=text)
+
+        # Tool calls + stop reason from the final assembled message
+        final = stream.get_final_message()
+        for block in getattr(final, "content", []) or []:
+            btype = getattr(block, "type", None)
+            if btype == "tool_use":
+                yield StreamDelta(
+                    type="tool_call",
+                    tool_call_id=block.id,
+                    tool_name=block.name,
+                    arguments=dict(block.input) if hasattr(block, "input") else {},
+                )
+
+        sr = getattr(final, "stop_reason", "end_turn")
+        stop = "tool_use" if sr == "tool_use" else ("max_tokens" if sr == "max_tokens" else "end_turn")
+        yield StreamDelta(type="done", stop_reason=stop)

@@ -1,8 +1,8 @@
 from abc import ABC, abstractmethod
-from typing import Any, Dict
+from typing import Any, Iterator
 
-from agent.runtime.Messages import BaseMessage, SystemMessage
-from agent.runtime.ChatResponse import ChatResponse
+from agent.runtime.Messages import BaseMessage
+from agent.runtime.ChatResponse import ChatResponse, StreamDelta
 from agent.tools.ToolDefinition import ToolDefinition
 
 
@@ -29,3 +29,12 @@ class ProviderAdapter(ABC):
     def parseResponse(self, response: Any) -> ChatResponse:
         """Convert a provider response to a ChatResponse."""
         ...
+
+    def parseStream(self, stream: Any) -> Iterator[StreamDelta]:
+        """Yield StreamDelta chunks from a provider stream object.
+
+        Default implementation raises; adapters override to support streaming.
+        The stream argument is whatever the provider's streaming call returns
+        (an iterator for OpenAI, a MessageStream for Anthropic).
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support streaming")

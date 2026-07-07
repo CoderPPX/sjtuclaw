@@ -26,7 +26,7 @@ from agent.providers.AnthropicAdapter import AnthropicAdapter
 from agent.providers.ModelConfig import ModelConfig
 from agent.providers.OpenAIAdapter import OpenAIAdapter
 from agent.providers.ProviderAdapter import ProviderAdapter
-from agent.runtime.ChatResponse import ChatResponse
+from agent.runtime.ChatResponse import ChatResponse, StreamDelta
 from agent.runtime.Messages import BaseMessage
 from agent.tools.ToolDefinition import ToolDefinition
 
@@ -149,6 +149,54 @@ class LLMClient:
 
         except Exception as e:
             raise LLMError(f"LLM request failed: {e}")
+
+    def chatStream(
+        self,
+        messages: list[BaseMessage],
+        tool_definitions: list[ToolDefinition] | None = None,
+    ) -> Iterator[StreamDelta]:
+        """Stream a chat completion, yielding StreamDelta chunks.
+
+        Text deltas arrive incrementally; tool calls are emitted (fully
+        assembled) after the text stream ends; a final "done" delta carries
+        the stop reason.
+
+        Raises:
+            LLMError: If the stream fails.
+        """
+        try:
+            request = self._adapter.buildRequest(messages, tool_definitions)
+            if self._config.type == "openai":
+                params: dict[str, Any] = {
+                    "model": self._config.model,
+                    "messages": request["messages"],
+                    "stream": True,
+                }
+                if "tools" in request:
+                    params["tools"] = request["tools"]
+                stream = self._client.chat.completions.create(**params)
+                yield from self._adapter.parseStream(stream)
+
+            elif self._config.type == "anthropic":
+                params = {
+                    "model": self._config.model,
+                    "max_tokens": 4096,
+                    "messages": request["messages"],
+                }
+                if "system" in request:
+                    params["system"] = request["system"]
+                if "tools" in request:
+                    params["tools"] = request["tools"]
+                # messages.stream is a context manager (MessageStreamManager);
+                # the inner MessageStream yields text via text_stream.
+                with self._client.messages.stream(**params) as stream:
+                    yield from self._adapter.parseStream(stream)
+            else:
+                raise LLMError(f"Unsupported provider type: {self._config.type}")
+        except LLMError:
+            raise
+        except Exception as e:
+            raise LLMError(f"LLM stream failed: {e}")
 
     # Backward compatibility: old chat() that takes list[dict]
     def chatDict(self, messages: list[dict[str, Any]]) -> str:

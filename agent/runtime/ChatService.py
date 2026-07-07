@@ -1,14 +1,17 @@
+from typing import Callable
+
 from agent.runtime.AgentRuntime import AgentRuntime
+from agent.runtime.StreamEvents import RuntimeEvent
 from agent.providers.LLMClient import LLMError
 from agent.sessions.SessionManager import SessionManager
 
 
 class ChatService:
-    """Entry point for CLI chat. Delegates to AgentRuntime."""
+    """Entry point for chat. Delegates to AgentRuntime."""
 
     def __init__(self, session_manager: SessionManager, agent_runtime: AgentRuntime) -> None:
-        self._session_manager = session_manager
-        self._agent_runtime = agent_runtime
+        self._session_manager: SessionManager = session_manager
+        self._agent_runtime: AgentRuntime = agent_runtime
 
     def send(self, user_text: str) -> str:
         session = self._session_manager.current()
@@ -16,6 +19,22 @@ class ChatService:
             raise LLMError("No active session")
         try:
             return self._agent_runtime.run(session.session_id, user_text)
+        except LLMError:
+            raise
+        except Exception as e:
+            raise LLMError(f"Agent runtime failed: {e}") from e
+
+    def sendStream(
+        self,
+        user_text: str,
+        on_event: Callable[[RuntimeEvent], None],
+    ) -> str:
+        """Stream a chat turn, forwarding RuntimeEvents to on_event."""
+        session = self._session_manager.current()
+        if session is None:
+            raise LLMError("No active session")
+        try:
+            return self._agent_runtime.runStream(session.session_id, user_text, on_event)
         except LLMError:
             raise
         except Exception as e:
