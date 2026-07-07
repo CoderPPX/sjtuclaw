@@ -61,6 +61,7 @@ def createGatewayApp(
     attachment_index: AttachmentIndex | None = None,
     context_builder: Any = None,
     runtime_config: Any = None,
+    model_reloader: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -148,6 +149,6 @@ def createGatewayApp(
 
     # Config routes (Settings UI: models/runtime/personalize)
     from gateway.ConfigRouter import ConfigRouter
-    app.include_router(ConfigRouter(context_builder, runtime_config).createRouter())
+    app.include_router(ConfigRouter(context_builder, runtime_config, model_reloader).createRouter())
 
     return app

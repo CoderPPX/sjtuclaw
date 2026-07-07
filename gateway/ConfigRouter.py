@@ -42,9 +42,11 @@ class PersonalizeConfig(BaseModel):
 class ConfigRouter:
     """Holds references to runtime components so writes can trigger reloads."""
 
-    def __init__(self, context_builder: Any = None, runtime_config: Any = None) -> None:
+    def __init__(self, context_builder: Any = None, runtime_config: Any = None,
+                 model_reloader: Any = None) -> None:
         self._context_builder = context_builder
         self._runtime_config = runtime_config
+        self._model_reloader = model_reloader
 
     def createRouter(self) -> APIRouter:
         router = APIRouter(prefix="/config", tags=["config"])
@@ -56,6 +58,13 @@ class ConfigRouter:
         @router.put("/models", response_model=ModelsConfig)
         async def putModels(cfg: ModelsConfig) -> ModelsConfig:
             self._writeJson(MODELS_PATH, cfg.model_dump())
+            # Rebuild the active LLM client so the new default model takes
+            # effect immediately (no restart needed).
+            if self._model_reloader is not None:
+                try:
+                    self._model_reloader()
+                except Exception:
+                    pass
             return cfg
 
         @router.get("/runtime", response_model=RuntimeConfigPayload)

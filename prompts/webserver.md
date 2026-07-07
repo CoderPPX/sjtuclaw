@@ -25,3 +25,6 @@ settings窗口包含Models,Runtime,Personalize和UI三个栏目。Models栏目�
   name,provider(anthropic/openai))和删除模型.Runtime栏目包括config/runtime.json的配置.Personalize栏目包括soul和system 
   prompt.GUI包括界面风格等等.请你调用先生成dark/light风格的不同主题,添加到网页中.然后设计settings的UI然后修改对应代码.注意settings的设置要能影响models.json
   和runtime.json和soul.md以及system_prompt.md
+
+## 修改
+- 网页端每次创建新session,都会自动创建一个名为Default的Session.修改代码删除这个行为   

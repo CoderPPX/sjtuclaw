@@ -145,6 +145,23 @@ def getSchedulerManager() -> SchedulerManager:
 def getModelName() -> str:
     return _model_name
 
+def reloadModels() -> str:
+    """Re-read config/models.json and rebuild the active LLM client.
+
+    Called by the config router after the user changes the default model.
+    Returns the new model display name (or empty string on failure).
+    """
+    global _model_name
+    if _runtime is None:
+        return ""
+    try:
+        config = loadModel()
+        _model_name = f"{config.type}:{config.model}"
+        _runtime.setLlmClient(LLMClient(config))
+        return _model_name
+    except Exception:
+        return _model_name
+
 def getToolRegistry() -> ToolRegistry:
     assert _tool_registry is not None
     return _tool_registry

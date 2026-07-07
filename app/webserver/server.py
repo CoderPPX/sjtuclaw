@@ -65,7 +65,7 @@ def createWebServerApp(
     # /attachments, /health with their CORS and SSE handling. We do NOT
     # reimplement any of them. Pass context_builder + runtime_config so the
     # config router can reload after Settings edits.
-    from app.cli.runtime import getContextBuilder, getRuntimeConfig
+    from app.cli.runtime import getContextBuilder, getRuntimeConfig, reloadModels
     try:
         cb = getContextBuilder()
         rc = getRuntimeConfig()
@@ -73,7 +73,7 @@ def createWebServerApp(
         cb = rc = None
     app = createGatewayApp(
         session_manager, agent_runtime, attachment_store, attachment_index,
-        context_builder=cb, runtime_config=rc,
+        context_builder=cb, runtime_config=rc, model_reloader=reloadModels,
     )
     app.title = "SJTUClaw WebServer"
 
