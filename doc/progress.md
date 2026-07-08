@@ -739,3 +739,29 @@ SJTUClaw 改为 Workspace First 工作模式：每个 Session 在创建时绑定
 - `gateway/GatewaySchemas.py`、`SessionRouter.py`（重写）、`WorkspaceRouter.py`（新增）、`GatewayServer.py`
 - `app/cli/runtime/__init__.py`、`app/webserver/server.py`、`app/webgui/DesktopApp.py`
 - `app/webgui/index.html`（WorkspaceDialog + topbar/workspace 读数 + sidebar hint）
+
+## 修复：打开网页加载历史对话并定位到末尾
+
+**完成时间**: 2026-07-08
+
+### 根因（两个）
+1. **聊天后未持久化**：`AgentRuntime.run`/`runStream` 只在内存里 `conversation.addMessage(...)` + `session.touch()`，从不落盘；Gateway 的 `/chat`、`/chat/stream` 也不保存。磁盘证据：真实 session `aafa3055` 的 `msg_count=0`。服务器重启后历史全部丢失。
+2. **打开时不自动选中 Session**：`App` 仅 `loadSessions()` 拉列表，不选任何 session，直接显示 Hero 空态，看不到历史。
+
+### 修复
+- `agent/sessions/SessionManager.py`：新增 `save(session_id) -> bool`，单 session 落盘。
+- `agent/runtime/AgentRuntime.py`：新增 `_touchAndPersist(session, session_id)`（`session.touch()` + `session_manager.save(session_id)`）；将原所有 `session.touch()` 调用点（run/runStream 共 6 处）与添加用户消息后（2 处）统一替换为 `_touchAndPersist`。于是：用户消息一加入立即落盘（即便随后 LLM 调用挂起/失败也不丢用户输入），每个 tool 轮次与最终回复结束时再次落盘。覆盖所有调用方（Web /chat、/chat/stream、Scheduler、ChatService）。
+- `app/webgui/index.html`：
+  - 新增自动选中 effect：首次加载 `sessions` 有值且 `currentId` 为空时，按 `updated_at` 降序取最近一个 session 调 `switchSession` 加载其历史；`currentId` 非空时不触发（不干扰用户当前会话）。
+  - 滚动到底部 effect 改用 `requestAnimationFrame` 延后一帧，确保新加载/流式消息完成布局后再 `scrollTop = scrollHeight`，稳定定位到最后一次对话末尾。
+
+### 验证（全部通过）
+- `py_compile` 通过；`AgentRuntime` 中 `_touchAndPersist` 定义 1 次、调用 8 次、原始 `session.touch()` 仅剩方法体内 1 处（无递归）。
+- 持久化往返：内存加 2 条消息 -> `save` -> 新 `SessionManager` 重载 -> 2 条消息（user/assistant）内容完整。
+- JSX 经 `@babel/standalone` preset-react 转译通过。
+- 真实 WebServer E2E（port 8138）：创建 session（msg_count=0）-> `POST /chat/stream`（LLM 回复 "Hello!"）-> 磁盘 session 文件 msg_count=2（user+assistant）-> `GET /sessions/{id}` 返回 2 条历史 + workspace。
+
+### 修改/新增文件
+- `agent/sessions/SessionManager.py`（save 方法）
+- `agent/runtime/AgentRuntime.py`（_touchAndPersist + 全部 touch 点持久化）
+- `app/webgui/index.html`（自动选中最近 session + rAF 滚动到底部）

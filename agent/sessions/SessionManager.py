@@ -111,6 +111,20 @@ class SessionManager:
             return None
         return self._sessions.get(self._current_session_id)
 
+    def save(self, session_id: str) -> bool:
+        """Persist a single session to disk so its history survives a restart.
+
+        Returns True if the session was found and saved, False otherwise.
+        """
+        session = self._sessions.get(session_id)
+        if session is None:
+            return False
+        try:
+            self._store.save(session)
+            return True
+        except SessionStoreError:
+            return False
+
     def saveAll(self) -> None:
         """Persist all sessions to disk."""
         failed: list[str] = []

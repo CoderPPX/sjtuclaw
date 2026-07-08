@@ -757,6 +757,16 @@ function App() {
   const dropCounter = useRef(0);
 
   useEffect(() => { loadSessions(); }, []);
+  // On first load, auto-select the most recently updated session so the
+  // previous conversation history is shown (and scrolled to the end).
+  useEffect(() => {
+    if (currentId || sessions.length === 0) return;
+    const last = sessions.slice().sort(
+      (a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")),
+    )[0];
+    if (last && last.session_id) switchSession(last.session_id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, currentId]);
   // Apply theme on mount + persist to localStorage
   const setTheme = useCallback((t) => {
     setThemeState(t);
@@ -764,7 +774,14 @@ function App() {
     document.documentElement.setAttribute("data-theme", t);
   }, []);
   useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, []);
-  useEffect(() => { if (convRef.current) convRef.current.scrollTop = convRef.current.scrollHeight; }, [messages, loading, streaming]);
+  useEffect(() => {
+    const el = convRef.current;
+    if (!el) return;
+    // Defer one frame so newly loaded/streamed messages are laid out before
+    // scrolling to the end of the last conversation.
+    const raf = requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+    return () => cancelAnimationFrame(raf);
+  }, [messages, loading, streaming]);
   useEffect(() => {
     if (!ctxMenu) return;
     const h = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setCtxMenu(null); };
