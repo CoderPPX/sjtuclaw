@@ -7,8 +7,10 @@ from agent.approval.ApprovalStore import ApprovalStore
 class ApprovalManager:
     """Manages tool approval lifecycle.
 
-    Tools that modify the environment (update_file, shell, etc.) require
-    approval. Download tools execute directly.
+    Tools that modify the environment require approval:
+    create_file, overwrite_file, edit_file, new_shell, run_command and
+    copy_attachment_to_workspace. Read-only tools (read_file, search_file,
+    get_workspace) and create_download execute directly.
 
     In CLI mode: requests user confirmation via input().
     In Gateway mode: saves request and returns pending status.
@@ -28,7 +30,12 @@ class ApprovalManager:
 
     def requiresApproval(self, tool_name: str) -> bool:
         """Check if a tool requires approval."""
-        approved_direct = ["echo", "download", "get_workspace", "select_skill", "create_download", "read_file", "search_file"]
+        # Read-only / non-mutating tools execute directly; everything that
+        # writes to the workspace or runs a command goes through approval.
+        approved_direct = [
+            "echo", "get_workspace", "select_skill",
+            "read_file", "search_file", "create_download",
+        ]
         return tool_name not in approved_direct
 
     def createApproval(

@@ -17,11 +17,24 @@ from agent.tools.Tool import Tool
 from agent.tools.ToolDefinition import ToolDefinition
 from agent.tools.ToolCall import ToolCall
 from agent.tools.ToolResult import ToolResult
-from agent.tools.WorkspaceTools import GetWorkspaceTool, ReadFileTool, WriteFileTool, SearchFileTool, ShellTool, DownloadTool
+from agent.tools.WorkspaceTools import (
+    CopyAttachmentTool,
+    CreateFileTool,
+    DownloadTool,
+    EditFileTool,
+    GetWorkspaceTool,
+    NewShellTool,
+    OverwriteFileTool,
+    ReadFileTool,
+    RunCommandTool,
+    SearchFileTool,
+    ShellManager,
+)
 from agent.tools.SkillTools import SelectSkillTool
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
+from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.ChatService import ChatService
 from agent.scheduler.SchedulerManager import SchedulerManager
@@ -44,6 +57,9 @@ _session_manager: SessionManager | None = None
 _memory_store: MemoryStore | None = None
 _skill_registry: SkillRegistry | None = None
 _workspace_manager: WorkspaceManager | None = None
+_shell_manager: ShellManager | None = None
+_attachment_store: AttachmentStore | None = None
+_attachment_index: AttachmentIndex | None = None
 _approval_manager: ApprovalManager | None = None
 _chat_service: ChatService | None = None
 _scheduler_manager: SchedulerManager | None = None
@@ -56,7 +72,8 @@ _model_name: str = ""
 def buildRuntime() -> None:
     """Initialize all runtime components once."""
     global _runtime, _session_manager, _memory_store, _skill_registry
-    global _workspace_manager, _approval_manager, _chat_service, _scheduler_manager
+    global _workspace_manager, _shell_manager, _attachment_store, _attachment_index
+    global _approval_manager, _chat_service, _scheduler_manager
     global _tool_registry, _model_name, _context_builder, _runtime_config
 
     if _runtime is not None:
@@ -74,6 +91,9 @@ def buildRuntime() -> None:
     cm = CompactionManager(summarizer, te, rc)
 
     _workspace_manager = WorkspaceManager()
+    _shell_manager = ShellManager()
+    _attachment_store = AttachmentStore()
+    _attachment_index = AttachmentIndex(_attachment_store)
     _approval_manager = ApprovalManager()
     # TUI mode: non-interactive (async pending). Runtime's interactive input()
     # has no terminal under Textual, so we use pending mode — approvals are
@@ -84,9 +104,13 @@ def buildRuntime() -> None:
     _tool_registry.register(EchoTool())
     _tool_registry.register(GetWorkspaceTool(_workspace_manager))
     _tool_registry.register(ReadFileTool(_workspace_manager))
-    _tool_registry.register(WriteFileTool(_workspace_manager))
+    _tool_registry.register(CreateFileTool(_workspace_manager))
+    _tool_registry.register(OverwriteFileTool(_workspace_manager))
+    _tool_registry.register(EditFileTool(_workspace_manager))
     _tool_registry.register(SearchFileTool(_workspace_manager))
-    _tool_registry.register(ShellTool(_workspace_manager))
+    _tool_registry.register(NewShellTool(_workspace_manager, _shell_manager))
+    _tool_registry.register(RunCommandTool(_workspace_manager, _shell_manager))
+    _tool_registry.register(CopyAttachmentTool(_workspace_manager, _attachment_store))
     _tool_registry.register(DownloadTool(_workspace_manager))
 
     _skill_registry = SkillRegistry()
@@ -130,6 +154,18 @@ def getSkillRegistry() -> SkillRegistry:
 def getWorkspaceManager() -> WorkspaceManager:
     assert _workspace_manager is not None
     return _workspace_manager
+
+def getShellManager() -> ShellManager:
+    assert _shell_manager is not None
+    return _shell_manager
+
+def getAttachmentStore() -> AttachmentStore:
+    assert _attachment_store is not None
+    return _attachment_store
+
+def getAttachmentIndex() -> AttachmentIndex:
+    assert _attachment_index is not None
+    return _attachment_index
 
 def getApprovalManager() -> ApprovalManager:
     assert _approval_manager is not None

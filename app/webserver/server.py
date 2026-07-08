@@ -58,20 +58,28 @@ def createWebServerApp(
         agent_runtime: Runtime AgentRuntime (shared with Gateway).
         dev: Development mode — disable static caching, verbose.
     """
-    attachment_store = AttachmentStore()
-    attachment_index = AttachmentIndex(attachment_store)
-
-    # Reuse the Gateway app — this brings in /chat, /chat/stream, /sessions,
+    # Reuse the Gateway app - this brings in /chat, /chat/stream, /sessions,
     # /attachments, /health with their CORS and SSE handling. We do NOT
     # reimplement any of them. Pass context_builder + runtime_config so the
     # config router can reload after Settings edits.
-    from app.cli.runtime import getContextBuilder, getRuntimeConfig, getWorkspaceManager, reloadModels
+    from app.cli.runtime import (
+        getAttachmentIndex,
+        getAttachmentStore,
+        getContextBuilder,
+        getRuntimeConfig,
+        getWorkspaceManager,
+        reloadModels,
+    )
     try:
         cb = getContextBuilder()
         rc = getRuntimeConfig()
         wm = getWorkspaceManager()
+        attachment_store = getAttachmentStore()
+        attachment_index = getAttachmentIndex()
     except Exception:
         cb = rc = wm = None
+        attachment_store = AttachmentStore()
+        attachment_index = AttachmentIndex(attachment_store)
     app = createGatewayApp(
         session_manager, agent_runtime, attachment_store, attachment_index,
         context_builder=cb, runtime_config=rc, model_reloader=reloadModels,
