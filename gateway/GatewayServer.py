@@ -22,8 +22,10 @@ from agent.runtime.StreamEvents import (
     ToolCallEvent, ToolResultEvent,
 )
 from agent.sessions.SessionManager import SessionManager
+from gateway.ApprovalRouter import createApprovalRouter
 from gateway.AttachmentRouter import createAttachmentRouter
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
+from gateway.DownloadRouter import createDownloadRouter
 from gateway.GatewaySchemas import ChatRequest, ChatResponse
 from gateway.SessionRouter import createSessionRouter
 from gateway.WorkspaceRouter import createWorkspaceRouter
@@ -64,6 +66,8 @@ def createGatewayApp(
     runtime_config: Any = None,
     model_reloader: Any = None,
     workspace_manager: Any = None,
+    download_registry: Any = None,
+    approval_manager: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -151,6 +155,14 @@ def createGatewayApp(
         app.include_router(
             createAttachmentRouter(attachment_store, attachment_index)
         )
+
+    # Download routes (serve files registered by the create_download tool)
+    if download_registry is not None:
+        app.include_router(createDownloadRouter(download_registry))
+
+    # Approval routes (list / approve / reject-with-reason)
+    if approval_manager is not None:
+        app.include_router(createApprovalRouter(approval_manager))
 
     # Config routes (Settings UI: models/runtime/personalize)
     from gateway.ConfigRouter import ConfigRouter

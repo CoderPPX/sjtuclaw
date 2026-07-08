@@ -43,14 +43,18 @@ class ApprovalStore:
                 pass
 
     def listPending(self) -> list[ApprovalRequest]:
+        return [a for a in self.listAll() if a.status == "pending"]
+
+    def listAll(self) -> list[ApprovalRequest]:
+        """Return all stored approvals, oldest first."""
         if not APPROVALS_DIR.exists():
             return []
-        results = []
+        results: list[ApprovalRequest] = []
         for p in APPROVALS_DIR.iterdir():
             if p.suffix == ".json":
                 try:
                     ar = self.load(p.stem)
-                    if ar and ar.status == "pending":
+                    if ar is not None:
                         results.append(ar)
                 except ApprovalStoreError:
                     pass

@@ -39,6 +39,7 @@ from agent.tools.WorkspaceTools import (  # noqa: E402
 )
 from agent.workspace.WorkspaceManager import WorkspaceManager  # noqa: E402
 from gateway.AttachmentStore import AttachmentStore  # noqa: E402
+from gateway.DownloadRegistry import DownloadRegistry  # noqa: E402
 
 
 def _call(tool_name: str, args: dict, session_id: str) -> ToolCall:
@@ -59,6 +60,7 @@ class Step8ToolTests(unittest.TestCase):
         self.wm.bindWorkspace(self.session, str(self.ws_root))
         self.shells = ShellManager()
         self.store = AttachmentStore()
+        self.reg = DownloadRegistry()
 
     def tearDown(self) -> None:
         os.chdir(self._cwd)
@@ -283,7 +285,7 @@ class Step8ToolTests(unittest.TestCase):
 
     def test_create_download_registers(self) -> None:
         (self.ws_root / "d.txt").write_text("download me")
-        tool = DownloadTool(self.wm)
+        tool = DownloadTool(self.wm, self.reg)
         r = tool.execute(_call("create_download", {"path": "d.txt"}, self.session))
         self.assertFalse(r.is_error, r.result)
         self.assertIn("download_id=", r.result)

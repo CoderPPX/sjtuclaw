@@ -22,9 +22,11 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from agent.approval.ApprovalManager import ApprovalManager
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.sessions.SessionManager import SessionManager
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
+from gateway.DownloadRegistry import DownloadRegistry
 from gateway.GatewayServer import createGatewayApp
 
 
@@ -45,9 +47,11 @@ def createWebServerApp(
     # handling. We do NOT reimplement any of them. Pass context_builder +
     # runtime_config so the config router can reload after Settings edits.
     from app.runtime import (
+        getApprovalManager,
         getAttachmentIndex,
         getAttachmentStore,
         getContextBuilder,
+        getDownloadRegistry,
         getRuntimeConfig,
         getWorkspaceManager,
         reloadModels,
@@ -58,14 +62,19 @@ def createWebServerApp(
         wm = getWorkspaceManager()
         attachment_store = getAttachmentStore()
         attachment_index = getAttachmentIndex()
+        download_registry = getDownloadRegistry()
+        approval_manager = getApprovalManager()
     except Exception:
         cb = rc = wm = None
         attachment_store = AttachmentStore()
         attachment_index = AttachmentIndex(attachment_store)
+        download_registry = DownloadRegistry()
+        approval_manager = ApprovalManager()
     app = createGatewayApp(
         session_manager, agent_runtime, attachment_store, attachment_index,
         context_builder=cb, runtime_config=rc, model_reloader=reloadModels,
         workspace_manager=wm,
+        download_registry=download_registry, approval_manager=approval_manager,
     )
     app.title = "SJTUClaw WebServer"
 
