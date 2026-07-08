@@ -765,3 +765,32 @@ SJTUClaw 改为 Workspace First 工作模式：每个 Session 在创建时绑定
 - `agent/sessions/SessionManager.py`（save 方法）
 - `agent/runtime/AgentRuntime.py`（_touchAndPersist + 全部 touch 点持久化）
 - `app/webgui/index.html`（自动选中最近 session + rAF 滚动到底部）
+
+---
+
+## Step 8 Tool 功能核对与补齐（README §8.1-§8.3）
+
+### 背景
+核对 STEP8.md / README §8.2-§8.3 要求的工具集是否已实现。此前 Workspace First 改造时把旧 `update_file` 改名为 `write_file`（覆盖/追加），且 `run_command` 为无状态、缺 `new_shell`，`edit_file`/`create_file`/`overwrite_file`/`copy_attachment_to_workspace` 均缺失。
+
+### 缺口与实现
+- **Update Tool（README §8.2，三类能力）**：新增 `create_file`（新建，已存在则报错）、`overwrite_file`（整体覆盖，缺失则创建）、`edit_file`（find/replace：默认 old_string 须唯一，`replace_all` 全量替换；空/相同/未找到/不唯一均报错）。移除非 README 规范名的 `write_file`。三者均经 `PathResolver` 沙箱，需审批。
+- **Shell Tool（README §8.3）**：新增 `ShellManager`（per-session shell 状态）+ `new_shell`（关闭旧 shell、cwd=workspace 根）；重写 `run_command` 为有状态可复用——cwd、导出环境变量、source 结果跨调用持久化（状态文件存于 `data/shells/<session_id>/`，每次 `bash -c` 前 source env、后用 `declare -px` 与 `pwd` 回收）；执行前后均校验 cwd 在 workspace 内，越界即终止 shell 并报错；无 shell 时提示先 `new_shell`；超时分支安全处理 bytes/str。
+- **Attachment Tool（README §8.1.6）**：新增 `copy_attachment_to_workspace`，经 `AttachmentStore.getPath` 只读当前 session 附件（跨 session 不可能），目标路径经 `PathResolver` 沙箱。
+- **附件存储共享**：把 `AttachmentStore`/`AttachmentIndex` 提升为 runtime 单例（`getAttachmentStore()`/`getAttachmentIndex()`），`server.py`、`DesktopApp.py` 改用单例，确保工具读取的与网关上传的是同一实例。
+- **审批白名单**：`approved_direct` 收敛为 `echo/get_workspace/select_skill/read_file/search_file/create_download`；新增写工具与 `run_command`/`new_shell`/`copy_attachment_to_workspace` 均需审批。
+- **提示词**：`prompts/webserver.md` 工具段由 `write_file` 更新为 `create_file/overwrite_file/edit_file/run_command`。
+
+### 验收
+- `tests/test_step8_tools.py` 28/28 通过：create/overwrite/edit 全路径、沙箱（`..`/绝对路径拒绝）、new_shell+run_command 复用（cwd/env 持久化）、cwd 越界终止、无 shell 报错、超时不崩、copy_attachment 成功/跨 session 失败/越界失败/缺失失败、read/search/download/get_workspace smoke。
+- 集成校验：runtime 构建成功，12 个工具全部注册；审批门控分类正确（6 写工具需审批、6 只读直接执行）。
+- 非交互(web)模式下 `_executeWithApproval` 记录 pending 后照常执行，网关不因待审批挂起。
+
+### 修改/新增文件
+- `agent/tools/WorkspaceTools.py`（重写：新增 CreateFile/OverwriteFile/EditFile、ShellManager+NewShell/RunCommand、CopyAttachment；移除 WriteFile/旧 ShellTool）
+- `app/cli/runtime/__init__.py`（AttachmentStore/ShellManager 单例 + getters；注册新工具）
+- `app/webserver/server.py`、`app/webgui/DesktopApp.py`（共享附件单例）
+- `agent/approval/ApprovalManager.py`（白名单与注释）
+- `prompts/webserver.md`（工具名）
+- `tests/test_step8_tools.py`（新增）
+- `doc/api-reference-step8.md`、`doc/architecture-step8.md`（刷新）

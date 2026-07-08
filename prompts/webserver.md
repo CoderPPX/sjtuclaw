@@ -28,3 +28,95 @@ settings窗口包含Models,Runtime,Personalize和UI三个栏目。Models栏目�
 
 ## 修改
 - 网页端每次创建新session,都会自动创建一个名为Default的Session.修改代码删除这个行为   
+
+
+-------------------------------------
+# Goal：Session 创建时必须绑定 Workspace，且不可修改
+
+## 背景
+
+SJTUClaw 采用 **Workspace First** 工作模式。每个 Session 必须绑定一个 Workspace。Workspace 是 Session 的一部分，而不是用户设置。因此：**一个 Session 的 Workspace 在创建时确定，此后永久保持不变。**如果需要使用其他 Workspace，应创建新的 Session，而不是修改已有 Session。
+请你阅读下面的要求，使用 `frontend-design` 的 skill 设计相应界面然后修改代码
+---
+
+# Session 生命周期
+
+新的 Session 创建流程：Start a Session → Select Workspace → Create Session(workspace) → Session Ready → Conversation。只有成功选择 Workspace 后，才能真正创建 Session。不要先创建 Session 再绑定 Workspace，不要存在没有 Workspace 的 Session。
+
+---
+
+# WebUI
+
+点击 Start a Session 后立即打开 Select Workspace。要求：必须选择一个文件夹，不允许跳过，不允许输入不存在的路径，不允许直接进入聊天。选择成功则 Workspace → Create Session → 进入聊天页面。如果取消则本次 Session 不创建，返回首页。
+
+---
+
+# Workspace
+
+每个 Session 永远绑定一个 Workspace。例如 Session A 绑定 /project/backend，Session B 绑定 /project/frontend，二者完全独立。Conversation、Memory、Tool、Workspace Context 全部基于各自 Workspace。
+
+---
+
+# Header
+
+在网页顶端状态栏（已含有'Session'和'idle'字样）中间位置显示 Workspace 的路径，例如 `/project/backend`，用于提示当前 Session 所属 Workspace。
+
+---
+
+# Sidebar
+
+Session List 可以显示 "Backend Project  /project/backend" 或 "Backend Project  📁 backend"，方便区分不同 Workspace。
+
+---
+
+# 禁止修改 Workspace
+
+创建完成后整个 WebUI 不允许提供 Change Workspace、Switch Workspace、Edit Workspace、Reset Workspace 等入口。Settings 中也不要增加相关选项，右键菜单中也不要出现。Session 生命周期内 Workspace 永远保持不变。
+
+---
+
+
+---
+
+# Tool
+
+所有 Tool 默认作用于 Current Session Workspace。例如 read_file()、create_file()、overwrite_file()、edit_file()、search_file()、run_command() 均只访问当前 Session 的 Workspace。Tool 不允许跨 Workspace 工作。
+
+---
+
+# 已存在 Session
+
+打开历史 Session 时直接加载其绑定的 Workspace，不要再次询问，不要允许重新选择。
+
+---
+
+# 如果需要其他 Workspace
+
+正确流程：Start a Session → Select Another Workspace → Create New Session。而不是 Current Session → Change Workspace，后者禁止实现。
+
+---
+
+# 测试
+
+完成后验证：
+
+## 新建 Session
+点击 Start a Session 必须首先选择 Workspace，选择完成后创建 Session。
+
+## 取消选择
+取消目录选择，确认 Session 不会创建，返回首页，不会进入聊天页面。
+
+## 已创建 Session
+重新打开 Session，确认自动加载原 Workspace，不会再次要求选择。
+
+## Workspace 不可修改
+检查整个 WebUI，确认不存在 Change Workspace、Switch Workspace、Edit Workspace 任何修改入口。
+
+## Runtime
+尝试通过 API 修改 Session.workspace 应返回错误，不得修改成功。
+
+---
+
+# 验收标准
+
+完成后确认：Session 创建前必须选择 Workspace、Workspace 是 Session 的组成部分、创建成功后 Workspace 永久不可修改、不存在未绑定 Workspace 的 Session、历史 Session 自动加载原 Workspace、Tool 始终使用当前 Session 的 Workspace、Runtime 保证 Workspace 不可变、WebUI 不提供任何修改 Workspace 的入口。

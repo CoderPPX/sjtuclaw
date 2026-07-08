@@ -1,4 +1,4 @@
-# SJTUClaw API Reference —— Step 8
+# SJTUClaw API Reference -- Step 8
 
 ## agent.workspace.workspace
 
@@ -19,8 +19,8 @@ class Workspace:
 ```python
 class PathResolver:
     def __init__(self, workspace_root: Path) -> None
-    def resolve(self, relative_path: str) -> Path    # 抛 PathResolverError 若逃逸
-    def validate(self, path: Path) -> bool           # 检查绝对路径是否在 workspace 内
+    def resolve(self, relative_path: str) -> Path    # raises PathResolverError on escape
+    def validate(self, path: Path) -> bool           # is an absolute path inside the workspace?
 ```
 
 ## agent.workspace.workspace_manager
@@ -30,13 +30,17 @@ class PathResolver:
 ```python
 class WorkspaceManager:
     def __init__(self) -> None
-    def setWorkspace(self, session_id: str) -> Workspace
+    def bindWorkspace(self, session_id: str, root_path: str) -> Workspace
+    def ensureBound(self, session_id: str, root_path: str) -> Workspace | None
     def getWorkspace(self, session_id: str) -> Workspace | None
     def getResolver(self, session_id: str) -> PathResolver | None
     def deleteWorkspace(self, session_id: str) -> None
 ```
 
-## agent.approval.approval
+> A session's workspace is bound once at creation and is immutable. There is
+> no `set_workspace` tool by design (Workspace First).
+
+## agent.approval.approval_request
 
 ### `ApprovalRequest`
 
@@ -60,7 +64,7 @@ class ApprovalRequest:
 ```python
 class ApprovalManager:
     def __init__(self) -> None
-    interactive: bool          # True=CLI同步, False=Gateway异步
+    interactive: bool          # True=CLI sync, False=Gateway async
     def requiresApproval(self, tool_name: str) -> bool
     def createApproval(self, session_id, tool_call_id, tool_name, arguments) -> ApprovalRequest
     def approve(self, approval_id: str) -> ApprovalRequest | None
@@ -68,6 +72,12 @@ class ApprovalManager:
     def get(self, approval_id: str) -> ApprovalRequest | None
     def listPending(self) -> list[ApprovalRequest]
 ```
+
+Direct-execute (no approval) whitelist: `echo`, `get_workspace`,
+`select_skill`, `read_file`, `search_file`, `create_download`. Everything
+that writes to the workspace or runs a command requires approval:
+`create_file`, `overwrite_file`, `edit_file`, `new_shell`, `run_command`,
+`copy_attachment_to_workspace`.
 
 ## agent.approval.approval_store
 
@@ -83,33 +93,63 @@ class ApprovalStore:
 
 ## agent.tools.workspace_tools
 
-### `SetWorkspaceTool`
-Tool name: `set_workspace` — 创建工作目录（无需审批）
+All tools operate on the current session's bound workspace and resolve
+paths through `PathResolver`. Mutating tools require approval.
 
 ### `GetWorkspaceTool`
-Tool name: `get_workspace` — 获取工作目录路径（无需审批）
+Tool name: `get_workspace` -- workspace path (read-only, no approval).
 
-### `UpdateFileTool`
-Tool name: `update_file` — 创建/覆盖/追加文件（需审批）
-- Parameters: `path` (str), `content` (str), `operation` ("create"/"overwrite"/"append")
-- 自动创建父目录
-- 路径经过 PathResolver 安全校验
+### `ReadFileTool`
+Tool name: `read_file` -- read a text file (no approval).
+- Parameters: `path` (str), `max_bytes` (int, default 200000)
 
-### `ShellTool`
-Tool name: `run_command` — 执行 Shell 命令（需审批）
-- Parameters: `command` (str), `timeout` (int, 默认 30)
-- cwd 严格位于 workspace 内
-- 返回 stdout/stderr/exit_code
+### `CreateFileTool`
+Tool name: `create_file` -- create a new file; fails if it exists (approval).
+- Parameters: `path` (str), `content` (str)
+- Auto-creates parent directories.
+
+### `OverwriteFileTool`
+Tool name: `overwrite_file` -- replace a file's entire content (approval).
+- Parameters: `path` (str), `content` (str)
+- Creates the file if missing, replaces if present.
+
+### `EditFileTool`
+Tool name: `edit_file` -- surgical find/replace in an existing file (approval).
+- Parameters: `path` (str), `old_string` (str), `new_string` (str), `replace_all` (bool, default false)
+- `old_string` must be unique unless `replace_all=true`. Errors on empty or
+  identical old/new, on not-found, and on non-unique match.
+
+### `SearchFileTool`
+Tool name: `search_file` -- grep workspace contents (no approval).
+- Parameters: `pattern` (str), `regex` (bool), `glob` (str), `max_results` (int)
+
+### `ShellManager` + `NewShellTool`
+Tool name: `new_shell` -- start a fresh reusable shell in the workspace (approval).
+- Closes any prior shell first. Initial cwd is the workspace root.
+
+### `RunCommandTool`
+Tool name: `run_command` -- run a command in the session's reusable shell (approval).
+- Parameters: `command` (str), `timeout` (int, default 30)
+- Requires `new_shell` first. cwd, exported env vars and source results
+  persist across calls. cwd is validated before and after each command; if
+  it escapes the workspace the shell is terminated.
+- Returns: `exit_code`, `cwd`, `stdout`, `stderr`, timeout flag, truncated flag.
+
+### `CopyAttachmentTool`
+Tool name: `copy_attachment_to_workspace` -- copy a session attachment into the workspace (approval).
+- Parameters: `attachment_id` (str), `target_path` (str)
+- Only reads the current session's attachments (cross-session is impossible);
+  target path is sandboxed via `PathResolver`.
 
 ### `DownloadTool`
-Tool name: `create_download` — 注册文件下载（无需审批）
+Tool name: `create_download` -- register a workspace file for download (no approval).
 - Parameters: `path` (str)
-- 返回 download_id
+- Returns `download_id` and `filename`.
 
-## CLI 命令
+## CLI commands
 
-| 命令 | 说明 |
-|------|------|
-| `/approval list` | 列出所有待审批项 |
-| `/approval approve <id>` | 批准审批 |
-| `/approval reject <id>` | 拒绝审批 |
+| Command | Description |
+|---------|-------------|
+| `/approval list` | list pending approvals |
+| `/approval approve <id>` | approve |
+| `/approval reject <id>` | reject |

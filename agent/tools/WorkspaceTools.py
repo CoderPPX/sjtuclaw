@@ -1,16 +1,26 @@
-"""Workspace tools — all operate on the current session's bound workspace.
+"""Workspace tools - all operate on the current session's bound workspace.
 
 Every tool resolves paths through the session's PathResolver, so file access
 is sandboxed to the directory chosen at session creation. There is no
 set_workspace tool: a session's workspace is immutable for its lifetime.
+
+Implements the Step 8 tool set (README §8.1-§8.3):
+  - File tools:  read_file, create_file, overwrite_file, edit_file, search_file
+  - Shell tools: new_shell, run_command  (stateful, reusable shell per session)
+  - Attachment:  copy_attachment_to_workspace
+  - Misc:        get_workspace, create_download
 """
+
+from __future__ import annotations
 
 import fnmatch
 import os
 import re
+import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from agent.tools.Tool import Tool
 from agent.tools.ToolDefinition import ToolDefinition
@@ -18,6 +28,9 @@ from agent.tools.ToolCall import ToolCall
 from agent.tools.ToolResult import ToolResult
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.workspace.PathResolver import PathResolverError
+
+if TYPE_CHECKING:
+    from gateway.AttachmentStore import AttachmentStore
 
 
 _SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "dist",
@@ -28,6 +41,12 @@ _BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".pdf",
                ".class", ".so", ".dll", ".exe", ".bin", ".pyc", ".db", ".sqlite",
                ".lock", ".min.js", ".min.css"}
 
+# Per-command output cap (stdout + stderr are capped independently).
+_OUTPUT_CAP = 10000
+
+# Shell state lives under this directory, one folder per session.
+_SHELLS_ROOT = Path("data/shells")
+
 
 def _noWorkspace(tool_call: ToolCall, tool_name: str) -> ToolResult:
     return ToolResult(
@@ -36,6 +55,18 @@ def _noWorkspace(tool_call: ToolCall, tool_name: str) -> ToolResult:
         result="No workspace bound to this session.",
         is_error=True,
     )
+
+
+def _err(tool_call: ToolCall, tool_name: str, message: str) -> ToolResult:
+    return ToolResult(
+        tool_call_id=tool_call.tool_call_id,
+        tool_name=tool_name,
+        result=message,
+        is_error=True,
+    )
+
+
+# ── Workspace read-out ──────────────────────────────────────────────────────
 
 
 class GetWorkspaceTool(Tool):
@@ -61,6 +92,9 @@ class GetWorkspaceTool(Tool):
             tool_name="get_workspace",
             result=str(ws.root_path),
         )
+
+
+# ── Read-only file tools ────────────────────────────────────────────────────
 
 
 class ReadFileTool(Tool):
@@ -95,16 +129,13 @@ class ReadFileTool(Tool):
         try:
             resolved = resolver.resolve(path_str)
         except PathResolverError as e:
-            return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="read_file",
-                              result=str(e), is_error=True)
+            return _err(tool_call, "read_file", str(e))
         if not resolved.is_file():
-            return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="read_file",
-                              result=f"Not a file: {path_str}", is_error=True)
+            return _err(tool_call, "read_file", f"Not a file: {path_str}")
         try:
             data = resolved.read_bytes()
         except OSError as e:
-            return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="read_file",
-                              result=f"Read failed: {e}", is_error=True)
+            return _err(tool_call, "read_file", f"Read failed: {e}")
         text = data[:max_bytes].decode("utf-8", errors="replace")
         if len(data) > max_bytes:
             text += f"\n...[truncated, {len(data) - max_bytes} more bytes]"
@@ -112,60 +143,6 @@ class ReadFileTool(Tool):
             tool_call_id=tool_call.tool_call_id,
             tool_name="read_file",
             result=text,
-        )
-
-
-class WriteFileTool(Tool):
-    """Create, overwrite, or append to a file in the session workspace."""
-
-    def __init__(self, workspace_manager: WorkspaceManager) -> None:
-        self._wm: WorkspaceManager = workspace_manager
-
-    @property
-    def definition(self) -> ToolDefinition:
-        return ToolDefinition(
-            name="write_file",
-            description="Create, overwrite, or append to a file in the session workspace",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Relative path inside the workspace"},
-                    "content": {"type": "string", "description": "File content to write"},
-                    "mode": {"type": "string", "description": "overwrite (default) or append"},
-                },
-                "required": ["path", "content"],
-            },
-        )
-
-    def execute(self, tool_call: ToolCall) -> ToolResult:
-        args = tool_call.arguments
-        path_str = str(args.get("path", ""))
-        content = str(args.get("content", ""))
-        mode = str(args.get("mode", "overwrite") or "overwrite")
-
-        resolver = self._wm.getResolver(tool_call.session_id)
-        if resolver is None:
-            return _noWorkspace(tool_call, "write_file")
-        try:
-            resolved = resolver.resolve(path_str)
-        except PathResolverError as e:
-            return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="write_file",
-                              result=str(e), is_error=True)
-        try:
-            resolved.parent.mkdir(parents=True, exist_ok=True)
-            if mode == "append" and resolved.exists():
-                with open(resolved, "a", encoding="utf-8") as f:
-                    f.write(content)
-            else:
-                with open(resolved, "w", encoding="utf-8") as f:
-                    f.write(content)
-        except OSError as e:
-            return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="write_file",
-                              result=f"File write failed: {e}", is_error=True)
-        return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
-            tool_name="write_file",
-            result=f"File written: {path_str} ({mode})",
         )
 
 
@@ -204,14 +181,12 @@ class SearchFileTool(Tool):
             return _noWorkspace(tool_call, "search_file")
         root = ws.root_path
         if not pattern:
-            return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="search_file",
-                              result="Empty pattern.", is_error=True)
+            return _err(tool_call, "search_file", "Empty pattern.")
         if is_regex:
             try:
                 rx = re.compile(pattern)
             except re.error as e:
-                return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="search_file",
-                                  result=f"Invalid regex: {e}", is_error=True)
+                return _err(tool_call, "search_file", f"Invalid regex: {e}")
 
         matches: list[str] = []
         max_files = 10000
@@ -261,8 +236,13 @@ class SearchFileTool(Tool):
         )
 
 
-class ShellTool(Tool):
-    """Execute shell commands within the workspace."""
+# ── Update tools (create / overwrite / edit) ────────────────────────────────
+# README §8.2: must cover create, overwrite, edit. All require approval
+# (not in the ApprovalManager direct-execute whitelist).
+
+
+class CreateFileTool(Tool):
+    """Create a new file in the workspace. Fails if the file already exists."""
 
     def __init__(self, workspace_manager: WorkspaceManager) -> None:
         self._wm: WorkspaceManager = workspace_manager
@@ -270,13 +250,280 @@ class ShellTool(Tool):
     @property
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
+            name="create_file",
+            description="Create a new file in the session workspace. Fails if the file already exists; use overwrite_file to replace it.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path inside the workspace"},
+                    "content": {"type": "string", "description": "Full file content"},
+                },
+                "required": ["path", "content"],
+            },
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        args = tool_call.arguments
+        path_str = str(args.get("path", ""))
+        content = str(args.get("content", ""))
+
+        resolver = self._wm.getResolver(tool_call.session_id)
+        if resolver is None:
+            return _noWorkspace(tool_call, "create_file")
+        try:
+            resolved = resolver.resolve(path_str)
+        except PathResolverError as e:
+            return _err(tool_call, "create_file", str(e))
+        if resolved.exists():
+            return _err(tool_call, "create_file",
+                        f"File already exists: {path_str} (use overwrite_file or edit_file)")
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            resolved.write_text(content, encoding="utf-8")
+        except OSError as e:
+            return _err(tool_call, "create_file", f"File write failed: {e}")
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="create_file",
+            result=f"Created: {path_str}",
+        )
+
+
+class OverwriteFileTool(Tool):
+    """Overwrite a file in the workspace (replace entire content)."""
+
+    def __init__(self, workspace_manager: WorkspaceManager) -> None:
+        self._wm: WorkspaceManager = workspace_manager
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="overwrite_file",
+            description="Overwrite a file in the session workspace with new content, replacing it entirely.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path inside the workspace"},
+                    "content": {"type": "string", "description": "Full new file content"},
+                },
+                "required": ["path", "content"],
+            },
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        args = tool_call.arguments
+        path_str = str(args.get("path", ""))
+        content = str(args.get("content", ""))
+
+        resolver = self._wm.getResolver(tool_call.session_id)
+        if resolver is None:
+            return _noWorkspace(tool_call, "overwrite_file")
+        try:
+            resolved = resolver.resolve(path_str)
+        except PathResolverError as e:
+            return _err(tool_call, "overwrite_file", str(e))
+        existed = resolved.exists()
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            resolved.write_text(content, encoding="utf-8")
+        except OSError as e:
+            return _err(tool_call, "overwrite_file", f"File write failed: {e}")
+        action = "Overwritten" if existed else "Created"
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="overwrite_file",
+            result=f"{action}: {path_str}",
+        )
+
+
+class EditFileTool(Tool):
+    """Edit part of an existing file via find/replace.
+
+    Finds ``old_string`` in the file and replaces it with ``new_string``. By
+    default the match must be unique; pass ``replace_all`` to replace every
+    occurrence. Mirrors the standard surgical-edit semantics.
+    """
+
+    def __init__(self, workspace_manager: WorkspaceManager) -> None:
+        self._wm: WorkspaceManager = workspace_manager
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="edit_file",
+            description="Edit part of an existing file by replacing old_string with new_string. old_string must be unique unless replace_all is true.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path inside the workspace"},
+                    "old_string": {"type": "string", "description": "Exact text to find"},
+                    "new_string": {"type": "string", "description": "Text to replace it with"},
+                    "replace_all": {"type": "boolean", "description": "Replace every occurrence (default false)"},
+                },
+                "required": ["path", "old_string", "new_string"],
+            },
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        args = tool_call.arguments
+        path_str = str(args.get("path", ""))
+        old_string = str(args.get("old_string", ""))
+        new_string = str(args.get("new_string", ""))
+        replace_all = bool(args.get("replace_all", False))
+
+        resolver = self._wm.getResolver(tool_call.session_id)
+        if resolver is None:
+            return _noWorkspace(tool_call, "edit_file")
+        try:
+            resolved = resolver.resolve(path_str)
+        except PathResolverError as e:
+            return _err(tool_call, "edit_file", str(e))
+        if not resolved.is_file():
+            return _err(tool_call, "edit_file", f"Not a file: {path_str}")
+        if not old_string:
+            return _err(tool_call, "edit_file", "old_string must be non-empty.")
+        if old_string == new_string:
+            return _err(tool_call, "edit_file", "old_string and new_string are identical.")
+        try:
+            text = resolved.read_text(encoding="utf-8")
+        except OSError as e:
+            return _err(tool_call, "edit_file", f"Read failed: {e}")
+
+        count = text.count(old_string)
+        if count == 0:
+            return _err(tool_call, "edit_file", f"old_string not found in {path_str}")
+        if count > 1 and not replace_all:
+            return _err(tool_call, "edit_file",
+                        f"old_string is not unique ({count} matches) in {path_str}; "
+                        "provide more context or set replace_all=true")
+
+        if replace_all:
+            new_text = text.replace(old_string, new_string)
+            replaced = count
+        else:
+            new_text = text.replace(old_string, new_string, 1)
+            replaced = 1
+
+        try:
+            resolved.write_text(new_text, encoding="utf-8")
+        except OSError as e:
+            return _err(tool_call, "edit_file", f"File write failed: {e}")
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="edit_file",
+            result=f"Edited: {path_str} (replaced {replaced} occurrence(s))",
+        )
+
+
+# ── Shell tools (new_shell + reusable run_command) ──────────────────────────
+# README §8.3: new_shell starts a fresh shell (closing any prior one) with cwd
+# in the workspace; run_command reuses it, preserving cwd, exported env vars
+# and source results across calls. cwd is validated before and after every
+# command; if it escapes the workspace the shell is terminated.
+
+
+class ShellState:
+    """Per-session shell state: cwd plus files that persist env and cwd."""
+
+    def __init__(self, cwd: Path, env_file: Path, cwd_file: Path) -> None:
+        self.cwd: Path = cwd
+        self.env_file: Path = env_file
+        self.cwd_file: Path = cwd_file
+
+
+class ShellManager:
+    """Tracks one reusable shell per session.
+
+    State (cwd, exported env, source results) is persisted to small files
+    under ``data/shells/<session_id>/`` between ``run_command`` calls, so a
+    fresh ``bash`` per command still behaves like a continued shell session:
+    the previous cwd is restored, exported variables are re-sourced, and the
+    new cwd + env are captured after each command.
+    """
+
+    def __init__(self) -> None:
+        self._shells: dict[str, ShellState] = {}
+
+    def has(self, session_id: str) -> bool:
+        return session_id in self._shells
+
+    def get(self, session_id: str) -> ShellState | None:
+        return self._shells.get(session_id)
+
+    def start(self, session_id: str, cwd: Path) -> ShellState:
+        """Start a fresh shell for a session, closing any existing one."""
+        self.close(session_id)
+        # Absolute paths so the bash subprocess (whose cwd is the workspace)
+        # can always find env/cwd files regardless of the current directory.
+        shell_dir = (_SHELLS_ROOT / session_id).resolve()
+        shell_dir.mkdir(parents=True, exist_ok=True)
+        env_file = shell_dir / "env.sh"
+        cwd_file = shell_dir / "cwd"
+        env_file.write_text("", encoding="utf-8")
+        cwd_file.write_text(str(cwd), encoding="utf-8")
+        state = ShellState(cwd, env_file, cwd_file)
+        self._shells[session_id] = state
+        return state
+
+    def updateCwd(self, session_id: str, cwd: Path) -> None:
+        state = self._shells.get(session_id)
+        if state is not None:
+            state.cwd = cwd
+            try:
+                state.cwd_file.write_text(str(cwd), encoding="utf-8")
+            except OSError:
+                pass
+
+    def close(self, session_id: str) -> None:
+        state = self._shells.pop(session_id, None)
+        if state is not None:
+            shutil.rmtree(state.env_file.parent, ignore_errors=True)
+
+
+class NewShellTool(Tool):
+    """Start a fresh reusable shell in the workspace."""
+
+    def __init__(self, workspace_manager: WorkspaceManager, shell_manager: ShellManager) -> None:
+        self._wm: WorkspaceManager = workspace_manager
+        self._sm: ShellManager = shell_manager
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="new_shell",
+            description="Start a fresh shell in the session workspace. Any existing shell is closed first. Call this before run_command.",
+            parameters={"type": "object", "properties": {}},
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        ws = self._wm.getWorkspace(tool_call.session_id)
+        if ws is None:
+            return _noWorkspace(tool_call, "new_shell")
+        state = self._sm.start(tool_call.session_id, Path(ws.root_path))
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="new_shell",
+            result=f"Shell started. cwd={state.cwd}",
+        )
+
+
+class RunCommandTool(Tool):
+    """Run a command in the session's reusable shell."""
+
+    def __init__(self, workspace_manager: WorkspaceManager, shell_manager: ShellManager) -> None:
+        self._wm: WorkspaceManager = workspace_manager
+        self._sm: ShellManager = shell_manager
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
             name="run_command",
-            description="Execute a shell command in the workspace directory",
+            description="Run a shell command in the session's reusable shell. cwd, env vars and source results persist across calls. Call new_shell first.",
             parameters={
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "Shell command to execute"},
-                    "timeout": {"type": "integer", "description": "Timeout in seconds"},
+                    "timeout": {"type": "integer", "description": "Timeout in seconds (default 30)"},
                 },
                 "required": ["command"],
             },
@@ -290,35 +537,134 @@ class ShellTool(Tool):
         ws = self._wm.getWorkspace(tool_call.session_id)
         if ws is None:
             return _noWorkspace(tool_call, "run_command")
-        cwd = str(ws.root_path)
         resolver = self._wm.getResolver(tool_call.session_id)
-        if resolver and not resolver.validate(Path(cwd)):
-            return ToolResult(
-                tool_call_id=tool_call.tool_call_id, tool_name="run_command",
-                result="Current directory is outside workspace.", is_error=True,
-            )
+        state = self._sm.get(tool_call.session_id)
+        if state is None or resolver is None:
+            return _err(tool_call, "run_command",
+                        "No active shell. Call new_shell first.")
+
+        # BEFORE: cwd must stay inside the workspace.
+        if not resolver.validate(state.cwd):
+            self._sm.close(tool_call.session_id)
+            return _err(tool_call, "run_command",
+                        f"cwd is outside workspace: {state.cwd}. Shell terminated.")
+
+        script = (
+            f'source "{state.env_file}" 2>/dev/null\n'
+            f'{command}\n'
+            f'__ec=$?\n'
+            f'pwd > "{state.cwd_file}"\n'
+            f'declare -px > "{state.env_file}"\n'
+            f'exit $__ec\n'
+        )
+
+        timed_out = False
         try:
-            result = subprocess.run(
-                command, shell=True, cwd=cwd, capture_output=True,
-                text=True, timeout=timeout,
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                cwd=str(state.cwd),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
             )
-            output = result.stdout
-            if result.stderr:
-                output += "\n[stderr]\n" + result.stderr
-            return ToolResult(
-                tool_call_id=tool_call.tool_call_id, tool_name="run_command",
-                result=f"exit_code={result.returncode}\n{output[:4000]}",
-            )
-        except subprocess.TimeoutExpired:
-            return ToolResult(
-                tool_call_id=tool_call.tool_call_id, tool_name="run_command",
-                result=f"Command timed out after {timeout}s", is_error=True,
-            )
+            stdout: str = proc.stdout or ""
+            stderr: str = proc.stderr or ""
+            exit_code: int = proc.returncode
+        except subprocess.TimeoutExpired as e:
+            timed_out = True
+            out = e.stdout or ""
+            err = e.stderr or ""
+            stdout = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+            stderr = err.decode("utf-8", "replace") if isinstance(err, bytes) else err
+            exit_code = -1
+
+        # AFTER: read the new cwd and re-validate the workspace boundary.
+        try:
+            new_cwd = Path(state.cwd_file.read_text(encoding="utf-8").strip())
+        except OSError:
+            new_cwd = state.cwd
+        if not resolver.validate(new_cwd):
+            self._sm.close(tool_call.session_id)
+            return _err(tool_call, "run_command",
+                        f"cwd escaped workspace: {new_cwd}. Shell terminated.")
+        self._sm.updateCwd(tool_call.session_id, new_cwd)
+
+        truncated = len(stdout) > _OUTPUT_CAP or len(stderr) > _OUTPUT_CAP
+        parts = [f"exit_code={exit_code}", f"cwd={new_cwd}", "[stdout]", stdout[:_OUTPUT_CAP]]
+        if stderr:
+            parts += ["[stderr]", stderr[:_OUTPUT_CAP]]
+        if timed_out:
+            parts.append(f"[timed out after {timeout}s]")
+        if truncated:
+            parts.append("[output truncated]")
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="run_command",
+            result="\n".join(parts),
+        )
+
+
+# ── Attachment tool ─────────────────────────────────────────────────────────
+# README §8.1.6-8.7: copy a current-session attachment into the workspace.
+
+
+class CopyAttachmentTool(Tool):
+    """Copy a session attachment into the workspace."""
+
+    def __init__(self, workspace_manager: WorkspaceManager, attachment_store: "AttachmentStore") -> None:
+        self._wm: WorkspaceManager = workspace_manager
+        self._store: AttachmentStore = attachment_store
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="copy_attachment_to_workspace",
+            description="Copy an attachment uploaded to the current session into the workspace at a given relative path.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "attachment_id": {"type": "string", "description": "ID of the attachment to copy"},
+                    "target_path": {"type": "string", "description": "Relative destination path inside the workspace"},
+                },
+                "required": ["attachment_id", "target_path"],
+            },
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        args = tool_call.arguments
+        attachment_id = str(args.get("attachment_id", ""))
+        target = str(args.get("target_path", ""))
+
+        resolver = self._wm.getResolver(tool_call.session_id)
+        if resolver is None:
+            return _noWorkspace(tool_call, "copy_attachment_to_workspace")
+        if not attachment_id or not target:
+            return _err(tool_call, "copy_attachment_to_workspace",
+                        "attachment_id and target_path are required")
+
+        # getPath only looks inside this session's attachment directory, so
+        # cross-session access is impossible by construction.
+        src = self._store.getPath(tool_call.session_id, attachment_id)
+        if src is None:
+            return _err(tool_call, "copy_attachment_to_workspace",
+                        f"Attachment not found: {attachment_id}")
+        try:
+            resolved = resolver.resolve(target)
+        except PathResolverError as e:
+            return _err(tool_call, "copy_attachment_to_workspace", str(e))
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, resolved)
         except OSError as e:
-            return ToolResult(
-                tool_call_id=tool_call.tool_call_id, tool_name="run_command",
-                result=f"Command failed: {e}", is_error=True,
-            )
+            return _err(tool_call, "copy_attachment_to_workspace", f"Copy failed: {e}")
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="copy_attachment_to_workspace",
+            result=f"Copied: source_attachment={attachment_id}, target_path={target}",
+        )
+
+
+# ── Download ────────────────────────────────────────────────────────────────
 
 
 class DownloadTool(Tool):
@@ -352,11 +698,9 @@ class DownloadTool(Tool):
         try:
             resolved = resolver.resolve(path_str)
         except PathResolverError as e:
-            return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="create_download",
-                              result=str(e), is_error=True)
+            return _err(tool_call, "create_download", str(e))
         if not resolved.exists():
-            return ToolResult(tool_call_id=tool_call.tool_call_id, tool_name="create_download",
-                              result=f"File not found: {path_str}", is_error=True)
+            return _err(tool_call, "create_download", f"File not found: {path_str}")
         download_id = str(uuid.uuid4())
         self._downloads[download_id] = resolved
         return ToolResult(
