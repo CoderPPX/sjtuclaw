@@ -24,7 +24,7 @@ if _PROJECT_ROOT not in sys.path:
 
 import uvicorn
 
-from app.cli.runtime import buildRuntime, getRuntime, getSessionManager
+from app.runtime import buildRuntime, getRuntime, getSessionManager
 from app.webserver.server import createWebServerApp
 
 DEFAULT_HOST = "0.0.0.0"

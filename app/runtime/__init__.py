@@ -1,4 +1,9 @@
-"""Runtime bridge — singleton runtime accessible from all CLI modules."""
+"""Runtime bridge - singleton runtime accessible from all entry points.
+
+Owns the process-wide singletons (AgentRuntime, managers, stores) and the
+tool registry. Entry points (webserver, future UIs) call buildRuntime() once
+then use the getters.
+"""
 
 from __future__ import annotations
 
@@ -95,9 +100,8 @@ def buildRuntime() -> None:
     _attachment_store = AttachmentStore()
     _attachment_index = AttachmentIndex(_attachment_store)
     _approval_manager = ApprovalManager()
-    # TUI mode: non-interactive (async pending). Runtime's interactive input()
-    # has no terminal under Textual, so we use pending mode — approvals are
-    # recorded (viewable via /approval list) and don't block the UI.
+    # Web/Gateway mode: non-interactive (async pending). Approvals are
+    # recorded (viewable via the /approvals API) and don't block the request.
     _approval_manager.interactive = False
 
     _tool_registry = ToolRegistry()
