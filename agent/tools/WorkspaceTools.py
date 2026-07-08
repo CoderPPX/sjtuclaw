@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -91,6 +92,84 @@ class GetWorkspaceTool(Tool):
             tool_call_id=tool_call.tool_call_id,
             tool_name="get_workspace",
             result=str(ws.root_path),
+        )
+
+
+class CurrentTimeTool(Tool):
+    """Return the current date and time (read-only, no workspace needed)."""
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="current_time",
+            description="Get the current date and time in ISO 8601 format",
+            parameters={"type": "object", "properties": {}},
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        now = datetime.now().astimezone()
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="current_time",
+            result=now.isoformat(),
+        )
+
+
+class ListDirTool(Tool):
+    """List entries in a workspace directory (read-only)."""
+
+    def __init__(self, workspace_manager: WorkspaceManager) -> None:
+        self._wm: WorkspaceManager = workspace_manager
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="list_dir",
+            description="List entries in a workspace directory (default: workspace root)",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Relative directory path inside the workspace (default: root)"},
+                },
+            },
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        args = tool_call.arguments
+        path_str = str(args.get("path", "") or "")
+
+        ws = self._wm.getWorkspace(tool_call.session_id)
+        if ws is None:
+            return _noWorkspace(tool_call, "list_dir")
+        if path_str:
+            resolver = self._wm.getResolver(tool_call.session_id)
+            if resolver is None:
+                return _noWorkspace(tool_call, "list_dir")
+            try:
+                target = resolver.resolve(path_str)
+            except PathResolverError as e:
+                return _err(tool_call, "list_dir", str(e))
+        else:
+            target = ws.root_path
+        if not target.exists():
+            return _err(tool_call, "list_dir", f"Not found: {path_str}")
+        if not target.is_dir():
+            return _err(tool_call, "list_dir", f"Not a directory: {path_str}")
+        try:
+            entries = sorted(
+                target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
+            )
+        except OSError as e:
+            return _err(tool_call, "list_dir", f"List failed: {e}")
+        lines: list[str] = []
+        for p in entries:
+            kind = "dir" if p.is_dir() else "file"
+            lines.append(f"{p.name}\t[{kind}]")
+        result = "\n".join(lines) if lines else "(empty)"
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="list_dir",
+            result=result,
         )
 
 
@@ -251,6 +330,7 @@ class CreateFileTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="create_file",
+            safety_level="write",
             description="Create a new file in the session workspace. Fails if the file already exists; use overwrite_file to replace it.",
             parameters={
                 "type": "object",
@@ -299,6 +379,7 @@ class OverwriteFileTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="overwrite_file",
+            safety_level="write",
             description="Overwrite a file in the session workspace with new content, replacing it entirely.",
             parameters={
                 "type": "object",
@@ -351,6 +432,7 @@ class EditFileTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="edit_file",
+            safety_level="write",
             description="Edit part of an existing file by replacing old_string with new_string. old_string must be unique unless replace_all is true.",
             parameters={
                 "type": "object",
@@ -491,6 +573,7 @@ class NewShellTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="new_shell",
+            safety_level="shell",
             description="Start a fresh shell in the session workspace. Any existing shell is closed first. Call this before run_command.",
             parameters={"type": "object", "properties": {}},
         )
@@ -518,6 +601,7 @@ class RunCommandTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="run_command",
+            safety_level="shell",
             description="Run a shell command in the session's reusable shell. cwd, env vars and source results persist across calls. Call new_shell first.",
             parameters={
                 "type": "object",
@@ -619,6 +703,7 @@ class CopyAttachmentTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="copy_attachment_to_workspace",
+            safety_level="write",
             description="Copy an attachment uploaded to the current session into the workspace at a given relative path.",
             parameters={
                 "type": "object",

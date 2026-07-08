@@ -91,9 +91,9 @@ class AgentRuntime:
         conversation.addMessage(UserMessage(content=user_message))
         self._touchAndPersist(session, session_id)
 
-        max_iterations = self._runtime_config.max_tool_iterations
+        per_turn_cap = self._runtime_config.max_tool_calls_per_turn
 
-        for _ in range(max_iterations):
+        while True:
             final_messages = self._context_builder.build(session)
             self._compaction_manager.compactIfNeeded(session, final_messages)
             final_messages = self._context_builder.build(session)
@@ -111,7 +111,8 @@ class AgentRuntime:
                 )
 
             if response.tool_calls:
-                for tc in response.tool_calls:
+                # README §5.8: cap the per-turn tool batch (default 5).
+                for tc in response.tool_calls[:per_turn_cap]:
                     conversation.addMessage(
                         ToolCallMessage(
                             content=response.assistant_message,
@@ -122,13 +123,13 @@ class AgentRuntime:
                     )
 
                 # Check for select_skill
-                for tc in response.tool_calls:
+                for tc in response.tool_calls[:per_turn_cap]:
                     if tc.tool_name == "select_skill":
                         self._handleSelectSkill(session_id, tc, conversation)
                         # Skill loaded, continue the loop with context rebuilt
                         break
 
-                for tc in response.tool_calls:
+                for tc in response.tool_calls[:per_turn_cap]:
                     # select_skill is handled above, skip execution here
                     if tc.tool_name == "select_skill":
                         continue
@@ -150,11 +151,6 @@ class AgentRuntime:
             self._touchAndPersist(session, session_id)
             self._context_builder.setSelectedSkill(None)  # Clear skill for next turn
             return response.assistant_message
-
-        error_msg = f"Agent loop exceeded max_tool_iterations ({max_iterations})"
-        conversation.addMessage(AssistantMessage(content=f"[Error] {error_msg}"))
-        self._touchAndPersist(session, session_id)
-        return error_msg
 
     def runStream(
         self,
@@ -197,9 +193,9 @@ class AgentRuntime:
         conversation.addMessage(UserMessage(content=user_message))
         self._touchAndPersist(session, session_id)
 
-        max_iterations = self._runtime_config.max_tool_iterations
+        per_turn_cap = self._runtime_config.max_tool_calls_per_turn
 
-        for _ in range(max_iterations):
+        while True:
             final_messages = self._context_builder.build(session)
             self._compaction_manager.compactIfNeeded(session, final_messages)
             final_messages = self._context_builder.build(session)
@@ -230,7 +226,8 @@ class AgentRuntime:
             on_event(AssistantDoneEvent(text=full_text))
 
             if tool_calls:
-                for tc in tool_calls:
+                # README §5.8: cap the per-turn tool batch (default 5).
+                for tc in tool_calls[:per_turn_cap]:
                     conversation.addMessage(ToolCallMessage(
                         content=full_text,
                         tool_call_id=tc.tool_call_id,
@@ -238,15 +235,15 @@ class AgentRuntime:
                         arguments=tc.arguments,
                     ))
                 # select_skill special-case
-                for tc in tool_calls:
+                for tc in tool_calls[:per_turn_cap]:
                     if tc.tool_name == "select_skill":
                         self._handleSelectSkill(session_id, tc, conversation)
                 # Emit tool call events to the stream
-                for tc in tool_calls:
+                for tc in tool_calls[:per_turn_cap]:
                     if tc.tool_name != "select_skill":
                         on_event(ToolCallEvent(tool_call_id=tc.tool_call_id, tool_name=tc.tool_name, arguments=tc.arguments))
                 # Execute tools (skip select_skill)
-                for tc in tool_calls:
+                for tc in tool_calls[:per_turn_cap]:
                     if tc.tool_name == "select_skill":
                         continue
                     on_event(StatusEvent(status="Calling Tool"))
@@ -272,12 +269,6 @@ class AgentRuntime:
             self._context_builder.setSelectedSkill(None)
             on_event(StatusEvent(status="Idle"))
             return full_text
-
-        error_msg = f"Agent loop exceeded max_tool_iterations ({max_iterations})"
-        conversation.addMessage(AssistantMessage(content=f"[Error] {error_msg}"))
-        self._touchAndPersist(session, session_id)
-        on_event(StatusEvent(status="Idle"))
-        return error_msg
 
     def _handleSelectSkill(self, session_id: str, tc: ToolCall, conversation) -> None:
         """Handle select_skill tool call: load skill context, record usage."""

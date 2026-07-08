@@ -34,6 +34,7 @@ class ApprovalManager:
         # writes to the workspace or runs a command goes through approval.
         approved_direct = [
             "echo", "get_workspace", "select_skill",
+            "current_time", "list_dir",
             "read_file", "search_file", "create_download",
         ]
         return tool_name not in approved_direct
