@@ -794,3 +794,69 @@ SJTUClaw 改为 Workspace First 工作模式：每个 Session 在创建时绑定
 - `prompts/webserver.md`（工具名）
 - `tests/test_step8_tools.py`（新增）
 - `doc/api-reference-step8.md`、`doc/architecture-step8.md`（刷新）
+
+---
+
+## 分支整理：ui 分支保留 cli/webgui，master 删除（commit 5ee5df7）
+
+### 背景
+审计 README 后，按用户要求把 UI 层从 master 剥离：新建 `ui` 分支保留 `app/cli/`（TUI）与 `app/webgui/`（WebGUI）待后续修改；master 删除它们，成为纯核心。
+
+### 做法
+- `git branch ui`（于 76ec6a7，保留 cli+webgui 完整）。
+- 把核心运行时桥接 `app/cli/runtime/__init__.py` 迁到 `app/runtime/__init__.py`（更新 docstring，去掉 CLI/Textual 措辞）。
+- 更新 `app/webserver/main.py`、`app/webserver/server.py` 引用 `app.runtime`。
+- 删除 `app/cli/`、`app/webgui/`、`Main.py`（已失效旧 CLI 入口，导入已删除符号）、顶层空 `cli/`。
+- `app/webserver/server.py` 改为纯 API（移除 index.html 静态服务、SPA fallback、`/static` 挂载；`/` 返回 JSON 信息）。
+
+### 验收
+- `py_compile` + `from app.runtime import ...` 通过；`buildRuntime()` 注册 12 工具；`tests.test_step8_tools` 28/28 通过。
+- 无残留 `app.cli`/`app.webgui`/`from Main` 引用。
+
+---
+
+## Step 5 缺失功能补齐（commit 4137e7d）
+
+### 缺口与实现（README §5.3/§5.4/§5.7/§5.8）
+- **只读工具**：新增 `current_time`（ISO 8601 当前时间）、`list_dir`（列 workspace 目录条目，默认根，经 PathResolver 沙箱）。Step 5 现满足"至少 3 个只读 tool"。
+- **safety_level 字段**：`ToolDefinition` 新增 `safety_level`（`read_only`/`write`/`shell`，默认 read_only）；写工具标 `write`、shell 工具标 `shell`。
+- **参数校验**：`ToolExecutor` 执行前按 tool schema 校验 `required` + 基本类型，失败返回明确错误 ToolResult（不盲信模型输出，README §5.3.3/§5.7.4）。无新增依赖。
+- **迭代上限修正（README §5.8）**：移除总迭代上限 `max_tool_iterations`，改为 `while True`（直到 final）；单轮 tool 批量上限 `max_tool_calls_per_turn`（默认 5，`response.tool_calls[:per_turn_cap]`）。`RuntimeConfig`/`runtime.json`/`ConfigRouter` 同步改名；新增可追踪 `config/runtime.example.json`。
+
+### 验收
+- `tests/test_step5_tools.py` 9/9：current_time、list_dir（根/子目录/穿越拒绝）、参数校验（缺 required/类型错/合法通过）、per_turn_cap 配置。
+- 集成：14 工具注册；safety_level 分类正确；`current_time`/`list_dir` 免审批、`create_file` 需审批。
+
+### 修改/新增文件
+- `agent/tools/ToolDefinition.py`（safety_level）
+- `agent/tools/WorkspaceTools.py`（current_time、list_dir、各工具 safety_level）
+- `agent/tools/ToolExecutor.py`（参数校验）
+- `agent/context/RuntimeConfig.py`、`config/runtime.json`、`config/runtime.example.json`、`gateway/ConfigRouter.py`（max_tool_calls_per_turn）
+- `agent/runtime/AgentRuntime.py`（while True + per-turn cap）
+- `agent/approval/ApprovalManager.py`、`app/runtime/__init__.py`（注册新工具 + 白名单）
+- `tests/test_step5_tools.py`（新增）
+
+---
+
+## Step 8 缺失功能补齐（commit 0fc152b）
+
+### 缺口与实现（README §8.4/§8.5/§8.6）
+- **Download API**：新增共享 `DownloadRegistry`（`gateway/DownloadRegistry.py`），`DownloadTool` 改为注入该 registry（不再用私有 dict）；Gateway 新增 `GET /downloads`、`GET /downloads/{id}`（`gateway/DownloadRouter.py`），可真正下载 `create_download` 注册的 workspace 文件。
+- **Approval API**：Gateway 新增 `GET /approvals`、`GET /approvals/{id}`、`POST /approvals/{id}/approve`、`POST /approvals/{id}/reject`（`gateway/ApprovalRouter.py`）。Gateway 只展示/收集决定，不执行 tool。
+- **Approval Timeout**：`ApprovalManager` 新增 `expireDue()`（懒过期，默认 300s），在 `listAll`/`listPending`/`get` 前触发，把超时 pending 置 `expired`。
+- **Reject reason**：`ApprovalRequest` 新增 `reason` 字段（toDict/fromDict 同步）；`ApprovalManager.reject(id, reason="")`、Approval API reject 接收 `{reason}`；CLI 拒绝也记录原因。
+- **接线**：`DownloadRegistry` 为 runtime 单例（`getDownloadRegistry()`），webserver 把 `download_registry` + `approval_manager` 传入 `createGatewayApp`。
+
+### 验收
+- `tests/test_step8_gateway.py` 9/9：approval list/empty、reject-with-reason、approve、404、timeout 过期、download 经 registry 下载、404、list、`DownloadTool` 注册后可经 Gateway 下载。
+- 全量 `tests.test_step8_gateway + test_step8_tools + test_step5_tools` 46/46 通过。
+- 完整 webserver app OpenAPI 含 `/approvals` ×4、`/downloads` ×2、`/attachments`、`/sessions`、`/config/*`、`/workspace/validate`、`/chat`、`/health`。
+- 注：网关非交互模式审批仍为"记录 pending 后照常执行"（不挂起，符合 README §8.6）；真正的"执行前阻塞-恢复"异步模式留作后续。
+
+### 修改/新增文件
+- `gateway/DownloadRegistry.py`、`gateway/DownloadRouter.py`、`gateway/ApprovalRouter.py`（新增）
+- `gateway/GatewayServer.py`（挂载两路由 + 新参数）
+- `agent/approval/ApprovalRequest.py`（reason）、`ApprovalStore.py`（listAll）、`ApprovalManager.py`（timeout/reject reason/expireDue/listAll）
+- `agent/tools/WorkspaceTools.py`（DownloadTool 注入 registry，移除未用 uuid 导入）
+- `app/runtime/__init__.py`（DownloadRegistry 单例 + getter + 注入）、`app/webserver/server.py`（传 download_registry/approval_manager）
+- `tests/test_step8_gateway.py`（新增）、`tests/test_step8_tools.py`（适配 DownloadTool 新签名）
