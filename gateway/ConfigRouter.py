@@ -31,7 +31,7 @@ class ModelsConfig(BaseModel):
 class RuntimeConfigPayload(BaseModel):
     context_compaction_threshold: int = 4000
     keep_recent_turns: int = 8
-    max_tool_iterations: int = 10
+    max_tool_calls_per_turn: int = 5
 
 
 class PersonalizeConfig(BaseModel):

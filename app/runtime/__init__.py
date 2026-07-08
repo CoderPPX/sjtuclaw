@@ -25,9 +25,11 @@ from agent.tools.ToolResult import ToolResult
 from agent.tools.WorkspaceTools import (
     CopyAttachmentTool,
     CreateFileTool,
+    CurrentTimeTool,
     DownloadTool,
     EditFileTool,
     GetWorkspaceTool,
+    ListDirTool,
     NewShellTool,
     OverwriteFileTool,
     ReadFileTool,
@@ -107,6 +109,8 @@ def buildRuntime() -> None:
     _tool_registry = ToolRegistry()
     _tool_registry.register(EchoTool())
     _tool_registry.register(GetWorkspaceTool(_workspace_manager))
+    _tool_registry.register(CurrentTimeTool())
+    _tool_registry.register(ListDirTool(_workspace_manager))
     _tool_registry.register(ReadFileTool(_workspace_manager))
     _tool_registry.register(CreateFileTool(_workspace_manager))
     _tool_registry.register(OverwriteFileTool(_workspace_manager))

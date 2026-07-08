@@ -1,0 +1,5 @@
+{
+  "context_compaction_threshold": 4000,
+  "keep_recent_turns": 8,
+  "max_tool_calls_per_turn": 5
+}

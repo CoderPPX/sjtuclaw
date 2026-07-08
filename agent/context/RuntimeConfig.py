@@ -48,12 +48,12 @@ class RuntimeConfig:
             )
         self._keep_recent_turns = keep
 
-        max_iter = data.get("max_tool_iterations", 10)
-        if not isinstance(max_iter, int) or max_iter < 1:
+        max_per_turn = data.get("max_tool_calls_per_turn", 5)
+        if not isinstance(max_per_turn, int) or max_per_turn < 1:
             raise RuntimeConfigError(
-                f"'max_tool_iterations' must be a positive integer"
+                "'max_tool_calls_per_turn' must be a positive integer"
             )
-        self._max_tool_iterations = max_iter
+        self._max_tool_calls_per_turn = max_per_turn
 
     def reload(self) -> None:
         """Re-read config/runtime.json from disk (used by Settings)."""
@@ -68,5 +68,10 @@ class RuntimeConfig:
         return self._keep_recent_turns
 
     @property
-    def max_tool_iterations(self) -> int:
-        return self._max_tool_iterations
+    def max_tool_calls_per_turn(self) -> int:
+        """Max tool calls executed per single LLM turn (README §5.8: default 5).
+
+        The agent loop has no total iteration cap; only the per-turn batch is
+        bounded.
+        """
+        return self._max_tool_calls_per_turn
