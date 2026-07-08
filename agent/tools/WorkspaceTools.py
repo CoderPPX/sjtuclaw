@@ -18,7 +18,6 @@ import os
 import re
 import shutil
 import subprocess
-import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,6 +31,7 @@ from agent.workspace.PathResolver import PathResolverError
 
 if TYPE_CHECKING:
     from gateway.AttachmentStore import AttachmentStore
+    from gateway.DownloadRegistry import DownloadRegistry
 
 
 _SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "dist",
@@ -753,11 +753,11 @@ class CopyAttachmentTool(Tool):
 
 
 class DownloadTool(Tool):
-    """Register a workspace file for download."""
+    """Register a workspace file for download via the Gateway."""
 
-    def __init__(self, workspace_manager: WorkspaceManager) -> None:
+    def __init__(self, workspace_manager: WorkspaceManager, download_registry: "DownloadRegistry") -> None:
         self._wm: WorkspaceManager = workspace_manager
-        self._downloads: dict[str, Path] = {}
+        self._registry: DownloadRegistry = download_registry
 
     @property
     def definition(self) -> ToolDefinition:
@@ -786,8 +786,7 @@ class DownloadTool(Tool):
             return _err(tool_call, "create_download", str(e))
         if not resolved.exists():
             return _err(tool_call, "create_download", f"File not found: {path_str}")
-        download_id = str(uuid.uuid4())
-        self._downloads[download_id] = resolved
+        download_id = self._registry.register(resolved)
         return ToolResult(
             tool_call_id=tool_call.tool_call_id,
             tool_name="create_download",

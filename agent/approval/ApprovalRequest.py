@@ -15,6 +15,7 @@ class ApprovalRequest:
         approval_id: str | None = None,
         status: str = "pending",
         created_at: datetime | None = None,
+        reason: str = "",
     ) -> None:
         self._approval_id: str = approval_id or str(uuid.uuid4())
         self._session_id: str = session_id
@@ -23,6 +24,7 @@ class ApprovalRequest:
         self._arguments: dict[str, Any] = arguments
         self._status: str = status  # pending, approved, rejected, expired
         self._created_at: datetime = created_at or datetime.now(timezone.utc)
+        self._reason: str = reason
 
     @property
     def approval_id(self) -> str:
@@ -56,6 +58,15 @@ class ApprovalRequest:
     def created_at(self) -> datetime:
         return self._created_at
 
+    @property
+    def reason(self) -> str:
+        """User-supplied reason (e.g. rejection rationale). Empty by default."""
+        return self._reason
+
+    @reason.setter
+    def reason(self, value: str) -> None:
+        self._reason = value
+
     def toDict(self) -> dict[str, Any]:
         return {
             "approval_id": self._approval_id,
@@ -65,6 +76,7 @@ class ApprovalRequest:
             "arguments": self._arguments,
             "status": self._status,
             "created_at": self._created_at.isoformat(),
+            "reason": self._reason,
         }
 
     @classmethod
@@ -77,4 +89,5 @@ class ApprovalRequest:
             arguments=data.get("arguments", {}),
             status=data.get("status", "pending"),
             created_at=datetime.fromisoformat(data["created_at"]) if "created_at" in data else None,
+            reason=data.get("reason", ""),
         )

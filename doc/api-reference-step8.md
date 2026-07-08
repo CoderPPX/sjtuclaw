@@ -153,3 +153,30 @@ Tool name: `create_download` -- register a workspace file for download (no appro
 | `/approval list` | list pending approvals |
 | `/approval approve <id>` | approve |
 | `/approval reject <id>` | reject |
+
+## Gateway HTTP API (Step 8)
+
+### Download
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/downloads` | list registered downloads (`[{download_id, filename, path}]`) |
+| GET | `/downloads/{download_id}` | download a file registered via `create_download` (404 if unknown/missing) |
+
+Files are registered by the `create_download` tool into a shared
+`DownloadRegistry` (runtime singleton); the Gateway only serves ids the runtime
+registered, never arbitrary paths.
+
+### Approval
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/approvals` | list all approvals (pending/approved/rejected/expired) |
+| GET | `/approvals/{id}` | get one approval |
+| POST | `/approvals/{id}/approve` | approve |
+| POST | `/approvals/{id}/reject` | reject; body `{"reason": "..."}` |
+
+`ApprovalRequest` carries a `reason` field (set on reject). Pending approvals
+older than `ApprovalManager.timeout_seconds` (default 300s) are lazily marked
+`expired` when listed/queried. The Gateway only displays approvals and records
+the user's decision; it never executes tools.

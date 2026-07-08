@@ -42,6 +42,7 @@ from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
+from gateway.DownloadRegistry import DownloadRegistry
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.ChatService import ChatService
 from agent.scheduler.SchedulerManager import SchedulerManager
@@ -67,6 +68,7 @@ _workspace_manager: WorkspaceManager | None = None
 _shell_manager: ShellManager | None = None
 _attachment_store: AttachmentStore | None = None
 _attachment_index: AttachmentIndex | None = None
+_download_registry: DownloadRegistry | None = None
 _approval_manager: ApprovalManager | None = None
 _chat_service: ChatService | None = None
 _scheduler_manager: SchedulerManager | None = None
@@ -79,7 +81,7 @@ _model_name: str = ""
 def buildRuntime() -> None:
     """Initialize all runtime components once."""
     global _runtime, _session_manager, _memory_store, _skill_registry
-    global _workspace_manager, _shell_manager, _attachment_store, _attachment_index
+    global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry
     global _approval_manager, _chat_service, _scheduler_manager
     global _tool_registry, _model_name, _context_builder, _runtime_config
 
@@ -101,6 +103,7 @@ def buildRuntime() -> None:
     _shell_manager = ShellManager()
     _attachment_store = AttachmentStore()
     _attachment_index = AttachmentIndex(_attachment_store)
+    _download_registry = DownloadRegistry()
     _approval_manager = ApprovalManager()
     # Web/Gateway mode: non-interactive (async pending). Approvals are
     # recorded (viewable via the /approvals API) and don't block the request.
@@ -119,7 +122,7 @@ def buildRuntime() -> None:
     _tool_registry.register(NewShellTool(_workspace_manager, _shell_manager))
     _tool_registry.register(RunCommandTool(_workspace_manager, _shell_manager))
     _tool_registry.register(CopyAttachmentTool(_workspace_manager, _attachment_store))
-    _tool_registry.register(DownloadTool(_workspace_manager))
+    _tool_registry.register(DownloadTool(_workspace_manager, _download_registry))
 
     _skill_registry = SkillRegistry()
     cb.setSkillRegistry(_skill_registry)
@@ -174,6 +177,10 @@ def getAttachmentStore() -> AttachmentStore:
 def getAttachmentIndex() -> AttachmentIndex:
     assert _attachment_index is not None
     return _attachment_index
+
+def getDownloadRegistry() -> DownloadRegistry:
+    assert _download_registry is not None
+    return _download_registry
 
 def getApprovalManager() -> ApprovalManager:
     assert _approval_manager is not None
