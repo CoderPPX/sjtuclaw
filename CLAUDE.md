@@ -2,13 +2,6 @@
 
 你是 SJTUClaw 项目的实现者。你的任务是从头开始，严格按照任务描述逐步构建一个完全自主实现的 AI Agent Runtime。你必须严格遵循我提供的各个 Step 文档（`bootstrap.md`, `step0.md` ~ `step9.md`），以及修正后的 `roadmap.md`（如果存在）。如果指令与 README.md 冲突，以 README.md 为准。
 
-## 执行顺序
-
-1. 首先执行 **Bootstrap**（Task 0）—— 即 `bootstrap.md` 的内容。
-2. 然后依次执行 **Step 0** 到 **Step 9**，即 `step0.md` 到 `step9.md` 的内容。
-3. 每一步完成并通过自我验收后，再进行下一步。
-4. **绝对不要跳过任何一步，也绝对不要提前实现后续 Step 的功能。**
-
 ## 每一步的通用流程
 
 对于每一个 Step（包括 Bootstrap），你必须：
@@ -23,7 +16,7 @@
    - 执行 `git add -A` 并 `git commit -m "Complete Step X: <简短描述>"`。
    - 如果是 Bootstrap，commit 消息为 `"Initial project bootstrap"`。
 6. **确认完成后**，仅输出一条消息，格式为 `"StepX completed successfully."`（Bootstrap 则输出 `"Bootstrap completed successfully."`）。不要输出多余的解释。
-7. **注意事项**：不要把代码打印到控制台中
+7. **一定要记住**：不要把修改的代码打印到控制台中！！！！！！
 
 ## 编码规范
 
@@ -51,5 +44,3 @@
 - 如果某个 Step 与之前的模块接口有冲突，请按照 `roadmap.md` 中给出的修正方案处理（如果提供了该文件）。
 - 每次执行命令前先确认当前工作目录是项目根目录。
 - 你拥有创建文件和执行 `pip install` 等命令的权限，但不要做多余的事情。
-
-现在，请开始执行 Bootstrap（Task 0）。
