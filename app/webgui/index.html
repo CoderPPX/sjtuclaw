@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SJTUClaw</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+/* ── Tokens ──────────────────────────────────────────────────────── */
+/* "Workbench" — the default dark theme: a tinted instrument console. */
+:root {
+  --ink: #0e1518; --panel: #131c20; --panel-2: #18242a; --line: #243239;
+  --muted: #8a9a9e; --muted-2: #5f6f73;
+  --paper: #f3ece0; --paper-2:#ece3d3; --paper-ink:#1b2426; --paper-mute:#6b6357; --paper-line:#ddd2bf;
+  --petrol: #2f8f86; --petrol-2: #1f6b64; --petrol-soft:#163a37;
+  --ember: #c2553a; --ember-soft:#3a1f1a;
+  --bg: var(--ink); --fg: #cdd8db;
+  --theme-name: "Workbench";
+}
+/* "Atelier" — the light theme: warm drafting-paper console, same petrol. */
+[data-theme="light"] {
+  --ink: #f4f1ea; --panel: #ffffff; --panel-2: #efeae0; --line: #d8d2c4;
+  --muted: #6b6357; --muted-2: #9a9183;
+  --paper: #ffffff; --paper-2: #f1ece2; --paper-ink:#1b2426; --paper-mute:#6b6357; --paper-line:#e0d9ca;
+  --petrol: #1f7a72; --petrol-2: #155f58; --petrol-soft:#d4ece9;
+  --ember: #b14a30; --ember-soft:#f6e0d8;
+  --bg: var(--ink); --fg: #2b3336;
+  --theme-name: "Atelier";
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+html, body { height:100%; width:100%; }
+body {
+  font-family:"IBM Plex Sans",-apple-system,sans-serif;
+  background:var(--bg); color:var(--fg); overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+#root { display:flex; height:100%; width:100%; overflow:hidden; }
+::selection { background:var(--petrol); color:var(--paper); }
+:focus-visible { outline:2px solid var(--petrol); outline-offset:2px; }
+
+/* ── Sidebar ─────────────────────────────────────────────────────── */
+.sidebar {
+  width:248px; flex-shrink:0; background:var(--ink);
+  border-right:1px solid var(--line); display:flex; flex-direction:column;
+}
+.brand { padding:22px 20px 18px; display:flex; align-items:baseline; gap:10px; border-bottom:1px solid var(--line); }
+.brand-mark { font-family:"IBM Plex Mono",monospace; font-weight:600; font-size:13px; color:var(--petrol); letter-spacing:.04em; }
+.brand-mark::before { content:"◢◤"; margin-right:4px; color:var(--petrol); }
+.brand-name { font-family:"IBM Plex Sans",sans-serif; font-weight:600; font-size:17px; color:var(--paper); letter-spacing:-.01em; }
+
+.side-top { padding:8px 10px 4px; display:flex; flex-direction:column; gap:4px; border-bottom:1px solid var(--line); }
+.side-btn {
+  background:transparent; border:none; cursor:pointer;
+  color:var(--muted); font-family:"IBM Plex Sans",sans-serif; font-size:12.5px;
+  padding:8px 10px; text-align:left; border-radius:3px; width:100%;
+}
+.side-btn:hover { background:var(--panel); color:var(--paper); }
+.side-btn.settings { display:flex; align-items:center; gap:8px; }
+.side-btn.settings::before { content:"⚙"; font-size:14px; }
+.side-btn.new-sess { border:1px dashed var(--line); margin:2px 8px 8px; width:auto; }
+.side-btn.new-sess:hover { border-color:var(--petrol); color:var(--petrol); }
+.side-btn.new-sess::before { content:"+ "; font-family:"IBM Plex Mono",monospace; }
+
+.drawer-label {
+  font-family:"IBM Plex Mono",monospace; font-size:10px; letter-spacing:.18em;
+  text-transform:uppercase; color:var(--muted-2); padding:14px 14px 4px; margin-top:auto;
+}
+.session-list { flex:1; overflow-y:auto; padding:0 10px 8px; }
+.session-list::-webkit-scrollbar { width:6px; }
+.session-list::-webkit-scrollbar-thumb { background:var(--line); border-radius:3px; }
+
+.session {
+  position:relative; padding:9px 10px 9px 14px; margin:1px 0;
+  cursor:pointer; border-radius:3px; display:flex; align-items:center; gap:6px;
+}
+.session:hover { background:var(--panel); }
+.session::before {
+  content:""; position:absolute; left:4px; top:9px; bottom:9px; width:2px;
+  background:transparent; border-radius:1px;
+}
+.session.active::before { background:var(--petrol); }
+.session.active { background:var(--panel); }
+.session-title { flex:1; font-size:13.5px; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.session.active .session-title { color:var(--paper); font-weight:500; }
+.session-id { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); }
+
+.more-btn {
+  background:none; border:none; cursor:pointer; color:var(--muted-2);
+  font-size:16px; padding:2px 4px; border-radius:3px; line-height:1; opacity:0; position:relative;
+}
+.session:hover .more-btn { opacity:1; }
+.more-btn:hover { color:var(--paper); background:var(--panel-2); }
+
+.ctx-menu {
+  position:fixed; background:var(--panel); border:1px solid var(--line); border-radius:4px;
+  padding:2px 0; min-width:120px; z-index:200; box-shadow:0 6px 20px rgba(0,0,0,.45);
+  animation: scaleIn .12s ease;
+}
+@keyframes scaleIn { from { transform:scale(.94); opacity:.7; } to { transform:scale(1); opacity:1; } }
+.ctx-item {
+  display:block; width:100%; padding:7px 16px; background:none; border:none; cursor:pointer;
+  color:var(--fg); font-family:"IBM Plex Sans",sans-serif; font-size:13px; text-align:left;
+}
+.ctx-item:hover { background:var(--panel-2); }
+.ctx-item.danger:hover { background:var(--ember-soft); color:#e0a89a; }
+
+/* ── Modal dialogs ───────────────────────────────────────────────── */
+.overlay {
+  position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:300;
+  display:flex; align-items:center; justify-content:center; animation: fadeIn .15s ease;
+}
+@keyframes fadeIn { from { opacity:0; } }
+.dialog {
+  background:var(--panel); border:1px solid var(--line); border-radius:6px;
+  padding:24px; width:380px; max-width:90vw; box-shadow:0 8px 32px rgba(0,0,0,.5);
+}
+.dialog-title { font-family:"IBM Plex Sans",sans-serif; font-size:15px; font-weight:600; color:var(--paper); margin-bottom:14px; }
+.dialog input {
+  width:100%; background:var(--ink); border:1px solid var(--line); color:var(--paper);
+  border-radius:3px; padding:9px 12px; font-family:"IBM Plex Sans",sans-serif; font-size:13px; outline:none;
+}
+.dialog input:focus { border-color:var(--petrol); }
+.dialog-row { display:flex; gap:8px; justify-content:flex-end; margin-top:16px; }
+.dialog-row button {
+  padding:7px 18px; border-radius:3px; border:none; font-family:"IBM Plex Sans",sans-serif; font-size:12.5px; cursor:pointer;
+}
+.dialog-confirm { background:var(--petrol); color:var(--paper); }
+.dialog-confirm:hover:not(:disabled) { background:var(--petrol-2); }
+.dialog-confirm:disabled { opacity:.5; cursor:not-allowed; }
+.dialog-cancel { background:transparent; color:var(--muted); border:1px solid var(--line)!important; }
+.dialog-cancel:hover { color:var(--paper); }
+
+/* ── Settings dialog (wide, tabbed) ──────────────────────────────── */
+.settings-overlay { z-index:350; }
+.settings-dialog {
+  background:var(--panel); border:1px solid var(--line); border-radius:6px;
+  width:720px; max-width:94vw; max-height:84vh; display:flex; flex-direction:column;
+  box-shadow:0 12px 48px rgba(0,0,0,.5); overflow:hidden;
+}
+.settings-head {
+  display:flex; align-items:center; justify-content:space-between;
+  padding:18px 22px; border-bottom:1px solid var(--line);
+}
+.settings-head .title { font-family:"IBM Plex Sans",sans-serif; font-size:15px; font-weight:600; color:var(--paper); }
+.settings-head .close { background:none; border:none; color:var(--muted); font-size:20px; cursor:pointer; padding:2px 6px; border-radius:3px; }
+.settings-head .close:hover { color:var(--ember); background:var(--panel-2); }
+.settings-body { display:flex; flex:1; min-height:0; }
+.settings-tabs {
+  width:160px; flex-shrink:0; border-right:1px solid var(--line);
+  padding:10px 8px; display:flex; flex-direction:column; gap:2px; background:var(--ink);
+}
+.settings-tab {
+  background:none; border:none; cursor:pointer; text-align:left;
+  padding:9px 12px; border-radius:3px; color:var(--muted);
+  font-family:"IBM Plex Sans",sans-serif; font-size:13px; position:relative;
+}
+.settings-tab:hover { background:var(--panel); color:var(--fg); }
+.settings-tab.active { background:var(--panel); color:var(--paper); font-weight:500; }
+.settings-tab.active::before { content:""; position:absolute; left:3px; top:9px; bottom:9px; width:2px; background:var(--petrol); border-radius:1px; }
+.settings-tab .tab-num { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); margin-right:8px; }
+.settings-content { flex:1; overflow-y:auto; padding:22px 26px; }
+.settings-section-label { font-family:"IBM Plex Mono",monospace; font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted-2); margin-bottom:14px; }
+.settings-field { margin-bottom:16px; }
+.settings-field label { display:block; font-size:12px; color:var(--muted); margin-bottom:5px; font-family:"IBM Plex Sans",sans-serif; }
+.settings-field input, .settings-field select, .settings-field textarea {
+  width:100%; background:var(--ink); border:1px solid var(--line); color:var(--paper);
+  border-radius:3px; padding:8px 11px; font-family:"IBM Plex Sans",sans-serif; font-size:13px; outline:none;
+}
+.settings-field textarea { font-family:"IBM Plex Mono",monospace; font-size:12.5px; min-height:140px; resize:vertical; line-height:1.5; }
+.settings-field input:focus, .settings-field select:focus, .settings-field textarea:focus { border-color:var(--petrol); }
+.settings-row { display:flex; gap:12px; }
+.settings-row .settings-field { flex:1; }
+.settings-save-row { display:flex; gap:10px; justify-content:flex-end; margin-top:8px; padding-top:14px; border-top:1px solid var(--line); }
+.settings-note { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; color:var(--muted-2); line-height:1.5; margin-top:4px; }
+.model-row {
+  display:flex; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--line);
+  border-radius:3px; margin-bottom:8px; background:var(--ink);
+}
+.model-row.default { border-left:2px solid var(--petrol); }
+.model-badge { font-family:"IBM Plex Mono",monospace; font-size:10px; padding:2px 7px; border-radius:2px; text-transform:uppercase; letter-spacing:.06em; }
+.model-badge.anthropic { background:var(--petrol-soft); color:var(--petrol); }
+.model-badge.openai { background:var(--ember-soft); color:var(--ember); }
+.model-name { font-size:13px; color:var(--paper); font-weight:500; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.model-url { font-family:"IBM Plex Mono",monospace; font-size:10.5px; color:var(--muted-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:200px; }
+.model-key { font-family:"IBM Plex Mono",monospace; font-size:10.5px; color:var(--muted); }
+.model-del { background:none; border:1px solid var(--line); color:var(--muted); cursor:pointer; border-radius:3px; padding:3px 9px; font-size:12px; }
+.model-del:hover { color:var(--ember); border-color:var(--ember); }
+.model-default-btn { background:none; border:1px solid var(--line); color:var(--muted); cursor:pointer; border-radius:3px; padding:3px 9px; font-size:11px; font-family:"IBM Plex Mono",monospace; }
+.model-default-btn.is-default { color:var(--petrol); border-color:var(--petrol); }
+.add-model-form { border:1px dashed var(--line); border-radius:3px; padding:14px; margin-top:10px; }
+.theme-card {
+  border:1px solid var(--line); border-radius:4px; padding:14px; cursor:pointer; flex:1; transition:border-color .15s;
+}
+.theme-card:hover { border-color:var(--petrol); }
+.theme-card.active { border-color:var(--petrol); box-shadow:0 0 0 1px var(--petrol); }
+.theme-swatch { display:flex; gap:3px; margin-bottom:8px; }
+.theme-swatch span { width:24px; height:24px; border-radius:3px; border:1px solid var(--line); }
+.theme-card .tname { font-size:13px; color:var(--paper); font-weight:500; margin-bottom:2px; }
+.theme-card .tdesc { font-size:11px; color:var(--muted-2); }
+
+/* ── Main ─────────────────────────────────────────────────────────── */
+.main { flex:1; display:flex; flex-direction:column; min-width:0; }
+.topbar { height:52px; flex-shrink:0; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; padding:0 24px; background:var(--ink); }
+.topbar-title { font-family:"IBM Plex Sans",sans-serif; font-size:14px; color:var(--paper); font-weight:500; }
+.topbar-title .muted { color:var(--muted-2); font-weight:400; }
+.status { display:flex; align-items:center; gap:8px; font-family:"IBM Plex Mono",monospace; font-size:11px; color:var(--muted); letter-spacing:.04em; }
+.status-dot { width:7px; height:7px; border-radius:50%; background:var(--muted-2); }
+.status.working .status-dot { background:var(--petrol); animation:pulse 1.2s ease-in-out infinite; }
+.status.error .status-dot { background:var(--ember); }
+.status.working { color:var(--petrol); }
+.status.error { color:var(--ember); }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+
+/* ── Conversation ─────────────────────────────────────────────────── */
+.conversation { flex:1; overflow-y:auto; padding:28px 0 28px; position:relative; }
+.conversation::-webkit-scrollbar { width:8px; }
+.conversation::-webkit-scrollbar-thumb { background:var(--line); border-radius:4px; }
+
+.step { display:flex; align-items:flex-start; padding:0 28px; margin-bottom:14px; animation:rise .25s ease both; }
+@keyframes rise { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+.gutter { width:22px; flex-shrink:0; position:relative; display:flex; justify-content:center; padding-top:5px; }
+.gutter::before { content:""; position:absolute; top:0; bottom:-28px; left:50%; width:1px; background:var(--line); transform:translateX(-.5px); }
+.step:last-child .gutter::before { bottom:50%; }
+.step:first-child .gutter::before { top:-28px; }
+.node { position:relative; z-index:1; width:9px; height:9px; background:var(--ink); border:1.5px solid var(--muted-2); border-radius:50%; }
+.step-user .node { border-color:var(--petrol); border-style:dashed; width:7px; height:7px; }
+.step-assistant .node { background:var(--petrol); border-color:var(--petrol); }
+.step-tool_call .node { background:var(--ink); border:1.5px solid var(--petrol); border-radius:1px; transform:rotate(45deg); width:7px; height:7px; }
+.step-tool_result .node { background:var(--muted-2); border-color:var(--muted-2); width:6px; height:6px; }
+.step-error .node { background:var(--ember); border-color:var(--ember); width:0; height:0; border-left:5px solid transparent; border-right:5px solid transparent; border-bottom:8px solid var(--ember); border-radius:0; }
+.step-pending .node { background:var(--petrol); border-color:var(--petrol); animation:pulse 1.2s ease-in-out infinite; }
+.step-streaming .node { background:var(--petrol); border-color:var(--petrol); animation:pulse 0.8s ease-in-out infinite; }
+
+.step-body { flex:1; min-width:0; padding-left:16px; padding-top:1px; }
+.step-user .step-body { padding-top:2px; }
+
+/* ── Message types ────────────────────────────────────────────────── */
+.user-prompt { font-family:"IBM Plex Sans",sans-serif; font-size:13.5px; color:var(--muted); line-height:1.55; }
+.user-prompt::before { content:"you"; font-family:"IBM Plex Mono",monospace; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:var(--petrol); margin-right:8px; }
+
+.paper { background:var(--paper); color:var(--paper-ink); border-radius:2px; padding:18px 22px 16px; max-width:680px; box-shadow:0 1px 0 var(--paper-2),0 8px 24px -12px rgba(0,0,0,.5); position:relative; }
+.paper::before { content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--petrol); border-radius:2px 0 0 2px; }
+.paper-meta { font-family:"IBM Plex Mono",monospace; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:var(--paper-mute); margin-bottom:8px; }
+.paper-body { font-family:"IBM Plex Serif",Georgia,serif; font-size:15px; line-height:1.68; color:var(--paper-ink); }
+.paper-body p { margin:0 0 .8em; }
+.paper-body p:last-child { margin-bottom:0; }
+.paper-body strong { font-weight:600; }
+.paper-body ul,.paper-body ol { margin:0 0 .8em 1.2em; }
+.paper-body li { margin:.2em 0; }
+.paper-body h1,.paper-body h2,.paper-body h3 { font-family:"IBM Plex Sans",sans-serif; font-weight:600; margin:1em 0 .4em; line-height:1.3; }
+.paper-body h1 { font-size:19px; } .paper-body h2 { font-size:16px; } .paper-body h3 { font-size:14px; }
+.paper-body code { font-family:"IBM Plex Mono",monospace; font-size:12.5px; background:var(--paper-2); padding:1px 5px; border-radius:2px; }
+.paper-body pre { font-family:"IBM Plex Mono",monospace; font-size:12.5px; background:var(--paper-ink); color:#d8d2c4; padding:12px 14px; border-radius:3px; overflow-x:auto; margin:0 0 .8em; line-height:1.5; }
+.paper-body pre code { background:none; padding:0; color:inherit; font-size:inherit; }
+.paper-body blockquote { border-left:2px solid var(--paper-line); padding-left:14px; color:var(--paper-mute); font-style:italic; margin:0 0 .8em; }
+.paper-body a { color:var(--petrol-2); }
+.paper-body table { border-collapse:collapse; margin:0 0 .8em; font-family:"IBM Plex Sans",sans-serif; font-size:13px; }
+.paper-body th,.paper-body td { border:1px solid var(--paper-line); padding:5px 9px; text-align:left; }
+.paper-body th { background:var(--paper-2); font-weight:600; }
+.streaming-cursor { display:inline-block; width:7px; height:15px; background:var(--petrol); margin-left:1px; vertical-align:text-bottom; animation:blink .6s infinite; }
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+
+.tool-chip { font-family:"IBM Plex Mono",monospace; font-size:12px; background:var(--panel); border:1px solid var(--line); border-left:2px solid var(--petrol); border-radius:2px; padding:7px 11px; color:var(--fg); max-width:620px; display:flex; align-items:baseline; gap:8px; }
+.tool-chip .tool-tag { font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--petrol); }
+.tool-chip .tool-name { color:var(--paper); font-weight:500; }
+.tool-chip .tool-args { color:var(--muted); white-space:pre-wrap; word-break:break-word; }
+.observation { font-family:"IBM Plex Mono",monospace; font-size:11.5px; background:var(--panel-2); border-radius:2px; padding:9px 12px; color:var(--muted); max-width:620px; white-space:pre-wrap; word-break:break-word; line-height:1.5; max-height:220px; overflow-y:auto; border-left:2px solid var(--muted-2); }
+.observation.error { border-left-color:var(--ember); color:#d89a8a; }
+.observation-label { font-family:"IBM Plex Mono",monospace; font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--muted-2); margin-bottom:3px; }
+.error-card { background:var(--ember-soft); border-left:2px solid var(--ember); border-radius:2px; padding:10px 14px; color:#e0a89a; font-family:"IBM Plex Sans",sans-serif; font-size:13px; line-height:1.5; max-width:620px; }
+.error-card .err-label { font-family:"IBM Plex Mono",monospace; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:var(--ember); display:block; margin-bottom:3px; }
+.uploaded { font-family:"IBM Plex Sans",sans-serif; font-size:13px; color:var(--petrol); padding:2px 0; }
+.uploaded::before { content:"📎 Uploaded: "; font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted); letter-spacing:.06em; }
+
+/* ── Drop zone overlay ───────────────────────────────────────────── */
+.drop-zone {
+  position:absolute; inset:0; background:rgba(14,21,24,.85); border:2px dashed var(--petrol);
+  display:flex; align-items:center; justify-content:center;
+  color:var(--petrol); font-family:"IBM Plex Sans",sans-serif; font-size:22px;
+  z-index:50; pointer-events:none; transition:opacity .2s; opacity:0;
+}
+.drop-zone.active { opacity:1; }
+
+/* ── Upload progress ─────────────────────────────────────────────── */
+.upload-progress {
+  width:100%; height:4px; background:var(--line); border-radius:2px; margin:6px 0; overflow:hidden;
+}
+.upload-progress-fill {
+  height:100%; background:var(--petrol); border-radius:2px;
+  transition:width .3s;
+}
+
+/* ── Composer ─────────────────────────────────────────────────────── */
+.composer { flex-shrink:0; border-top:1px solid var(--line); background:var(--ink); padding:12px 24px 16px; }
+.attachments { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; min-height:0; }
+.attach-tag { font-family:"IBM Plex Mono",monospace; font-size:10.5px; background:var(--panel); border:1px solid var(--line); border-radius:2px; padding:3px 8px; color:var(--muted); display:flex; align-items:center; gap:6px; max-width:220px; }
+.attach-tag .at-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.attach-tag .at-size { color:var(--muted-2); }
+.composer-row { display:flex; gap:10px; align-items:flex-end; }
+.composer textarea {
+  flex:1; background:var(--panel); border:1px solid var(--line); color:var(--paper);
+  border-radius:3px; padding:11px 14px; font-family:"IBM Plex Sans",sans-serif;
+  font-size:14px; line-height:1.5; resize:none; height:44px; max-height:160px; outline:none; transition:border-color .15s;
+}
+.composer textarea::placeholder { color:var(--muted-2); }
+.composer textarea:focus { border-color:var(--petrol); }
+.composer textarea:disabled { opacity:.5; }
+.attach-btn { background:none; border:1px solid var(--line); color:var(--muted); cursor:pointer; border-radius:3px; width:44px; height:44px; font-size:16px; display:flex; align-items:center; justify-content:center; transition:border-color .15s,color .15s; position:relative; }
+.attach-btn:hover { border-color:var(--petrol); color:var(--petrol); }
+.attach-btn input { display:none; }
+.send-btn { background:var(--petrol); color:var(--paper); border:none; border-radius:3px; padding:0 22px; height:44px; font-family:"IBM Plex Sans",sans-serif; font-size:13.5px; font-weight:500; cursor:pointer; letter-spacing:.02em; transition:background .15s; white-space:nowrap; }
+.send-btn:hover:not(:disabled) { background:var(--petrol-2); }
+.send-btn:disabled { background:var(--panel); color:var(--muted-2); cursor:not-allowed; }
+.composer-hint { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); margin-top:7px; letter-spacing:.04em; }
+
+/* ── Empty / hero ────────────────────────────────────────────────── */
+.empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:40px; text-align:center; }
+.hero-mark { font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--petrol); letter-spacing:.3em; margin-bottom:18px; }
+.hero-thesis { font-family:"IBM Plex Serif",Georgia,serif; font-size:26px; line-height:1.35; color:var(--paper); max-width:540px; margin-bottom:10px; font-weight:400; }
+.hero-thesis em { font-style:italic; color:var(--petrol); }
+.hero-sub { font-family:"IBM Plex Sans",sans-serif; font-size:13.5px; color:var(--muted); max-width:440px; line-height:1.6; margin-bottom:28px; }
+.empty-mini { font-family:"IBM Plex Sans",sans-serif; font-size:13px; color:var(--muted-2); padding:40px 28px; text-align:center; }
+
+.toast { position:fixed; top:16px; right:16px; background:var(--panel); border:1px solid var(--ember); border-left:3px solid var(--ember); color:#e0a89a; padding:10px 16px; border-radius:3px; font-size:13px; font-family:"IBM Plex Sans",sans-serif; z-index:400; max-width:340px; animation:rise .2s ease; }
+
+/* ── Workspace dialog ────────────────────────────────────────────── */
+.ws-dialog { width:460px; }
+.ws-thesis { font-family:"IBM Plex Serif",Georgia,serif; font-size:15px; color:var(--paper); margin-bottom:16px; line-height:1.4; }
+.ws-input { font-family:"IBM Plex Mono",monospace; font-size:12.5px; }
+.ws-input.ws-valid { border-color:var(--petrol); }
+.ws-input.ws-invalid { border-color:var(--ember); }
+.ws-validation { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; min-height:18px; margin:6px 0 4px; line-height:1.45; }
+.ws-ok { color:var(--petrol); }
+.ws-err { color:#e0a89a; }
+.ws-checking,.ws-hint { color:var(--muted-2); }
+.ws-resolved { color:var(--muted); font-family:"IBM Plex Mono",monospace; font-size:10.5px; }
+
+/* ── Topbar workspace readout (immutable mount-point) ────────────── */
+.topbar { position:relative; }
+.topbar-ws {
+  position:absolute; left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:7px; max-width:48%;
+  font-family:"IBM Plex Mono",monospace; font-size:11.5px;
+  background:var(--panel); border:1px solid var(--line); border-left:2px solid var(--petrol);
+  border-radius:3px; padding:4px 12px; color:var(--muted);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.topbar-ws .ws-glyph { color:var(--petrol); flex-shrink:0; }
+.topbar-ws .ws-path { color:var(--fg); overflow:hidden; text-overflow:ellipsis; }
+
+/* ── Sidebar session workspace hint ──────────────────────────────── */
+.session-meta { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.session-ws { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+@media (prefers-reduced-motion:reduce) {
+  .step,.toast { animation:none; }
+  .status.working .status-dot,.step-pending .node,.step-streaming .node { animation:none; }
+  .streaming-cursor { animation:none; opacity:1; }
+}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback, useReducer } = React;
+// Same-origin relative API base — works whether served by the DesktopApp
+// gateway (port 8765) or the standalone WebServer (port 8000).
+const API = "";
+marked.setOptions({ breaks: true, gfm: true });
+
+const SKILLS = [
+  { name:"course-report", desc:"Draft a course paper or lab report." },
+  { name:"material-summary", desc:"Summarize notes and research material." },
+  { name:"presentation-outline", desc:"Outline a talk or slide deck." },
+];
+
+function fmtSize(n) { if(n<1024)return n+" B"; if(n<1048576)return (n/1024).toFixed(1)+" KB"; return (n/1048576).toFixed(1)+" MB"; }
+function short(id) { return id ? id.slice(0,8) : ""; }
+
+/* ── Streaming SSE parser ────────────────────────────────────────── */
+async function* parseSSE(reader) {
+  const decoder = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = lines.pop() || "";
+    for (const line of lines) {
+      if (line.startsWith("data: ")) {
+        try { yield JSON.parse(line.slice(6)); } catch (e) { /* skip partial */ }
+      }
+    }
+  }
+}
+
+/* ── Message types reducer ───────────────────────────────────────── */
+function msgReducer(msgs, action) {
+  switch (action.type) {
+    case "set": return Array.isArray(action.msgs) ? action.msgs.filter(m => m && m.type) : [];
+    case "add": return action.msg ? [...msgs, action.msg] : msgs;
+    case "widen": { /* streaming: append to last assistant, or start a new one */
+      const next = [...msgs];
+      if (next.length && next[next.length - 1].type === "assistant") {
+        next[next.length - 1] = { ...next[next.length - 1], content: next[next.length - 1].content + (action.text||"") };
+      } else {
+        next.push({ type:"assistant", content: action.text||"" });
+      }
+      return next;
+    }
+    case "add-tool": {
+      const next = [...msgs];
+      // Drop an empty assistant placeholder when the LLM calls a tool with no
+      // preamble text (matches the backend, which stores no AssistantMessage
+      // for an empty turn).
+      if (next.length && next[next.length - 1].type === "assistant" && !(next[next.length - 1].content||"").trim()) {
+        next.pop();
+      }
+      next.push({ type:"tool_call", tool_name:action.tool_name, arguments:action.arguments });
+      return next;
+    }
+    case "add-result": return [...msgs, { type:"tool_result", tool_name:action.tool_name, result:action.result, is_error:!!action.is_error }];
+    case "add-error": return [...msgs, { type:"error", content:action.content }];
+    case "add-uploaded": return [...msgs, { type:"uploaded", filename:action.filename }];
+    default: return msgs;
+  }
+}
+
+/* ── Step component ──────────────────────────────────────────────── */
+function Step({ msg, streaming }) {
+  const t = msg.type;
+  if (t === "user") return (
+    <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="user-prompt">{msg.content}</div></div></div>);
+  if (t === "assistant") return (
+    <div className={"step " + (streaming ? "step-streaming" : "step-assistant")}>
+      <div className="gutter"><span className="node"></span></div>
+      <div className="step-body">
+        <div className="paper">
+          <div className="paper-meta">SJTUClaw · reply{streaming ? " · streaming" : ""}</div>
+          <div className="paper-body" dangerouslySetInnerHTML={{__html: marked.parse(msg.content||"")+(streaming?"<span class='streaming-cursor'></span>":"")}}/>
+        </div>
+      </div>
+    </div>);
+  if (t === "tool_call") { const args = typeof msg.arguments==="string"?msg.arguments:JSON.stringify(msg.arguments||{}); return (
+    <div className="step step-tool_call"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="tool-chip"><span className="tool-tag">use</span><span className="tool-name">{msg.tool_name}</span><span className="tool-args">{args}</span></div></div></div>);}
+  if (t === "tool_result") return (
+    <div className="step step-tool_result"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="observation-label">{msg.is_error?"tool error":"observation"}</div><div className={"observation"+(msg.is_error?" error":"")}>{msg.result}</div></div></div>);
+  if (t === "error") return (
+    <div className="step step-error"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="error-card"><span className="err-label">Something went wrong</span>{msg.content}</div></div></div>);
+  if (t === "uploaded") return (
+    <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="uploaded">{msg.filename}</div></div></div>);
+  return null;
+}
+
+function Pending() { return (<div className="step step-pending"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="pending">working<span className="dots"><span>.</span><span>.</span><span>.</span></span></div></div></div>); }
+
+function Hero({ onPick }) { return (
+  <div className="empty">
+    <div className="hero-mark">◢◤ SJTUCLAW</div>
+    <div className="hero-thesis">An autonomous agent you <em>work with</em>, not just talk to.</div>
+    <div className="hero-sub">It calls tools, writes files in a workspace, remembers across sessions, and runs on a schedule. Start a session, then describe what you need done.</div>
+    <div className="hero-skills">
+      {SKILLS.map(s => (<button key={s.name} className="skill-card" onClick={() => onPick(s.name)}><div className="sk-name">{s.name}</div><div className="sk-desc">{s.desc}</div></button>))}
+    </div>
+  </div>);}
+
+/* ── Settings: Models tab ─────────────────────────────────────────── */
+function ModelsTab() {
+  const [cfg, setCfg] = useState({default:"", models:{}});
+  const [saving, setSaving] = useState(false);
+  const [flash, setFlash] = useState("");
+  const [add, setAdd] = useState({provider:"anthropic", model:"", base_url:"", api_key:""});
+
+  const load = useCallback(async () => {
+    try { setCfg(await fetch(API+"/config/models").then(r=>r.json())); } catch(e){ setFlash("Load failed"); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const save = async (newCfg) => {
+    setSaving(true);
+    try {
+      await fetch(API+"/config/models", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(newCfg)});
+      setCfg(newCfg); setFlash("Saved. Restart to apply model changes.");
+      setTimeout(()=>setFlash(""), 3500);
+    } catch(e) { setFlash("Save failed"); }
+    setSaving(false);
+  };
+  const doAdd = () => {
+    if (!add.model.trim()) return;
+    const key = add.model.trim();
+    const newModels = {...cfg.models, [key]: {type:add.provider, base_url:add.base_url, api_key:add.api_key, model:key}};
+    const newCfg = {...cfg, models:newModels, default: cfg.default || key};
+    save(newCfg); setAdd({provider:"anthropic", model:"", base_url:"", api_key:""});
+  };
+  const doDelete = (key) => {
+    const newModels = {...cfg.models}; delete newModels[key];
+    let newDefault = cfg.default;
+    if (newDefault === key) newDefault = Object.keys(newModels)[0] || "";
+    save({...cfg, models:newModels, default:newDefault});
+  };
+  const setDefault = (key) => save({...cfg, default:key});
+
+  return (
+    <div>
+      <div className="settings-section-label">Available Models</div>
+      {Object.keys(cfg.models).length === 0 && <div className="settings-note">No models configured.</div>}
+      {Object.entries(cfg.models).map(([key, m]) => (
+        <div key={key} className={"model-row" + (cfg.default===key?" default":"")}>
+          <span className={"model-badge " + (m.type||"openai")}>{m.type||"?"}</span>
+          <span className="model-name">{key}</span>
+          <span className="model-url" title={m.base_url}>{m.base_url}</span>
+          <span className="model-key">{m.api_key ? m.api_key.slice(0,6)+"••••"+m.api_key.slice(-4) : "(no key)"}</span>
+          <button className={"model-default-btn" + (cfg.default===key?" is-default":"")} onClick={()=>setDefault(key)}>{cfg.default===key?"default":"set default"}</button>
+          <button className="model-del" onClick={()=>doDelete(key)}>Delete</button>
+        </div>
+      ))}
+      <div className="add-model-form">
+        <div className="settings-section-label" style={{marginBottom:"10px"}}>Add Model</div>
+        <div className="settings-row">
+          <div className="settings-field"><label>Provider</label>
+            <select value={add.provider} onChange={e=>setAdd({...add, provider:e.target.value})}>
+              <option value="anthropic">anthropic</option><option value="openai">openai</option>
+            </select>
+          </div>
+          <div className="settings-field"><label>Model Name</label>
+            <input value={add.model} onChange={e=>setAdd({...add, model:e.target.value})} placeholder="deepseek-v4-flash"/></div>
+        </div>
+        <div className="settings-field"><label>Base URL</label>
+          <input value={add.base_url} onChange={e=>setAdd({...add, base_url:e.target.value})} placeholder="https://api.deepseek.com/anthropic"/></div>
+        <div className="settings-field"><label>API Key</label>
+          <input value={add.api_key} onChange={e=>setAdd({...add, api_key:e.target.value})} placeholder="sk-..." type="password"/></div>
+        <div className="settings-save-row"><button className="dialog-confirm" onClick={doAdd} disabled={saving||!add.model.trim()}>Add</button></div>
+      </div>
+      {flash && <div className="settings-note" style={{marginTop:"10px", color:"var(--petrol)"}}>{flash}</div>}
+      <div className="settings-note" style={{marginTop:"14px"}}>Model changes write to config/models.json and rebuild the active LLM client immediately — no restart needed.</div>
+    </div>
+  );
+}
+
+/* ── Settings: Runtime tab ────────────────────────────────────────── */
+function RuntimeTab() {
+  const [vals, setVals] = useState({context_compaction_threshold:4000, keep_recent_turns:8, max_tool_iterations:10});
+  const [flash, setFlash] = useState(""); const [saving, setSaving] = useState(false);
+  useEffect(() => { fetch(API+"/config/runtime").then(r=>r.json()).then(setVals).catch(()=>{}); }, []);
+  const save = async () => {
+    setSaving(true);
+    try { await fetch(API+"/config/runtime", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(vals)});
+      setFlash("Saved — runtime.json updated (applied immediately)."); setTimeout(()=>setFlash(""), 3000);
+    } catch(e) { setFlash("Save failed"); } setSaving(false);
+  };
+  const NumField = ({label, k, hint}) => (
+    <div className="settings-field"><label>{label}</label>
+      <input type="number" value={vals[k]} onChange={e=>setVals({...vals, [k]:parseInt(e.target.value)||0})}/>
+      {hint && <div className="settings-note">{hint}</div>}
+    </div>);
+  return (
+    <div>
+      <div className="settings-section-label">Runtime (config/runtime.json)</div>
+      <NumField label="Context Compaction Threshold" k="context_compaction_threshold" hint="Token count above which old turns are summarized."/>
+      <NumField label="Keep Recent Turns" k="keep_recent_turns" hint="Number of complete turns kept verbatim during compaction."/>
+      <NumField label="Max Tool Iterations" k="max_tool_iterations" hint="Maximum tool-call loop iterations before aborting."/>
+      <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving}>Save</button></div>
+      {flash && <div className="settings-note" style={{color:"var(--petrol)"}}>{flash}</div>}
+    </div>
+  );
+}
+
+/* ── Settings: Personalize tab ────────────────────────────────────── */
+function PersonalizeTab() {
+  const [data, setData] = useState({system_prompt:"", soul:""});
+  const [flash, setFlash] = useState(""); const [saving, setSaving] = useState(false);
+  useEffect(() => { fetch(API+"/config/personalize").then(r=>r.json()).then(setData).catch(()=>{}); }, []);
+  const save = async () => {
+    setSaving(true);
+    try { await fetch(API+"/config/personalize", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
+      setFlash("Saved — system_prompt.md & soul.md updated (applied immediately)."); setTimeout(()=>setFlash(""), 3500);
+    } catch(e) { setFlash("Save failed"); } setSaving(false);
+  };
+  return (
+    <div>
+      <div className="settings-section-label">System Prompt (config/system_prompt.md)</div>
+      <div className="settings-field"><textarea value={data.system_prompt} onChange={e=>setData({...data, system_prompt:e.target.value})}/></div>
+      <div className="settings-section-label" style={{marginTop:"14px"}}>Soul (config/soul.md)</div>
+      <div className="settings-field"><textarea value={data.soul} onChange={e=>setData({...data, soul:e.target.value})}/></div>
+      <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving}>Save</button></div>
+      {flash && <div className="settings-note" style={{color:"var(--petrol)"}}>{flash}</div>}
+    </div>
+  );
+}
+
+/* ── Settings: UI tab (themes) ────────────────────────────────────── */
+const THEMES = [
+  {id:"dark", name:"Workbench", desc:"Tinted instrument console. Dark, warm paper cards.", swatches:["#0e1518","#131c20","#2f8f86","#f3ece0"]},
+  {id:"light", name:"Atelier", desc:"Warm drafting-paper console. Light, petrol accent.", swatches:["#f4f1ea","#ffffff","#1f7a72","#1b2426"]},
+];
+function UITab({theme, setTheme}) {
+  return (
+    <div>
+      <div className="settings-section-label">Interface Theme</div>
+      <div style={{display:"flex", gap:"12px"}}>
+        {THEMES.map(t => (
+          <div key={t.id} className={"theme-card" + (theme===t.id?" active":"")} onClick={()=>setTheme(t.id)}>
+            <div className="theme-swatch">{t.swatches.map((c,i)=><span key={i} style={{background:c}}></span>)}</div>
+            <div className="tname">{t.name}</div>
+            <div className="tdesc">{t.desc}</div>
+          </div>
+        ))}
+      </div>
+      <div className="settings-note" style={{marginTop:"14px"}}>Theme is stored in your browser (localStorage) and applies instantly.</div>
+    </div>
+  );
+}
+
+/* ── Settings dialog (4 tabs) ─────────────────────────────────────── */
+function SettingsDialog({ onClose, theme, setTheme }) {
+  const [tab, setTab] = useState("models");
+  const tabs = [
+    {id:"models", num:"01", label:"Models"},
+    {id:"runtime", num:"02", label:"Runtime"},
+    {id:"personalize", num:"03", label:"Personalize"},
+    {id:"ui", num:"04", label:"UI"},
+  ];
+  return (
+    <div className="overlay settings-overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
+      <div className="settings-dialog">
+        <div className="settings-head">
+          <div className="title">Settings</div>
+          <button className="close" onClick={onClose}>×</button>
+        </div>
+        <div className="settings-body">
+          <div className="settings-tabs">
+            {tabs.map(t => (
+              <button key={t.id} className={"settings-tab" + (tab===t.id?" active":"")} onClick={()=>setTab(t.id)}>
+                <span className="tab-num">{t.num}</span>{t.label}
+              </button>
+            ))}
+          </div>
+          <div className="settings-content">
+            {tab==="models" && <ModelsTab/>}
+            {tab==="runtime" && <RuntimeTab/>}
+            {tab==="personalize" && <PersonalizeTab/>}
+            {tab==="ui" && <UITab theme={theme} setTheme={setTheme}/>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+/* ── Rename dialog ───────────────────────────────────────────────── */
+function RenameDialog({ session, onRename, onClose }) {
+  const [name, setName] = useState(session ? session.title : "");
+  const ref = useRef(null);
+  useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+  return (
+    <div className="overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
+      <div className="dialog">
+        <div className="dialog-title">Rename Session</div>
+        <input ref={ref} value={name} onChange={e => setName(e.target.value)}
+               onKeyDown={e => { if (e.key==="Enter" && name.trim()) { onRename(session.session_id, name.trim()); onClose(); } }} />
+        <div className="dialog-row">
+          <button className="dialog-cancel" onClick={onClose}>Cancel</button>
+          <button className="dialog-confirm" onClick={() => { onRename(session.session_id, name.trim()); onClose(); }}
+                  disabled={!name.trim() || name.trim() === session?.title}>Confirm</button>
+        </div>
+      </div>
+    </div>);}
+
+/* ── Workspace dialog (session creation requires a workspace) ─────── */
+function WorkspaceDialog({ onClose, onCreated }) {
+  const [path, setPath] = useState("");
+  const [title, setTitle] = useState("New Session");
+  const [val, setVal] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [err, setErr] = useState("");
+  const ref = useRef(null);
+  useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+
+  const validate = async (p) => {
+    if (!p.trim()) { setVal(null); return; }
+    setChecking(true);
+    try {
+      const r = await fetch(API+"/workspace/validate?path="+encodeURIComponent(p));
+      setVal(await r.json());
+    } catch(e) { setVal(null); }
+    setChecking(false);
+  };
+
+  const create = async () => {
+    if (!val || !val.valid) { setErr("Choose an existing directory first."); return; }
+    setCreating(true); setErr("");
+    try {
+      const r = await fetch(API+"/sessions", {method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({workspace: val.resolved, title: title.trim()||"New Session"})});
+      if (!r.ok) { let d={}; try{d=await r.json();}catch(e){} throw new Error(d.detail || ("HTTP "+r.status)); }
+      const s = await r.json();
+      await onCreated(s);
+      onClose();
+    } catch(e) { setErr(e.message || "Couldn't create the session."); }
+    setCreating(false);
+  };
+
+  return (
+    <div className="overlay" onClick={e=>{if(e.target===e.currentTarget) onClose();}}>
+      <div className="dialog ws-dialog">
+        <div className="dialog-title">Select Workspace</div>
+        <div className="ws-thesis">Where does this session live?</div>
+        <div className="settings-field">
+          <label>Workspace directory — absolute path</label>
+          <input ref={ref} value={path} spellCheck={false}
+                 onChange={e=>{setPath(e.target.value); setVal(null); setErr("");}}
+                 onBlur={()=>validate(path)}
+                 onKeyDown={e=>{if(e.key==="Enter"){ if(val&&val.valid){create();} else {validate(path);} }}}
+                 placeholder="/home/you/project/backend"
+                 className={"ws-input"+(val?(val.valid?" ws-valid":" ws-invalid"):"")}/>
+        </div>
+        <div className="ws-validation">
+          {checking ? <span className="ws-checking">Checking…</span>
+           : val && val.valid ? <span className="ws-ok">✓ exists · directory <span className="ws-resolved">{val.resolved}</span></span>
+           : val ? <span className="ws-err">Not an existing directory. Pick a real folder on this machine.</span>
+           : <span className="ws-hint">The agent reads and writes files in this folder. It can't be changed later.</span>}
+        </div>
+        <div className="settings-field">
+          <label>Session title</label>
+          <input value={title} onChange={e=>setTitle(e.target.value)} placeholder="New Session"/>
+        </div>
+        {err && <div className="ws-validation"><span className="ws-err">{err}</span></div>}
+        <div className="dialog-row">
+          <button className="dialog-cancel" onClick={onClose}>Cancel</button>
+          <button className="dialog-confirm" onClick={create} disabled={creating || !(val && val.valid)}>{creating?"Creating…":"Create Session"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── App ──────────────────────────────────────────────────────────── */
+function App() {
+  const [sessions, setSessions] = useState([]);
+  const [currentId, setCurrentId] = useState("");
+  const [messages, dispatchMsg] = useReducer(msgReducer, []);
+  // Textarea is UNCONTROLLED: React must not own its value, otherwise during
+  // IME composition a streaming/upload re-render triggers updateWrapper to
+  // reset node.value back to stale state, killing the fcitx5 candidate.
+  const [hasText, setHasText] = useState(false);
+  const taRef = useRef(null);
+  const [loading, setLoading] = useState(false);
+  const [streaming, setStreaming] = useState(false);
+  const [attachments, setAttachments] = useState([]);
+  const [toast, setToast] = useState("");
+  const [ctxMenu, setCtxMenu] = useState(null); // { sessionId, x, y } or null
+  const [renameTarget, setRenameTarget] = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showWorkspace, setShowWorkspace] = useState(false);
+  const [pendingSkill, setPendingSkill] = useState(null);
+  const [theme, setThemeState] = useState(() => localStorage.getItem("sjtuclaw-theme") || "dark");
+  const [dropActive, setDropActive] = useState(false);
+  const [uploading, setUploading] = useState(0); // 0=done, 0-100=percent
+  const convRef = useRef(null);
+  const composingRef = useRef(false);
+  const menuRef = useRef(null);
+  const dropCounter = useRef(0);
+
+  useEffect(() => { loadSessions(); }, []);
+  // On first load, auto-select the most recently updated session so the
+  // previous conversation history is shown (and scrolled to the end).
+  useEffect(() => {
+    if (currentId || sessions.length === 0) return;
+    const last = sessions.slice().sort(
+      (a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")),
+    )[0];
+    if (last && last.session_id) switchSession(last.session_id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, currentId]);
+  // Apply theme on mount + persist to localStorage
+  const setTheme = useCallback((t) => {
+    setThemeState(t);
+    localStorage.setItem("sjtuclaw-theme", t);
+    document.documentElement.setAttribute("data-theme", t);
+  }, []);
+  useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, []);
+  useEffect(() => {
+    const el = convRef.current;
+    if (!el) return;
+    // Defer one frame so newly loaded/streamed messages are laid out before
+    // scrolling to the end of the last conversation.
+    const raf = requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+    return () => cancelAnimationFrame(raf);
+  }, [messages, loading, streaming]);
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const h = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setCtxMenu(null); };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, [ctxMenu]);
+
+  const flash = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(""), 4500); }, []);
+
+  const api = useCallback(async (path, opts) => {
+    const r = await fetch(API + path, opts);
+    if (!r.ok) throw new Error(`Request failed (${r.status})`);
+    return r.json();
+  }, []);
+
+  const loadSessions = useCallback(async () => {
+    try { const d=await api("/sessions"); if (Array.isArray(d)) setSessions(d); } catch (e) { flash("Couldn't reach the gateway."); }
+  }, [api, flash]);
+
+  const refreshMessages = useCallback(async (id) => {
+    try { const s=await api("/sessions/"+id); dispatchMsg({type:"set", msgs:Array.isArray(s.messages)?s.messages:[]}); }
+    catch(e){}
+  }, [api]);
+
+  const startSession = useCallback(() => { setShowWorkspace(true); }, []);
+
+  const onSessionCreated = async (s) => {
+    setSessions(p => [...p, s]);
+    await switchSession(s.session_id);
+    if (pendingSkill && taRef.current) {
+      taRef.current.value = "Use the "+pendingSkill+" skill to help me: ";
+      setHasText(true);
+      taRef.current.focus();
+    }
+    setPendingSkill(null);
+  };
+
+  const switchSession = async (id) => {
+    setCtxMenu(null);
+    if (id === currentId) return;
+    setCurrentId(id);
+    try {
+      const s = await api("/sessions/"+id);
+      dispatchMsg({type:"set", msgs:Array.isArray(s.messages)?s.messages:[]});
+    } catch(e) { flash("Couldn't load this session."); }
+    loadAttachments(id);
+  };
+
+  const renameSession = async (sid, newName) => {
+    try {
+      await api("/sessions/"+sid, { method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify({title:newName}) });
+      setSessions(p => p.map(s => s.session_id===sid ? {...s, title:newName} : s));
+      setCtxMenu(null);
+    } catch(e) { flash("Couldn't rename. The name might be taken."); }
+  };
+
+  const deleteSession = async (sid, ev) => {
+    ev && ev.stopPropagation();
+    setCtxMenu(null);
+    try {
+      await api("/sessions/"+sid, { method:"DELETE" });
+      setSessions(p => p.filter(s => s.session_id!==sid));
+      if (currentId===sid) { setCurrentId(""); dispatchMsg({type:"set", msgs:[]}); }
+    } catch(e) { flash("Couldn't delete that session."); }
+  };
+
+  const loadAttachments = async (id) => {
+    try { const d=await api("/attachments?session_id="+id); if (Array.isArray(d)) setAttachments(d); } catch(e) { setAttachments([]); }
+  };
+
+  /* ── Upload (click + drag-drop) ───────────────────────────────── */
+  const uploadFile = useCallback((file) => {
+    if (!file || !currentId) return;
+    setUploading(1);
+    const xhr = new XMLHttpRequest();
+    const fd = new FormData();
+    fd.append("file", file);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) setUploading(Math.round(100*e.loaded/e.lengthComputable)); };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { const a=JSON.parse(xhr.responseText); setAttachments(p => [...p, a]); } catch(e){}
+        dispatchMsg({type:"add-uploaded", filename:file.name});
+        setUploading(0);
+      } else { flash("Upload failed."); setUploading(0); }
+    };
+    xhr.onerror = () => { flash("Upload failed."); setUploading(0); };
+    xhr.open("POST", API+"/attachments?session_id="+currentId);
+    xhr.send(fd);
+    if (taRef.current) taRef.current.focus();
+  }, [currentId, flash]);
+
+  const onFileInput = (e) => { const f = e.target.files[0]; if (f) uploadFile(f); e.target.value=""; };
+
+  /* drag-drop */
+  const onDragOver = useCallback((e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!currentId) return;
+    e.dataTransfer.dropEffect = "copy";
+    dropCounter.current++;
+    if (dropCounter.current === 1) setDropActive(true);
+  }, [currentId]);
+  const onDragLeave = useCallback((e) => {
+    e.preventDefault(); e.stopPropagation();
+    dropCounter.current--;
+    if (dropCounter.current <= 0) { dropCounter.current = 0; setDropActive(false); }
+  }, []);
+  const onDrop = useCallback((e) => {
+    e.preventDefault(); e.stopPropagation();
+    dropCounter.current = 0; setDropActive(false);
+    if (!currentId) return;
+    const files = Array.from(e.dataTransfer.files||[]);
+    for (const f of files) uploadFile(f);
+  }, [currentId, uploadFile]);
+
+  /* ── Streaming send ────────────────────────────────────────────── */
+  const send = async (text) => {
+    if (!text || !text.trim() || !currentId || loading) return;
+    const body = text.trim();
+    dispatchMsg({type:"add", msg:{type:"user", content:body}});
+    dispatchMsg({type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
+    if (taRef.current) { taRef.current.value = ""; }
+    setHasText(false); setLoading(true); setStreaming(true);
+    try {
+      const resp = await fetch(API+"/chat/stream", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({session_id:currentId, message:body, stream:true}),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const reader = resp.body.getReader();
+      for await (const ev of parseSSE(reader)) {
+        if (ev.type === "text") {
+          dispatchMsg({type:"widen", text:ev.text});
+        } else if (ev.type === "tool_call") {
+          dispatchMsg({type:"add-tool", tool_name:ev.tool_name, arguments:ev.arguments});
+        } else if (ev.type === "tool_result") {
+          dispatchMsg({type:"add-result", tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
+        } else if (ev.type === "done") {
+          /* streaming complete */
+        } else if (ev.type === "error") {
+          dispatchMsg({type:"add-error", content:ev.detail});
+        }
+      }
+      await loadSessions();
+    } catch(er) {
+      dispatchMsg({type:"add-error", content:"Couldn't reach the agent. "+er.message});
+    } finally {
+      setLoading(false); setStreaming(false);
+    }
+  };
+
+  const onKey = (e) => {
+    // During IME composition the browser fires keydown with isComposing=true
+    // and/or keyCode===229. Do NOT send in that case — only compositionend
+    // should commit the IME candidate.
+    if (e.key === "Enter" && !e.shiftKey && !composingRef.current
+        && !(e.nativeEvent && e.nativeEvent.isComposing)
+        && e.keyCode !== 229) {
+      e.preventDefault();
+      send(taRef.current ? taRef.current.value : "");
+    }
+  };
+
+  const pickSkill = async (name) => {
+    if (!currentId) { setPendingSkill(name); setShowWorkspace(true); return; }
+    if (taRef.current) { taRef.current.value = "Use the "+name+" skill to help me: "; setHasText(true); taRef.current.focus(); }
+  };
+
+  const showCtx = (sid, ev) => {
+    ev.stopPropagation();
+    setCtxMenu({ sessionId: sid, x: ev.clientX, y: ev.clientY });
+  };
+
+  const cur = sessions.find(s => s.session_id===currentId) || null;
+  const empty = messages.length===0 && !loading;
+  const isComposing = (e) => { if (e.type==="compositionstart") composingRef.current=true; else if (e.type==="compositionend") composingRef.current=false; };
+
+  return (
+    <>
+      <aside className="sidebar">
+        <div className="brand"><span className="brand-mark">SJTU</span><span className="brand-name">Claw</span></div>
+        <div className="side-top">
+          <button className="side-btn settings" onClick={() => setShowSettings(true)}>Settings</button>
+          <button className="side-btn new-sess" onClick={startSession}>Start a Session</button>
+        </div>
+        <div className="drawer-label">Sessions</div>
+        <div className="session-list">
+          {sessions.map(s => {
+            const wsName = s.workspace ? (s.workspace.split("/").filter(Boolean).pop() || s.workspace) : "";
+            return (
+            <div key={s.session_id} className={"session"+(s.session_id===currentId?" active":"")} onClick={()=>switchSession(s.session_id)} title={s.workspace||""}>
+              <div className="session-meta">
+                <span className="session-title">{s.title}</span>
+                {wsName && <span className="session-ws">📁 {wsName}</span>}
+              </div>
+              <span className="session-id">{short(s.session_id)}</span>
+              <button className="more-btn" onClick={(e)=>{e.stopPropagation(); showCtx(s.session_id,e);}} title="More">⋯</button>
+            </div>
+            );
+          })}
+          {sessions.length===0 && <div style={{padding:"8px 12px",fontSize:"12px",color:"var(--muted-2)"}}>No sessions yet.</div>}
+        </div>
+      </aside>
+
+      {/* context menu */}
+      {ctxMenu && (
+        <div ref={menuRef} className="ctx-menu" style={{left:ctxMenu.x+"px",top:ctxMenu.y+"px"}}>
+          <button className="ctx-item" onClick={()=>{setCtxMenu(null); setRenameTarget(sessions.find(s=>s.session_id===ctxMenu.sessionId)||null);}}>Rename</button>
+          <button className="ctx-item danger" onClick={()=>deleteSession(ctxMenu.sessionId)}>Delete</button>
+        </div>
+      )}
+      {renameTarget && <RenameDialog session={renameTarget} onRename={renameSession} onClose={()=>setRenameTarget(null)}/>}
+      {showSettings && <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}/>}
+      {showWorkspace && <WorkspaceDialog onClose={()=>{setShowWorkspace(false); setPendingSkill(null);}} onCreated={onSessionCreated}/>}
+
+      <main className="main">
+        <div className="topbar">
+          <div className="topbar-title">{cur ? cur.title : <span className="muted">No session selected</span>}</div>
+          {cur && cur.workspace && <div className="topbar-ws" title={cur.workspace}><span className="ws-glyph">📁</span><span className="ws-path">{cur.workspace}</span></div>}
+          <div className={"status"+(loading?" working":"")+(toast?" error":"")}>
+            <span className="status-dot"></span>
+            {streaming?"streaming":loading?"working":toast?"error":"idle"}
+          </div>
+        </div>
+        <div className="conversation" ref={convRef}
+             onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+          <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; they will be stored in the session</div>
+          {!currentId ? <Hero onPick={pickSkill}/> : empty ? <div className="empty-mini">Send a message to start working with the agent.</div> : (
+            <>
+              {messages.filter(m => m && m.type).map((m,i) => {
+                const isLast = i===messages.length-1;
+                const s = streaming && isLast && m.type==="assistant";
+                return <Step key={i} msg={m} streaming={s}/>;
+              })}
+              {loading && !streaming && <Pending/>}
+            </>
+          )}
+        </div>
+        <div className="composer">
+          {attachments.length>0 && (
+            <div className="attachments">
+              {attachments.map(a => (<span key={a.attachment_id} className="attach-tag" title={a.filename}><span className="at-name">{a.filename}</span><span className="at-size">{fmtSize(a.size)}</span></span>))}
+            </div>
+          )}
+          {uploading>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{width:uploading+"%"}}></div></div>}
+          <div className="composer-row">
+            <textarea ref={taRef} defaultValue=""
+                      onChange={e => setHasText(e.target.value.trim().length > 0)}
+                      onKeyDown={onKey} onCompositionStart={isComposing} onCompositionEnd={isComposing}
+                      placeholder={currentId?"Describe what you need done…":"Start a session to begin"}
+                      disabled={!currentId} rows={1}/>
+            <label className="attach-btn" title="Attach a file">
+              <span>📎</span>
+              <input type="file" onChange={onFileInput} disabled={!currentId}/>
+            </label>
+            <button className="send-btn" onClick={()=>send(taRef.current ? taRef.current.value : "")}
+                    disabled={!currentId||loading||!hasText}>Send</button>
+          </div>
+          <div className="composer-hint">enter to send · shift+enter for a new line</div>
+        </div>
+      </main>
+      {toast && <div className="toast">{toast}</div>}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
