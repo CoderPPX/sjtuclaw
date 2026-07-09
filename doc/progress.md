@@ -953,3 +953,46 @@ web 端忽略 `/exit`（no-op，仅提示）。
   顶部同步清空文本框（同 `send`）+ `dispatchingRef` 跨 async 守卫 + `submitInput` 检查，错误时恢复输入；避免 `/skill <task>` 双 Enter 触发两个并发 `/chat/stream`。
 - 至此 README 要求的 14 条斜杠命令（`/exit`、`/session`×5、`/memory`×3、`/compact`、`/skill`×4）全部实现；
   `/exit` 在 web 端为 no-op。
+
+---
+
+## 统一文件输入：`/file` + Attachment（修「附件不进 LLM」）
+
+### 背景
+网页 attach a file 仅把字节存盘，`ContextBuilder` 不注入附件信息 -> LLM 对附件毫无感知（违反 §6.5）。
+且 web 上传与未来 `/file` 是两套流程。改为统一抽象。
+
+### 设计要点
+- **核心只认 `Attachment`**（`agent/attachments/`）：`Attachment`（含 `source`/`original_path`）、
+  `AttachmentService` 协议（`createAttachment`/`list`/`get`/`loadContent`/`delete`）、`FileReader` 协议（`read`/`detectMime`）。
+  核心不 import Gateway、不含 Web/CLI 平台逻辑。
+- **Gateway 实现**：`AttachmentIndex` 实现 `AttachmentService`（封装 `AttachmentStore`，补 `source`/`original_path`）；
+  `LocalFileReader` 实现 `FileReader`。bridge 注入。
+- **统一漏斗 `createAttachment`**：web 上传/paste/拖拽（`POST /attachments?source=`）与 `/file <path>`
+  （`FileReader.read`->`createAttachment`）共用；`source` 标 provenance，`original_path` 记 `/file` 路径。
+- **`/file <path>`**（会话级 result）：`FileReader` 读本地路径->注册 Attachment（`source=file_command`）。
+  用户自行上传，**不走 approval、不进 workspace**；路径补全用 `PathCompleter(dirs_only=False)`（补全文件）。
+- **持久化**：元数据落盘 `data/sessions/<sid>/attachments/index.json`（启动 `_loadAll` 加载）；字节本在磁盘。重启不丢、无孤儿。
+- **进入 LLM**（§6.5，根因修复）：`ContextBuilder` 注入 `[Attachments]` 清单（含 source/path）+ 小文本（≤12KB、text/*）内联；
+  二进制/大文件走清单 + `copy_attachment_to_workspace` + `read_file`。
+- **路径补全扩展**：`DirectoryLister.listEntries` 返回 `(name,is_dir)`；`PathCompleter(dirs_only=...)`（True=目录/--workspace，
+  False=文件/`/file`，文件不加尾分隔符）；`CommandRegistry.complete` 新增「位置参数值补全」（`/file <path>`）。
+- **前端**：`uploadFile(file, source)`；`onFileInput`=web_upload、`onDrop`=drag_drop、新增 `onPaste`=paste。
+  `/file` 经 `/commands/dispatch`（result 卡片）+ `/commands/complete`（路径补全）。
+
+### 新增/修改文件
+- 新增：`agent/attachments/{Attachment,AttachmentService,FileReader,__init__}.py`、`gateway/LocalFileReader.py`、
+  `app/runtime/commands/FileCommands.py`、`tests/test_file_attachment.py`。
+- 修改：`gateway/AttachmentStore.py`（`AttachmentIndex` 增 `createAttachment`/`list`->Attachment/`loadContent`/`index.json` 持久化）、
+  `gateway/AttachmentRouter.py`（`createAttachment` + `source`）、`gateway/GatewaySchemas.py`（`source`/`original_path`）、
+  `app/runtime/commands/{DirectoryLister,Completer,CommandRegistry}.py`（`listEntries`/`dirs_only`/位置参数补全）、
+  `gateway/LocalFilesystemAccessor.py`（`listEntries`）、`agent/context/ContextBuilder.py`（附件注入+内联）、
+  `app/runtime/__init__.py`（`LocalFileReader`+文件 `PathCompleter`+`/file` 注册+`cb.setAttachmentService`）、
+  `app/webgui/index.html`（`uploadFile(source)`+`onPaste`）、`doc/api-reference-commands.md`。
+- 测试更新：`test_path_completion`/`test_local_filesystem_accessor`/`test_command_registry`（`listDirectories`->`listEntries`）。
+
+### 验收
+- `tests/test_file_attachment.py` 18/18（持久化重启、LocalFileReader、文件补全、`/file` 命令、位置参数补全、ContextBuilder 注入/内联）。
+- 全量 161/161 通过；Babel 转译通过。
+- 端到端：web 上传(`source=drag_drop`) + `/file`(result) 两者都进入 `[Attachments]` 上下文块（含 source/path + 文本内联）。
+- 对抗式审查修复 5 个真实缺陷：(1) `CopyAttachmentTool` 改用 `AttachmentService.loadContent`（去除 agent 核心对 gateway `AttachmentStore`/`getPath` 的依赖）；(2) `_persist` 原子写（temp+`os.replace`）+ 失败抛错+回滚（不再静默丢、不再截断 corrupt）；(3) `delete` 先持久化元数据再删字节（失败留一致状态，不产生 phantom）；(4) `--flag=value` 补全：含 `=` 的 token 不再误判为待补值 flag，used 集合按 `=` 归一；(5) paste/拖拽处理器从 `.conversation` 移到 `.main`（textarea 粘贴/拖拽现在生效，不再让浏览器导航到 file://）。另修两个 minor：`/file` 后刷新附件 chip 列表；非 UTF-8 文本（Latin-1）也能内联（`errors=replace`）。

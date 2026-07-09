@@ -43,10 +43,14 @@ class PathCompleter:
         lister: DirectoryLister,
         home_dir: str = "",
         cwd: str = "",
+        dirs_only: bool = True,
     ) -> None:
         self._lister = lister
         self._home = home_dir
         self._cwd = cwd
+        # dirs_only=True for workspace selection (directories only); False for
+        # /file (complete files too). Files get no trailing separator.
+        self._dirs_only = dirs_only
 
     def complete(self, partial: str) -> list[Completion]:
         resolved = self._resolve(partial)
@@ -54,17 +58,21 @@ class PathCompleter:
             return []
         list_dir, prefix, display_prefix, sep = resolved
         try:
-            children = self._lister.listDirectories(list_dir)
+            entries = self._lister.listEntries(list_dir)
         except (OSError, ValueError):
             # Path being typed; parent not (yet) a directory - no completions.
             return []
-        matches = [c for c in children if c.lower().startswith(prefix.lower())]
-        matches.sort()
+        matches = [(n, isd) for (n, isd) in entries if n.lower().startswith(prefix.lower())]
+        if self._dirs_only:
+            matches = [(n, isd) for (n, isd) in matches if isd]
+        # Directories first, then alphabetical (case-insensitive).
+        matches.sort(key=lambda x: (not x[1], x[0].lower()))
         out: list[Completion] = []
-        for child in matches:
-            insert = display_prefix + child + sep
-            detail = list_dir.rstrip("/\\") + sep + child if not display_prefix.startswith("~") else ""
-            out.append(Completion(label=child + sep, insert=insert, detail=detail))
+        for name, is_dir in matches:
+            suffix = sep if is_dir else ""
+            insert = display_prefix + name + suffix
+            detail = (list_dir.rstrip("/\\") + sep + name) if not display_prefix.startswith("~") else ""
+            out.append(Completion(label=name + suffix, insert=insert, detail=detail))
         return out
 
     def _resolve(self, partial: str) -> tuple[str, str, str, str] | None:

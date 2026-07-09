@@ -1059,6 +1059,7 @@ function App() {
       if (outcome.kind === "error") { flash(outcome.message || "Unknown command."); restore(); return; }
       if (outcome.kind === "result") {
         dispatchMsg({type:"add-cmd", result: outcome.result});
+        if (currentId) loadAttachments(currentId);  // /file added an attachment -> refresh chips
       } else if (outcome.kind === "intent" && outcome.intent) {
         const it = outcome.intent;
         if (it.kind === "skill_run") {
@@ -1107,7 +1108,7 @@ function App() {
   };
 
   /* ── Upload (click + drag-drop) ───────────────────────────────── */
-  const uploadFile = useCallback((file) => {
+  const uploadFile = useCallback((file, source) => {
     if (!file || !currentId) return;
     setUploading(1);
     const xhr = new XMLHttpRequest();
@@ -1122,12 +1123,25 @@ function App() {
       } else { flash("Upload failed."); setUploading(0); }
     };
     xhr.onerror = () => { flash("Upload failed."); setUploading(0); };
-    xhr.open("POST", API+"/attachments?session_id="+currentId);
+    xhr.open("POST", API+"/attachments?session_id="+currentId+"&source="+encodeURIComponent(source||"web_upload"));
     xhr.send(fd);
     if (taRef.current) taRef.current.focus();
   }, [currentId, flash]);
 
-  const onFileInput = (e) => { const f = e.target.files[0]; if (f) uploadFile(f); e.target.value=""; };
+  const onFileInput = (e) => { const f = e.target.files[0]; if (f) uploadFile(f, "web_upload"); e.target.value=""; };
+
+  /* paste a file (e.g. screenshot / copied file) -> source=paste */
+  const onPaste = useCallback((e) => {
+    if (!currentId) return;
+    const items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (const it of items) {
+      if (it.kind === "file") {
+        const f = it.getAsFile();
+        if (f) uploadFile(f, "paste");
+      }
+    }
+  }, [currentId, uploadFile]);
 
   /* drag-drop */
   const onDragOver = useCallback((e) => {
@@ -1147,7 +1161,7 @@ function App() {
     dropCounter.current = 0; setDropActive(false);
     if (!currentId) return;
     const files = Array.from(e.dataTransfer.files||[]);
-    for (const f of files) uploadFile(f);
+    for (const f of files) uploadFile(f, "drag_drop");
   }, [currentId, uploadFile]);
 
   /* ── Streaming send ────────────────────────────────────────────── */
@@ -1264,7 +1278,7 @@ function App() {
         initialPath={wsInit ? wsInit.path : ""}
         initialTitle={wsInit ? wsInit.name : ""}/>}
 
-      <main className="main">
+      <main className="main" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPaste={onPaste}>
         <div className="topbar">
           <div className="topbar-title">{cur ? cur.title : <span className="muted">No session selected</span>}</div>
           {cur && cur.workspace && <div className="topbar-ws" title={cur.workspace}><span className="ws-glyph">📁</span><span className="ws-path">{cur.workspace}</span></div>}
@@ -1273,8 +1287,7 @@ function App() {
             {streaming?"streaming":loading?"working":toast?"error":"idle"}
           </div>
         </div>
-        <div className="conversation" ref={convRef}
-             onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+        <div className="conversation" ref={convRef}>
           <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; they will be stored in the session</div>
           {!currentId ? <Hero onPick={pickSkill}/> : empty ? <div className="empty-mini">Send a message to start working with the agent.</div> : (
             <>

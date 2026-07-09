@@ -125,7 +125,7 @@ class CommandRegistry:
                     items = param.completer.complete(val)
                     return CompletionResult(kind="values", items=items, replace_from=replace_from + len(flag) + 1)
                 return CompletionResult(kind="none", replace_from=replace_from)
-            used = set(t for t in remaining if t.startswith("--"))
+            used = set(t.split("=", 1)[0] for t in remaining if t.startswith("--"))
             items = [
                 Completion(label=p.flag, insert=p.flag + " ", detail=p.description)
                 for p in matched.params
@@ -133,8 +133,10 @@ class CommandRegistry:
             ]
             return CompletionResult(kind="commands", items=items, replace_from=replace_from)
 
-        # 2b: completing the value of a flag that has a completer
-        if remaining and remaining[-1].startswith("--"):
+        # 2b: completing the value of a flag that has a completer.
+        # A token with '=' is already a complete --flag=value pair, not a flag
+        # awaiting its value, so it falls through to 2c (suggest next flag).
+        if remaining and remaining[-1].startswith("--") and "=" not in remaining[-1]:
             param = matched.paramByFlag(remaining[-1])
             if param is not None and param.completer is not None:
                 items = param.completer.complete(partial)
@@ -164,9 +166,18 @@ class CommandRegistry:
                         seen.add(it.insert)
                         dedup.append(it)
                 return CompletionResult(kind="commands", items=dedup, replace_from=replace_from)
+            # Positional value with a completer, e.g. /file <path>
+            if not partial.startswith("--"):
+                positionals_typed = sum(1 for t in remaining if not t.startswith("--"))
+                positional_params = [p for p in matched.params if not p.flag]
+                if positionals_typed < len(positional_params):
+                    p = positional_params[positionals_typed]
+                    if p.completer is not None:
+                        items = p.completer.complete(partial)
+                        return CompletionResult(kind="values", items=items, replace_from=replace_from)
             # No subcommands: at a genuine new-token position, suggest unused flags.
             if new_token or partial == "":
-                used = set(t for t in remaining if t.startswith("--"))
+                used = set(t.split("=", 1)[0] for t in remaining if t.startswith("--"))
                 items = [
                     Completion(label=p.flag, insert=p.flag + " ", detail=p.description)
                     for p in matched.params

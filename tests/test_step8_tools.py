@@ -38,7 +38,7 @@ from agent.tools.WorkspaceTools import (  # noqa: E402
     ShellManager,
 )
 from agent.workspace.WorkspaceManager import WorkspaceManager  # noqa: E402
-from gateway.AttachmentStore import AttachmentStore  # noqa: E402
+from gateway.AttachmentStore import AttachmentIndex, AttachmentStore  # noqa: E402
 from gateway.DownloadRegistry import DownloadRegistry  # noqa: E402
 
 
@@ -60,6 +60,7 @@ class Step8ToolTests(unittest.TestCase):
         self.wm.bindWorkspace(self.session, str(self.ws_root))
         self.shells = ShellManager()
         self.store = AttachmentStore()
+        self.idx = AttachmentIndex(self.store)
         self.reg = DownloadRegistry()
 
     def tearDown(self) -> None:
@@ -248,7 +249,7 @@ class Step8ToolTests(unittest.TestCase):
 
     def test_copy_attachment_success(self) -> None:
         aid = self.store.save(self.session, "note.txt", b"attachment-body")
-        tool = CopyAttachmentTool(self.wm, self.store)
+        tool = CopyAttachmentTool(self.wm, self.idx)
         r = tool.execute(_call("copy_attachment_to_workspace",
                                {"attachment_id": aid, "target_path": "copied.txt"},
                                self.session))
@@ -257,7 +258,7 @@ class Step8ToolTests(unittest.TestCase):
 
     def test_copy_attachment_wrong_session_fails(self) -> None:
         aid = self.store.save(self.session, "note.txt", b"body")
-        tool = CopyAttachmentTool(self.wm, self.store)
+        tool = CopyAttachmentTool(self.wm, self.idx)
         r = tool.execute(_call("copy_attachment_to_workspace",
                                {"attachment_id": aid, "target_path": "x.txt"},
                                "other-session"))
@@ -266,7 +267,7 @@ class Step8ToolTests(unittest.TestCase):
 
     def test_copy_attachment_outside_workspace_fails(self) -> None:
         aid = self.store.save(self.session, "note.txt", b"body")
-        tool = CopyAttachmentTool(self.wm, self.store)
+        tool = CopyAttachmentTool(self.wm, self.idx)
         r = tool.execute(_call("copy_attachment_to_workspace",
                                {"attachment_id": aid, "target_path": "../escape.txt"},
                                self.session))
@@ -274,7 +275,7 @@ class Step8ToolTests(unittest.TestCase):
         self.assertFalse((Path(self._tmp).parent / "escape.txt").exists())
 
     def test_copy_attachment_missing_id_fails(self) -> None:
-        tool = CopyAttachmentTool(self.wm, self.store)
+        tool = CopyAttachmentTool(self.wm, self.idx)
         r = tool.execute(_call("copy_attachment_to_workspace",
                                {"attachment_id": "nope", "target_path": "x.txt"},
                                self.session))

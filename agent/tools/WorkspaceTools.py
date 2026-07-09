@@ -30,7 +30,7 @@ from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.workspace.PathResolver import PathResolverError
 
 if TYPE_CHECKING:
-    from gateway.AttachmentStore import AttachmentStore
+    from agent.attachments.AttachmentService import AttachmentService
     from gateway.DownloadRegistry import DownloadRegistry
 
 
@@ -695,9 +695,9 @@ class RunCommandTool(Tool):
 class CopyAttachmentTool(Tool):
     """Copy a session attachment into the workspace."""
 
-    def __init__(self, workspace_manager: WorkspaceManager, attachment_store: "AttachmentStore") -> None:
+    def __init__(self, workspace_manager: WorkspaceManager, attachment_service: "AttachmentService") -> None:
         self._wm: WorkspaceManager = workspace_manager
-        self._store: AttachmentStore = attachment_store
+        self._service: "AttachmentService" = attachment_service
 
     @property
     def definition(self) -> ToolDefinition:
@@ -727,10 +727,10 @@ class CopyAttachmentTool(Tool):
             return _err(tool_call, "copy_attachment_to_workspace",
                         "attachment_id and target_path are required")
 
-        # getPath only looks inside this session's attachment directory, so
-        # cross-session access is impossible by construction.
-        src = self._store.getPath(tool_call.session_id, attachment_id)
-        if src is None:
+        # loadContent only reads this session's attachments (the store is
+        # session-scoped), so cross-session access is impossible by construction.
+        content = self._service.loadContent(tool_call.session_id, attachment_id)
+        if content is None:
             return _err(tool_call, "copy_attachment_to_workspace",
                         f"Attachment not found: {attachment_id}")
         try:
@@ -739,7 +739,7 @@ class CopyAttachmentTool(Tool):
             return _err(tool_call, "copy_attachment_to_workspace", str(e))
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, resolved)
+            resolved.write_bytes(content)
         except OSError as e:
             return _err(tool_call, "copy_attachment_to_workspace", f"Copy failed: {e}")
         return ToolResult(

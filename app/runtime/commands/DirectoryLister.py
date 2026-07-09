@@ -13,14 +13,14 @@ from typing import Protocol
 
 
 class DirectoryLister(Protocol):
-    """Lists immediate child directory names under ``path``.
+    """Lists immediate children of a directory as ``(name, is_dir)`` tuples.
 
     Implementations must:
-    - return only directories (files are excluded),
+    - return BOTH directories and files (the caller filters),
     - raise ``FileNotFoundError``/``NotADirectoryError`` (or similar) when the
       path does not exist or is not a directory,
     - return basenames, not full paths.
     """
 
-    def listDirectories(self, path: str) -> list[str]:
+    def listEntries(self, path: str) -> list[tuple[str, bool]]:
         ...
