@@ -43,6 +43,11 @@ from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.DownloadRegistry import DownloadRegistry
+from app.runtime.commands import CommandRegistry, PathCompleter, buildSessionCommands
+from app.runtime.commands.MemoryCommands import buildMemoryCommands
+from app.runtime.commands.CompactCommands import buildCompactCommands
+from app.runtime.commands.SkillCommands import buildSkillCommands
+from app.runtime.commands.ExitCommands import buildExitCommand
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.ChatService import ChatService
 from agent.scheduler.SchedulerManager import SchedulerManager
@@ -75,6 +80,7 @@ _scheduler_manager: SchedulerManager | None = None
 _context_builder: ContextBuilder | None = None
 _runtime_config: RuntimeConfig | None = None
 _tool_registry: ToolRegistry | None = None
+_command_registry: CommandRegistry | None = None
 _model_name: str = ""
 
 
@@ -83,7 +89,7 @@ def buildRuntime() -> None:
     global _runtime, _session_manager, _memory_store, _skill_registry
     global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry
     global _approval_manager, _chat_service, _scheduler_manager
-    global _tool_registry, _model_name, _context_builder, _runtime_config
+    global _tool_registry, _model_name, _context_builder, _runtime_config, _command_registry
 
     if _runtime is not None:
         return
@@ -145,6 +151,26 @@ def buildRuntime() -> None:
     _scheduler_manager.start()
     _chat_service = ChatService(_session_manager, _runtime)
 
+    # Slash Command framework (Runtime-owned). PathCompleter is backed by the
+    # Gateway's LocalDirectoryLister (server-side FS access only). Commands are
+    # registered here; frontends fetch/dispatch via the /commands Gateway RPC.
+    # LocalDirectoryLister is imported locally (not at module top) to avoid a
+    # load cycle: LocalFilesystemAccessor imports app.runtime.commands.DirectoryLister,
+    # which would re-enter this module during a fresh import of the gateway class.
+    from gateway.LocalFilesystemAccessor import LocalDirectoryLister
+    import os
+    path_completer = PathCompleter(
+        LocalDirectoryLister(),
+        home_dir=os.path.expanduser("~"),
+        cwd=os.getcwd(),
+    )
+    _command_registry = CommandRegistry()
+    _command_registry.registerAll(buildSessionCommands(path_completer))
+    _command_registry.registerAll(buildMemoryCommands(_memory_store))
+    _command_registry.registerAll(buildCompactCommands(_session_manager, cm))
+    _command_registry.registerAll(buildSkillCommands(_skill_registry, _runtime.usageTracker()))
+    _command_registry.registerAll(buildExitCommand())
+
 
 def getRuntime() -> AgentRuntime:
     assert _runtime is not None
@@ -193,6 +219,10 @@ def getChatService() -> ChatService:
 def getSchedulerManager() -> SchedulerManager:
     assert _scheduler_manager is not None
     return _scheduler_manager
+
+def getCommandRegistry() -> CommandRegistry:
+    assert _command_registry is not None
+    return _command_registry
 
 def getModelName() -> str:
     return _model_name

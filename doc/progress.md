@@ -860,3 +860,96 @@ SJTUClaw 改为 Workspace First 工作模式：每个 Session 在创建时绑定
 - `agent/tools/WorkspaceTools.py`（DownloadTool 注入 registry，移除未用 uuid 导入）
 - `app/runtime/__init__.py`（DownloadRegistry 单例 + getter + 注入）、`app/webserver/server.py`（传 download_registry/approval_manager）
 - `tests/test_step8_gateway.py`（新增）、`tests/test_step8_tools.py`（适配 DownloadTool 新签名）
+
+---
+
+## 统一 Slash Command 框架（Runtime 层）
+
+### 目标
+所有前端共用 Runtime 层 `/` 命令系统；Runtime 注册/搜索/解析/补全/分发并产出统一
+Intent；Gateway 负责 FS 访问与 RPC；前端只展示与交互。实现 `/session new`（Intent）+
+workspace 路径补全，并补齐 README §2.5 要求的完整 `/session` 命令集。
+
+### 设计要点
+- **分层**：Runtime（`app/runtime/commands/`，无 UI/无 FS）+ Gateway（`LocalDirectoryLister`
+  唯一 FS 访问 + `/commands` RPC）+ 前端（展示/履约）。Gateway->Runtime 单向；`PathCompleter`
+  依赖 `DirectoryLister` 协议，`LocalDirectoryLister` 在 bridge 注入。
+- **Intent 模型**：Runtime 只解析+产出 Intent，前端履约。`/session new` 无参->
+  `CreateSessionIntent(None,None)`->复用 `WorkspaceDialog`；有 `--workspace`->直接 `POST /sessions`。
+  `list/switch/rename/delete` 各产出 Intent，前端复用既有 `switchSession/renameSession/deleteSession/loadSessions`。
+- **`--workspace` 不设 required**：硬校验在 `POST /sessions`->`SessionManager.new`（400）；
+  命令参数层 `required` 仅软提示，否则无参分发会被解析拒绝、无法触发对话框兜底。
+- **路径补全**：`~`/相对/绝对、仅目录、保留 `~`、OS 分隔符感知；故意 FS-wide（创建期无绑定）；
+  会话内 tool 路径仍由 `PathResolver` 沙箱化。
+- **补全引擎**：命令名/子命令/flag 名/flag 值（路径）；模糊匹配（子序列+前缀/连续加分）。
+- **Web UX**：`/` 弹 `CommandPopup`（Tab 补全/↑↓/Esc/Enter 分发）；为零会话可用，composer
+  始终启用，无会话发普通消息时提示。创建逻辑统一为 `createSession()`（对话框+直接创建共用）。
+
+### 新增文件
+- `app/runtime/commands/`：`CommandModels`、`DirectoryLister`、`FuzzyMatcher`、`Completer`
+  （`PathCompleter`）、`SlashCommand`、`CommandParser`、`CommandRegistry`、`SessionCommands`、`__init__`。
+- `gateway/LocalFilesystemAccessor.py`（`LocalDirectoryLister`）、`gateway/CommandRouter.py`（3 个 RPC）。
+- `tests/`：`test_fuzzy_match`、`test_command_parser`、`test_command_registry`、`test_path_completion`、
+  `test_local_filesystem_accessor`、`test_command_router`（共 70 用例）。
+- `doc/api-reference-commands.md`。
+
+### 修改文件
+- `app/runtime/__init__.py`：`CommandRegistry` 单例 + `getCommandRegistry()` + `PathCompleter` 注入。
+- `gateway/GatewayServer.py`：`createGatewayApp` 新增 `command_registry` 参数（guarded include）。
+- `app/webserver/server.py`：传 `command_registry` + `/commands` 加入 `_API_PREFIXES`。
+- `app/webgui/DesktopApp.py`：`serveGateway` 传 `command_registry`。
+- `app/webgui/index.html`：`CommandPopup`、`scheduleComplete`/`dispatchSlashCommand`/`submitInput`、
+  `WorkspaceDialog` 改 `createSession`+`initialPath`/`initialTitle`、composer 始终启用。
+
+### 验收
+- 6 个新测试模块 70/70 通过；既有 `test_step5_tools + test_step8_tools + test_step8_gateway` 46/46 通过。
+- Babel 转译 `index.html` 通过；TestClient 验证 `/commands/search|complete|dispatch` 返回正确 Intent。
+
+### 暂未实现（deferred，需新建 router/端点，不注册解析桩）
+- `/memory`（需 `MemoryRouter`）、`/skill`（需 `SkillRouter` + agent-loop 分发）、`/compact`
+  （可选 §4.8，需 `compactNow` + 端点）、`/exit`（CLI 进程控制，master 无 CLI）。
+- 详见 `doc/api-reference-commands.md`「重要设计说明」。
+
+---
+
+## Slash 命令补全：/memory、/compact、/skill、/exit
+
+### 目标
+实现 README 要求的其余 4 类斜杠命令（`/exit`、`/memory`×3、`/compact`、`/skill`×4）。
+web 端忽略 `/exit`（no-op，仅提示）。
+
+### 设计要点
+- **result-返回型直接执行**：`/memory add|list|delete`、`/compact`、`/skill list|show|usage` 的
+  `resolve` 直接调 Runtime 组件（`MemoryStore`/`CompactionManager.compactNow`/`SkillRegistry`/
+  `SkillUsageTracker`）返回 `CommandOutcome(kind="result")`；`/commands/dispatch` 直接回传，**无需新 router**。
+- **会话级命令**：`/compact`、`/skill usage`、`/skill <task>` 需当前会话。`ParsedCommand` 新增
+  `session_id`；`CommandRegistry.dispatch(input, session_id)` 注入；`/commands/dispatch` body 加 `session_id`。
+- **`/skill <name> <task>` 复用 chat 流**：emit `SkillRunIntent(skill_name, task)`，前端以
+  `send(task, skill_name)` 调 `/chat/stream`；`ChatRequest` 加 `skill` 字段，`/chat`、`/chat/stream`
+  传 `skill_name=req.skill` -> `AgentRuntime.run/runStream(skill_name=...)`（§9.3 显式 skill）。
+- **显式 skill 用法记录**：`AgentRuntime.run/runStream` 在显式 skill 加载成功时记
+  `SkillUsageRecord(source="explicit", user_task=...)`；新增 `usageTracker()` getter 供 `/skill usage`。
+- **`/compact`**：`CompactionManager.compactNow(session)` 强制压缩（忽略 token 阈值），遵循 §4.7
+  （摘要失败不推进 `compacted_up_to`、不删旧消息），返回 `{compacted, recent, summary}`。
+- **`/exit`**：Runtime 注册并解析；resolve 返回 result 提示「CLI 命令，web 端无效果」--web 不执行退出。
+- **子命令补全**：`complete()` 新增「extender 子命令」建议（`/skill ` -> list/show/usage）。
+
+### 新增/修改文件
+- 新增：`app/runtime/commands/{MemoryCommands,CompactCommands,SkillCommands,ExitCommands}.py`、
+  `tests/test_command_families.py`。
+- 修改：`CommandModels`（`SkillRunIntent` + `ParsedCommand.session_id`）、`CommandRegistry`
+  （`dispatch(session_id)` + 子命令补全）、`CompactionManager`（`compactNow`）、
+  `AgentRuntime`（显式 skill 记录 + `usageTracker()`）、`GatewaySchemas`（`ChatRequest.skill`）、
+  `GatewayServer`（`/chat`、`/chat/stream` 传 `skill_name`）、`CommandRouter`（dispatch `session_id`）、
+  `app/runtime/__init__.py`（注册 4 类命令）、`app/webgui/index.html`（`add-cmd` 结果卡片 +
+  `SkillRunIntent` 履约 + `send(skill)`）、`doc/api-reference-commands.md`。
+
+### 验收
+- `tests/test_command_families.py` 24/24（memory add/list/delete、compact 压缩/无操作/会话校验/**摘要失败报错且不删旧消息**、
+  skill list/show/usage/run、exit、子命令补全、router session_id 分发）。
+- 全量 143/143 通过；Babel 转译通过。
+- 对抗式审查修复 2 个真实缺陷：(1) `/compact` 摘要失败不再伪装成「无需压缩」成功--`compactNow` 返回 `failed` 标志，
+  `_compact` 据此返回 `error`（§4.7：`compacted_up_to` 不推进、不删旧消息）；(2) slash 分发双重进入防护--`dispatchSlashCommand`
+  顶部同步清空文本框（同 `send`）+ `dispatchingRef` 跨 async 守卫 + `submitInput` 检查，错误时恢复输入；避免 `/skill <task>` 双 Enter 触发两个并发 `/chat/stream`。
+- 至此 README 要求的 14 条斜杠命令（`/exit`、`/session`×5、`/memory`×3、`/compact`、`/skill`×4）全部实现；
+  `/exit` 在 web 端为 no-op。

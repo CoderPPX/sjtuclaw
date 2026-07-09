@@ -40,7 +40,7 @@ INDEX_HTML: Path = WEBGUI_DIR / "index.html"
 
 # Path prefixes that belong to the API / Gateway, not the SPA.
 _API_PREFIXES: tuple[str, ...] = (
-    "/chat", "/sessions", "/attachments", "/approvals", "/downloads",
+    "/chat", "/sessions", "/attachments", "/approvals", "/downloads", "/commands",
     "/config", "/workspace", "/health", "/docs", "/openapi.json", "/static",
 )
 
@@ -69,6 +69,7 @@ def createWebServerApp(
         getApprovalManager,
         getAttachmentIndex,
         getAttachmentStore,
+        getCommandRegistry,
         getContextBuilder,
         getDownloadRegistry,
         getRuntimeConfig,
@@ -83,17 +84,20 @@ def createWebServerApp(
         attachment_index = getAttachmentIndex()
         download_registry = getDownloadRegistry()
         approval_manager = getApprovalManager()
+        command_registry = getCommandRegistry()
     except Exception:
         cb = rc = wm = None
         attachment_store = AttachmentStore()
         attachment_index = AttachmentIndex(attachment_store)
         download_registry = DownloadRegistry()
         approval_manager = ApprovalManager()
+        command_registry = None
     app = createGatewayApp(
         session_manager, agent_runtime, attachment_store, attachment_index,
         context_builder=cb, runtime_config=rc, model_reloader=reloadModels,
         workspace_manager=wm,
         download_registry=download_registry, approval_manager=approval_manager,
+        command_registry=command_registry,
     )
     app.title = "SJTUClaw WebServer"
 

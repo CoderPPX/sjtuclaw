@@ -25,6 +25,7 @@ from agent.sessions.SessionManager import SessionManager
 from gateway.ApprovalRouter import createApprovalRouter
 from gateway.AttachmentRouter import createAttachmentRouter
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
+from gateway.CommandRouter import createCommandRouter
 from gateway.DownloadRouter import createDownloadRouter
 from gateway.GatewaySchemas import ChatRequest, ChatResponse
 from gateway.SessionRouter import createSessionRouter
@@ -68,6 +69,7 @@ def createGatewayApp(
     workspace_manager: Any = None,
     download_registry: Any = None,
     approval_manager: Any = None,
+    command_registry: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -87,7 +89,7 @@ def createGatewayApp(
     @app.post("/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:
         try:
-            reply = agent_runtime.run(req.session_id, req.message)
+            reply = agent_runtime.run(req.session_id, req.message, skill_name=req.skill)
             return ChatResponse(
                 assistant_message=reply,
                 session_id=req.session_id,
@@ -113,7 +115,7 @@ def createGatewayApp(
 
             def runInThread() -> None:
                 try:
-                    agent_runtime.runStream(req.session_id, req.message, onEvent)
+                    agent_runtime.runStream(req.session_id, req.message, onEvent, skill_name=req.skill)
                 except Exception as exc:
                     loop.call_soon_threadsafe(
                         queue.put_nowait, {"error": str(exc)}
@@ -163,6 +165,10 @@ def createGatewayApp(
     # Approval routes (list / approve / reject-with-reason)
     if approval_manager is not None:
         app.include_router(createApprovalRouter(approval_manager))
+
+    # Command routes (slash-command search/complete/dispatch -> Runtime)
+    if command_registry is not None:
+        app.include_router(createCommandRouter(command_registry))
 
     # Config routes (Settings UI: models/runtime/personalize)
     from gateway.ConfigRouter import ConfigRouter

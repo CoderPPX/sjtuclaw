@@ -116,6 +116,7 @@ def serveGateway(
         getApprovalManager,
         getAttachmentIndex,
         getAttachmentStore,
+        getCommandRegistry,
         getContextBuilder,
         getDownloadRegistry,
         getRuntimeConfig,
@@ -132,17 +133,20 @@ def serveGateway(
         attachment_index = getAttachmentIndex()
         download_registry = getDownloadRegistry()
         approval_manager = getApprovalManager()
+        command_registry = getCommandRegistry()
     except Exception:
         cb = rc = wm = None
         attachment_store = AttachmentStore()
         attachment_index = AttachmentIndex(attachment_store)
         download_registry = DownloadRegistry()
         approval_manager = ApprovalManager()
+        command_registry = None
     app = createGatewayApp(
         session_manager, agent_runtime, attachment_store, attachment_index,
         context_builder=cb, runtime_config=rc, model_reloader=reloadModels,
         workspace_manager=wm,
         download_registry=download_registry, approval_manager=approval_manager,
+        command_registry=command_registry,
     )
 
     @app.get("/ui")
