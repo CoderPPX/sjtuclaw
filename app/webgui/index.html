@@ -406,14 +406,26 @@ function msgReducer(msgs, action) {
   switch (action.type) {
     case "set": return Array.isArray(action.msgs) ? action.msgs.filter(m => m && m.type) : [];
     case "add": return action.msg ? [...msgs, action.msg] : msgs;
-    case "widen": { /* streaming: update last assistant's content */
+    case "widen": { /* streaming: append to last assistant, or start a new one */
       const next = [...msgs];
       if (next.length && next[next.length - 1].type === "assistant") {
         next[next.length - 1] = { ...next[next.length - 1], content: next[next.length - 1].content + (action.text||"") };
+      } else {
+        next.push({ type:"assistant", content: action.text||"" });
       }
       return next;
     }
-    case "add-tool": return [...msgs, { type:"tool_call", tool_name:action.tool_name, arguments:action.arguments }];
+    case "add-tool": {
+      const next = [...msgs];
+      // Drop an empty assistant placeholder when the LLM calls a tool with no
+      // preamble text (matches the backend, which stores no AssistantMessage
+      // for an empty turn).
+      if (next.length && next[next.length - 1].type === "assistant" && !(next[next.length - 1].content||"").trim()) {
+        next.pop();
+      }
+      next.push({ type:"tool_call", tool_name:action.tool_name, arguments:action.arguments });
+      return next;
+    }
     case "add-result": return [...msgs, { type:"tool_result", tool_name:action.tool_name, result:action.result, is_error:!!action.is_error }];
     case "add-error": return [...msgs, { type:"error", content:action.content }];
     case "add-uploaded": return [...msgs, { type:"uploaded", filename:action.filename }];
