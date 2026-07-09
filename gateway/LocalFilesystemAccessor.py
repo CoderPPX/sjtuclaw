@@ -3,12 +3,12 @@ completion.
 
 This is the ONLY place local filesystem listing happens for the slash-command
 path completion. It implements the Runtime's ``DirectoryLister`` Protocol and
-returns immediate child directory names only (files excluded). The Runtime's
-PathCompleter depends on the Protocol, never on this class, so all FS access
-stays server-side and the frontend never touches the filesystem (README §6.5,
-§8.6).
+returns immediate children as ``(name, is_dir)`` (both dirs and files; the
+caller filters). The Runtime's PathCompleter depends on the Protocol, never on
+this class, so all FS access stays server-side and the frontend never touches
+the filesystem (README §6.5, §8.6).
 
-Read-only and confined to directory basenames: this exposes no file contents
+Read-only and confined to directory entry names: this exposes no file contents
 and no write capability, satisfying the §8.6 constraint that the Gateway not
 gain new file-mutation/execution ability.
 """
@@ -21,21 +21,18 @@ from app.runtime.commands.DirectoryLister import DirectoryLister
 
 
 class LocalDirectoryLister:
-    """Lists immediate child directory basenames under ``path`` (dirs only)."""
+    """Lists immediate children of a directory as (name, is_dir)."""
 
-    def listDirectories(self, path: str) -> list[str]:
-        # Expand ~ so completion can be re-driven through the same accessor if
-        # ever needed; callers normally pre-expand via PathCompleter.
+    def listEntries(self, path: str) -> list[tuple[str, bool]]:
         p = os.path.expanduser(path)
         if not os.path.isdir(p):
             raise FileNotFoundError(f"Not a directory: {path}")
-        names: list[str] = []
+        out: list[tuple[str, bool]] = []
         with os.scandir(p) as it:
             for entry in it:
                 try:
-                    if entry.is_dir():
-                        names.append(entry.name)
+                    out.append((entry.name, entry.is_dir()))
                 except OSError:
                     # broken symlink / permission issue - skip this entry
                     continue
-        return names
+        return out

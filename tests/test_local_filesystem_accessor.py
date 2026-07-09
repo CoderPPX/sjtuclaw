@@ -1,4 +1,4 @@
-"""LocalDirectoryLister tests: real filesystem, dirs only."""
+"""LocalDirectoryLister tests: real filesystem, (name, is_dir) entries."""
 
 from __future__ import annotations
 
@@ -29,30 +29,28 @@ class LocalDirectoryListerTest(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_lists_only_directories(self):
-        names = set(self.lister.listDirectories(self.tmp))
-        self.assertEqual(names, {"dirA", "dirB"})
-
-    def test_excludes_files(self):
-        names = self.lister.listDirectories(self.tmp)
-        self.assertNotIn("a_file.txt", names)
+    def test_returns_dirs_and_files(self):
+        entries = set(self.lister.listEntries(self.tmp))
+        self.assertIn(("dirA", True), entries)
+        self.assertIn(("dirB", True), entries)
+        self.assertIn(("a_file.txt", False), entries)
 
     def test_nested(self):
-        names = set(self.lister.listDirectories(os.path.join(self.tmp, "dirA")))
-        self.assertEqual(names, {"inner"})
+        entries = set(self.lister.listEntries(os.path.join(self.tmp, "dirA")))
+        self.assertEqual(entries, {("inner", True)})
 
     def test_nonexistent_raises(self):
         with self.assertRaises(OSError):
-            self.lister.listDirectories(os.path.join(self.tmp, "does_not_exist"))
+            self.lister.listEntries(os.path.join(self.tmp, "does_not_exist"))
 
     def test_file_not_directory_raises(self):
         with self.assertRaises(OSError):
-            self.lister.listDirectories(os.path.join(self.tmp, "a_file.txt"))
+            self.lister.listEntries(os.path.join(self.tmp, "a_file.txt"))
 
     def test_expands_tilde_does_not_raise(self):
         # home always exists; just ensure it returns a list (possibly empty)
-        names = self.lister.listDirectories("~")
-        self.assertIsInstance(names, list)
+        entries = self.lister.listEntries("~")
+        self.assertIsInstance(entries, list)
 
 
 if __name__ == "__main__":

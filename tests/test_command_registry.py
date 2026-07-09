@@ -19,11 +19,11 @@ class FakeLister:
     def __init__(self, mapping):
         self.mapping = {k.rstrip("/") or "/": list(v) for k, v in mapping.items()}
 
-    def listDirectories(self, path):
+    def listEntries(self, path):
         key = path.rstrip("/") or "/"
         if key not in self.mapping:
             raise FileNotFoundError(path)
-        return list(self.mapping[key])
+        return [(name, True) for name in self.mapping[key]]
 
 
 def _labels(r):
@@ -87,6 +87,15 @@ class CommandRegistryTest(unittest.TestCase):
         r = self.reg.complete("/session new --workspace=/tm")
         self.assertEqual(r.kind, "values")
         self.assertIn("/tmp/", _inserts(r))
+
+    def test_complete_after_equals_form_suggests_other_flags(self):
+        # --name=foo is a complete pair; trailing space must suggest --workspace
+        # (not 'none'), and --name must be excluded (normalized from --name=foo).
+        r = self.reg.complete("/session new --name=foo ")
+        self.assertEqual(r.kind, "commands")
+        labels = [i.label for i in r.items]
+        self.assertIn("--workspace", labels)
+        self.assertNotIn("--name", labels)
 
     def test_complete_workspace_tilde(self):
         r = self.reg.complete("/session new --workspace ~/Do")

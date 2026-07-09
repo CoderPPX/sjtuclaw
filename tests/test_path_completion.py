@@ -19,11 +19,12 @@ class FakeLister:
     def __init__(self, mapping: dict[str, list[str]]) -> None:
         self.mapping = {k.rstrip("/") or "/": list(v) for k, v in mapping.items()}
 
-    def listDirectories(self, path: str) -> list[str]:
+    def listEntries(self, path: str) -> list[tuple[str, bool]]:
         key = path.rstrip("/") or "/"
         if key not in self.mapping:
             raise FileNotFoundError(path)
-        return list(self.mapping[key])
+        # Test mappings are directories; treat every entry as a dir.
+        return [(name, True) for name in self.mapping[key]]
 
 
 def _inserts(items):

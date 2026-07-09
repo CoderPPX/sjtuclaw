@@ -44,10 +44,14 @@ class SessionResponse(BaseModel):
 class AttachmentResponse(BaseModel):
     attachment_id: str
     filename: str
-    mime_type: str
-    size: int
-    created_at: str
+    mime_type: str = "application/octet-stream"
+    size: int = 0
+    created_at: str = ""
     session_id: str
+    # Provenance: how the file entered the session (web_upload/file_command/paste/drag_drop)
+    source: str = "web_upload"
+    # Local path for /file-sourced attachments; None for web/paste/drag
+    original_path: Optional[str] = None
 
 
 class ErrorResponse(BaseModel):

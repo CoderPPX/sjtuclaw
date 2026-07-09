@@ -64,12 +64,13 @@ Runtime 只解析 + 产出 Intent，前端决定如何完成交互：
 - `replace_from`：原输入中替换起点（前端 `input.slice(0, replace_from) + insert`）。
 
 ### `PathCompleter`（`Completer` 实现）+ `DirectoryLister`（协议）
-- `PathCompleter(lister, home_dir, cwd)`：`~`/相对/绝对路径、**仅目录**、保留 `~` 前缀、
-  OS 分隔符感知（`/` 与 `\`）。**故意 FS-wide**：创建会话时尚无 workspace 绑定，补全
+- `PathCompleter(lister, home_dir, cwd, dirs_only=True)`：`~`/相对/绝对路径、保留 `~` 前缀、
+  OS 分隔符感知（`/` 与 `\`）。`dirs_only=True`（默认，`--workspace` 仅目录）；`dirs_only=False`
+  用于 `/file`（补全文件，文件不加尾分隔符）。**故意 FS-wide**：创建会话/`/file` 读取用户自选
   须遍历真实文件系统；会话内 tool 路径仍由 `PathResolver` 沙箱化——不要给创建期补全
   加沙箱。`~user` 不展开（无 passwd 查询），返回空。
-- `DirectoryLister.listDirectories(path) -> list[str]`：返回子目录 basename。Runtime
-  只依赖此协议；`LocalDirectoryLister`（Gateway）是唯一具体实现。
+- `DirectoryLister.listEntries(path) -> list[tuple[str, bool]]`：返回子项 `(name, is_dir)`（目录+文件），
+  由 PathCompleter 按 `dirs_only` 过滤。Runtime 只依赖此协议；`LocalDirectoryLister`（Gateway）是唯一具体实现。
 
 ## Gateway HTTP RPC（`gateway/CommandRouter.py`，前缀 `/commands`）
 
@@ -126,17 +127,33 @@ Runtime 只解析 + 产出 Intent，前端决定如何完成交互：
 - **`LocalFilesystemAccessor`**：只读、仅返回目录 basename，不暴露文件内容、无写能力
   （§8.6：Gateway 不因命令系统新增改文件/执行命令能力）。
 
+## 统一文件输入（`/file` + 上传，README §6.5）
+
+所有文件来源汇入一种 `Attachment`，Agent 核心只认 `Attachment`，不关心来源、不引入 Web/CLI 平台逻辑：
+
+- **核心协议**（`agent/attachments/`）：`Attachment`（含 `source`/`original_path`）、`AttachmentService`
+  （`createAttachment`/`list`/`get`/`loadContent`/`delete`）、`FileReader`（`read`/`detectMime`）。
+- **Gateway 实现**：`AttachmentIndex`（实现 `AttachmentService`，封装 `AttachmentStore`）+ `LocalFileReader`。
+  bridge 注入给核心消费者（`ContextBuilder`、`/file` 命令）。
+- **统一漏斗 `createAttachment`**：web 上传/paste/拖拽（`POST /attachments?source=`）与 `/file <path>`
+  （`FileReader.read` -> `createAttachment`）都走同一接口；`source` 标 provenance
+  （`web_upload`/`file_command`/`paste`/`drag_drop`），`original_path` 记 `/file` 的本地路径（其余 None）。
+- **`/file <path>`**（会话级，result）：`FileReader` 读本地路径 -> `createAttachment(source=file_command, original_path=path)`。
+  用户自行上传，**不走 approval、不进 workspace**；路径补全用 `PathCompleter(dirs_only=False)`（补全文件）。
+- **持久化**：元数据落盘 `data/sessions/<sid>/attachments/index.json`（启动加载）；字节本就在磁盘。重启不丢、无孤儿。
+- **进入 LLM**（§6.5）：`ContextBuilder` 注入 `[Attachments]` 清单（含 source/path）+ 小文本（≤12KB、text/*）内联；
+  二进制/大文件走清单 + `copy_attachment_to_workspace` + `read_file`。
+
 ## 已实现
-- `/session new|list|switch|rename|delete`（Intent 模型，复用既有 `/sessions` REST）。
-- `/memory add|list|delete`（result，直接调 `MemoryStore`）。
-- `/compact`（result，会话级，`CompactionManager.compactNow`，遵循 §4.7）。
-- `/skill list|show|usage|<name> <task>`（list/show/usage 为 result；`<name> <task>` emit
-  `SkillRunIntent`，复用 `/chat/stream` + `skill` 字段）。
-- `/exit`（result；web 端为 no-op，仅提示「CLI 命令」，参 §1.5）。
-- 框架：注册/模糊搜索/解析/补全（命令名、子命令、flag、`--flag=value`、路径值）/分发（含 `session_id`）。
-- 路径补全：`~`/相对/绝对、仅目录、跨 OS。
-- Gateway `/commands/search|complete|dispatch`（dispatch 带 `session_id`）+ `/chat`、`/chat/stream` 支持 `skill` 字段。
+- `/session new|list|switch|rename|delete`（Intent，复用 `/sessions` REST）。
+- `/memory add|list|delete`、`/compact`、`/skill list|show|usage|<name> <task>`、`/exit`（见上各节）。
+- `/file <path>`（result，会话级，`FileReader`+`AttachmentService`；不走 approval/workspace；文件路径补全）。
+- 统一文件输入：`Attachment`+`AttachmentService`/`FileReader` 协议；web/paste/drag/`/file` 共用 `createAttachment`；
+  元数据 `index.json` 持久化；`ContextBuilder` 注入附件清单+文本内联（修「附件不进 LLM」根因）。
+- 框架：注册/搜索/解析/补全（命令名、子命令、flag、`--flag=value`、路径值、位置参数值）/分发（含 `session_id`）。
+- 路径补全：`~`/相对/绝对、目录或文件、跨 OS。
+- Gateway `/commands/search|complete|dispatch`（`session_id`）+ `/chat`、`/chat/stream`（`skill`）+ `/attachments`（`source`）。
 
 ## 暂未实现
-- 无。README 要求的 14 条斜杠命令（`/exit`、`/session`×5、`/memory`×3、`/compact`、`/skill`×4）均已实现。
-  `/exit` 在 web 端为 no-op（仅提示）；未来恢复 CLI 时，进程退出应由 CLI 直接处理（不经 Gateway）。
+- 无。README 要求的 14 条斜杠命令（`/exit`、`/session`×5、`/memory`×3、`/compact`、`/skill`×4）均已实现，
+  另加统一文件输入命令 `/file`。`/exit` 在 web 端为 no-op（仅提示）；未来恢复 CLI 时，进程退出应由 CLI 直接处理（不经 Gateway）。

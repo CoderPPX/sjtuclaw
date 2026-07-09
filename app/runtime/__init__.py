@@ -43,11 +43,13 @@ from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.DownloadRegistry import DownloadRegistry
+from gateway.LocalFileReader import LocalFileReader
 from app.runtime.commands import CommandRegistry, PathCompleter, buildSessionCommands
 from app.runtime.commands.MemoryCommands import buildMemoryCommands
 from app.runtime.commands.CompactCommands import buildCompactCommands
 from app.runtime.commands.SkillCommands import buildSkillCommands
 from app.runtime.commands.ExitCommands import buildExitCommand
+from app.runtime.commands.FileCommands import buildFileCommands
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.ChatService import ChatService
 from agent.scheduler.SchedulerManager import SchedulerManager
@@ -127,7 +129,7 @@ def buildRuntime() -> None:
     _tool_registry.register(SearchFileTool(_workspace_manager))
     _tool_registry.register(NewShellTool(_workspace_manager, _shell_manager))
     _tool_registry.register(RunCommandTool(_workspace_manager, _shell_manager))
-    _tool_registry.register(CopyAttachmentTool(_workspace_manager, _attachment_store))
+    _tool_registry.register(CopyAttachmentTool(_workspace_manager, _attachment_index))
     _tool_registry.register(DownloadTool(_workspace_manager, _download_registry))
 
     _skill_registry = SkillRegistry()
@@ -159,17 +161,20 @@ def buildRuntime() -> None:
     # which would re-enter this module during a fresh import of the gateway class.
     from gateway.LocalFilesystemAccessor import LocalDirectoryLister
     import os
-    path_completer = PathCompleter(
-        LocalDirectoryLister(),
-        home_dir=os.path.expanduser("~"),
-        cwd=os.getcwd(),
-    )
+    home_dir = os.path.expanduser("~")
+    cwd = os.getcwd()
+    path_completer = PathCompleter(LocalDirectoryLister(), home_dir, cwd)  # dirs-only for --workspace
+    file_path_completer = PathCompleter(LocalDirectoryLister(), home_dir, cwd, dirs_only=False)  # files for /file
+    file_reader = LocalFileReader()
+    # Let ContextBuilder list + inline the session's attachments (AttachmentService).
+    cb.setAttachmentService(_attachment_index)
     _command_registry = CommandRegistry()
     _command_registry.registerAll(buildSessionCommands(path_completer))
     _command_registry.registerAll(buildMemoryCommands(_memory_store))
     _command_registry.registerAll(buildCompactCommands(_session_manager, cm))
     _command_registry.registerAll(buildSkillCommands(_skill_registry, _runtime.usageTracker()))
     _command_registry.registerAll(buildExitCommand())
+    _command_registry.registerAll(buildFileCommands(file_reader, _attachment_index, file_path_completer))
 
 
 def getRuntime() -> AgentRuntime:
