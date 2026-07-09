@@ -52,6 +52,10 @@ class AgentRuntime:
     def setSkillRegistry(self, registry) -> None:
         self._skill_registry = registry
 
+    def usageTracker(self) -> SkillUsageTracker:
+        """Expose the skill-usage tracker (for the /skill usage command)."""
+        return self._usage_tracker
+
     def setLlmClient(self, llm_client: LLMClient) -> None:
         """Swap the active LLM client (used when the default model changes)."""
         self._llm_client = llm_client
@@ -83,6 +87,12 @@ class AgentRuntime:
             skill = self._skill_registry.get(skill_name)
             if skill:
                 self._context_builder.setSelectedSkill(skill_name)
+                # Record explicit skill usage (auto-selected skills are recorded
+                # in _handleSelectSkill). README §9.4: usage is saved per session.
+                self._usage_tracker.record(SkillUsageRecord(
+                    skill_name=skill_name, session_id=session_id,
+                    source="explicit", user_task=user_message,
+                ))
 
         # Set session context for tool execution
         self._tool_executor.setSessionId(session_id)
@@ -188,6 +198,12 @@ class AgentRuntime:
             skill = self._skill_registry.get(skill_name)
             if skill:
                 self._context_builder.setSelectedSkill(skill_name)
+                # Record explicit skill usage (auto-selected skills are recorded
+                # in _handleSelectSkill). README §9.4: usage is saved per session.
+                self._usage_tracker.record(SkillUsageRecord(
+                    skill_name=skill_name, session_id=session_id,
+                    source="explicit", user_task=user_message,
+                ))
 
         self._tool_executor.setSessionId(session_id)
         conversation.addMessage(UserMessage(content=user_message))

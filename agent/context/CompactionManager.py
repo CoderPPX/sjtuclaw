@@ -73,6 +73,44 @@ class CompactionManager:
             session.compacted_up_to += len(old_turns)
             context_messages = self._buildCompactedContext(session)
 
+    def compactNow(self, session: Session) -> dict:
+        """Force-compaction for the manual ``/compact`` command (README §4.8).
+
+        Compacts every old turn beyond ``keep_recent_turns`` regardless of the
+        token threshold. Honors §4.7: on summarizer failure the loop breaks
+        without advancing ``compacted_up_to`` - old messages are never deleted
+        (compaction only advances the index after a successful summary).
+
+        Returns a dict {compacted, recent, summary} for display.
+        """
+        keep_turns = self._runtime_config.keep_recent_turns
+        compacted_count = 0
+        failed = False
+        max_iterations = 10
+        for _ in range(max_iterations):
+            old_turns = self._selectTurnsForCompaction(session, keep_turns)
+            if not old_turns:
+                break
+            current_content = session.summary.content if session.summary else ""
+            try:
+                new_content = self._summarizer.summarize(current_content, old_turns)
+            except LLMError:
+                failed = True
+                break  # failure: do not advance, do not delete (§4.7)
+            if session.summary is None:
+                session.summary = Summary(content=new_content)
+            else:
+                session.summary.content = new_content
+            session.compacted_up_to += len(old_turns)
+            compacted_count += len(old_turns)
+        recent = len(session.conversation.getMessages()) - session.compacted_up_to
+        return {
+            "compacted": compacted_count,
+            "recent": recent,
+            "summary": session.summary.content if session.summary else "",
+            "failed": failed,
+        }
+
     def _selectTurnsForCompaction(
         self,
         session: Session,

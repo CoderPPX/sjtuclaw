@@ -21,6 +21,7 @@
   --petrol: #2f8f86; --petrol-2: #1f6b64; --petrol-soft:#163a37;
   --ember: #c2553a; --ember-soft:#3a1f1a;
   --bg: var(--ink); --fg: #cdd8db;
+  --code-bg: #1b2426; --code-fg: #d8d2c4;
   --theme-name: "Workbench";
 }
 /* "Atelier" — the light theme: warm drafting-paper console, same petrol. */
@@ -31,7 +32,107 @@
   --petrol: #1f7a72; --petrol-2: #155f58; --petrol-soft:#d4ece9;
   --ember: #b14a30; --ember-soft:#f6e0d8;
   --bg: var(--ink); --fg: #2b3336;
+  --code-bg: #1b2426; --code-fg: #d8d2c4;
   --theme-name: "Atelier";
+}
+/* "Dark+" - VS Code's default dark: neutral graphite with a true-blue accent. */
+[data-theme="dark-plus"] {
+  --ink: #1e1e1e; --panel: #252526; --panel-2: #2d2d30; --line: #333333;
+  --muted: #9d9d9d; --muted-2: #6e6e6e;
+  --paper: #252526; --paper-2: #2d2d30; --paper-ink: #d4d4d4; --paper-mute: #808080; --paper-line: #3c3c3c;
+  --petrol: #007acc; --petrol-2: #005a9e; --petrol-soft: #0e2a3d;
+  --ember: #f48771; --ember-soft: #3a1f1f;
+  --code-bg: #1e1e1e; --code-fg: #d4d4d4;
+  --bg: var(--ink); --fg: #d4d4d4;
+  --theme-name: "Dark+";
+}
+/* "Monokai" - the classic: olive-black stage, neon green and hot pink. */
+[data-theme="monokai"] {
+  --ink: #272822; --panel: #2e2f29; --panel-2: #3e3d32; --line: #41403a;
+  --muted: #908d73; --muted-2: #75715e;
+  --paper: #3e3d32; --paper-2: #49483e; --paper-ink: #f8f8f2; --paper-mute: #908d73; --paper-line: #49483e;
+  --petrol: #a6e22e; --petrol-2: #7eaf1d; --petrol-soft: #2e3a1a;
+  --ember: #f92672; --ember-soft: #3a1620;
+  --code-bg: #1e1f1c; --code-fg: #f8f8f2;
+  --bg: var(--ink); --fg: #f8f8f2;
+  --theme-name: "Monokai";
+}
+/* "One Dark" - Atom's cool blue-grey console, soft sky-blue accent. */
+[data-theme="one-dark"] {
+  --ink: #282c34; --panel: #2c313a; --panel-2: #21252b; --line: #3b4048;
+  --muted: #848991; --muted-2: #5c6370;
+  --paper: #2c313a; --paper-2: #353b45; --paper-ink: #abb2bf; --paper-mute: #636d83; --paper-line: #3b4048;
+  --petrol: #61afef; --petrol-2: #3b84d0; --petrol-soft: #1e2a3a;
+  --ember: #e06c75; --ember-soft: #3a2326;
+  --code-bg: #21252b; --code-fg: #abb2bf;
+  --bg: var(--ink); --fg: #abb2bf;
+  --theme-name: "One Dark";
+}
+/* "Dracula" - moody slate with a lavender glow and candy accents. */
+[data-theme="dracula"] {
+  --ink: #282a36; --panel: #343746; --panel-2: #44475a; --line: #44475a;
+  --muted: #7c84a3; --muted-2: #6272a4;
+  --paper: #343746; --paper-2: #3a3d4d; --paper-ink: #f8f8f2; --paper-mute: #8b8fa8; --paper-line: #44475a;
+  --petrol: #bd93f9; --petrol-2: #a676e0; --petrol-soft: #2e2440;
+  --ember: #ff5555; --ember-soft: #3a1f24;
+  --code-bg: #21222c; --code-fg: #f8f8f2;
+  --bg: var(--ink); --fg: #f8f8f2;
+  --theme-name: "Dracula";
+}
+/* "Tokyo Night" - a quiet neon city: indigo night, muted blue-violet. */
+[data-theme="tokyo-night"] {
+  --ink: #1a1b26; --panel: #1f2335; --panel-2: #16161e; --line: #2a2e44;
+  --muted: #8a9bb8; --muted-2: #565f89;
+  --paper: #1f2335; --paper-2: #292e42; --paper-ink: #c0caf5; --paper-mute: #7a88a8; --paper-line: #292e42;
+  --petrol: #7aa2f7; --petrol-2: #5a7de0; --petrol-soft: #1a2236;
+  --ember: #f7768e; --ember-soft: #36202a;
+  --code-bg: #16161e; --code-fg: #c0caf5;
+  --bg: var(--ink); --fg: #c0caf5;
+  --theme-name: "Tokyo Night";
+}
+/* "GitHub Dark" - GitHub's dim canvas: near-black, cool blue and signal green. */
+[data-theme="github-dark"] {
+  --ink: #0d1117; --panel: #161b22; --panel-2: #21262d; --line: #30363d;
+  --muted: #7d8590; --muted-2: #6e7681;
+  --paper: #161b22; --paper-2: #21262d; --paper-ink: #e6edf3; --paper-mute: #8b949e; --paper-line: #30363d;
+  --petrol: #2f81f7; --petrol-2: #1f6feb; --petrol-soft: #122d48;
+  --ember: #f85149; --ember-soft: #3a1318;
+  --code-bg: #010409; --code-fg: #e6edf3;
+  --bg: var(--ink); --fg: #e6edf3;
+  --theme-name: "GitHub Dark";
+}
+/* "Nord" - arctic polar-night greys with frost-cyan highlights. */
+[data-theme="nord"] {
+  --ink: #2e3440; --panel: #3b4252; --panel-2: #434c5e; --line: #4c566a;
+  --muted: #8b95a8; --muted-2: #616e88;
+  --paper: #3b4252; --paper-2: #434c5e; --paper-ink: #d8dee9; --paper-mute: #8a94a8; --paper-line: #4c566a;
+  --petrol: #88c0d0; --petrol-2: #81a1c1; --petrol-soft: #2e4450;
+  --ember: #bf616a; --ember-soft: #3b2a2d;
+  --code-bg: #242933; --code-fg: #d8dee9;
+  --bg: var(--ink); --fg: #d8dee9;
+  --theme-name: "Nord";
+}
+/* "Solarized Dark" - Ethan Schoonover's deep teal with cyan and mustard. */
+[data-theme="solarized-dark"] {
+  --ink: #002b36; --panel: #073642; --panel-2: #0d4350; --line: #1c4a55;
+  --muted: #586e75; --muted-2: #657b83;
+  --paper: #073642; --paper-2: #0e4250; --paper-ink: #93a1a1; --paper-mute: #657b83; --paper-line: #1c4a55;
+  --petrol: #2aa198; --petrol-2: #1f7e78; --petrol-soft: #0a3b3a;
+  --ember: #dc322f; --ember-soft: #3a1f1c;
+  --code-bg: #002b36; --code-fg: #93a1a1;
+  --bg: var(--ink); --fg: #93a1a1;
+  --theme-name: "Solarized Dark";
+}
+/* "Catppuccin" - the Mocha palette: warm dark base, pastel lavender. */
+[data-theme="catppuccin"] {
+  --ink: #1e1e2e; --panel: #313244; --panel-2: #181825; --line: #45475b;
+  --muted: #a6adc8; --muted-2: #6c7086;
+  --paper: #313244; --paper-2: #45475b; --paper-ink: #cdd6f4; --paper-mute: #a6adc8; --paper-line: #45475b;
+  --petrol: #cba6f7; --petrol-2: #b077e8; --petrol-soft: #2e2540;
+  --ember: #f38ba8; --ember-soft: #3a2230;
+  --code-bg: #11111b; --code-fg: #cdd6f4;
+  --bg: var(--ink); --fg: #cdd6f4;
+  --theme-name: "Catppuccin";
 }
 * { box-sizing:border-box; margin:0; padding:0; }
 html, body { height:100%; width:100%; }
@@ -195,7 +296,7 @@ body {
 .model-default-btn.is-default { color:var(--petrol); border-color:var(--petrol); }
 .add-model-form { border:1px dashed var(--line); border-radius:3px; padding:14px; margin-top:10px; }
 .theme-card {
-  border:1px solid var(--line); border-radius:4px; padding:14px; cursor:pointer; flex:1; transition:border-color .15s;
+  border:1px solid var(--line); border-radius:4px; padding:14px; cursor:pointer; flex:1 1 160px; min-width:150px; transition:border-color .15s;
 }
 .theme-card:hover { border-color:var(--petrol); }
 .theme-card.active { border-color:var(--petrol); box-shadow:0 0 0 1px var(--petrol); }
@@ -256,7 +357,7 @@ body {
 .paper-body h1,.paper-body h2,.paper-body h3 { font-family:"IBM Plex Sans",sans-serif; font-weight:600; margin:1em 0 .4em; line-height:1.3; }
 .paper-body h1 { font-size:19px; } .paper-body h2 { font-size:16px; } .paper-body h3 { font-size:14px; }
 .paper-body code { font-family:"IBM Plex Mono",monospace; font-size:12.5px; background:var(--paper-2); padding:1px 5px; border-radius:2px; }
-.paper-body pre { font-family:"IBM Plex Mono",monospace; font-size:12.5px; background:var(--paper-ink); color:#d8d2c4; padding:12px 14px; border-radius:3px; overflow-x:auto; margin:0 0 .8em; line-height:1.5; }
+.paper-body pre { font-family:"IBM Plex Mono",monospace; font-size:12.5px; background:var(--code-bg); color:var(--code-fg); padding:12px 14px; border-radius:3px; overflow-x:auto; margin:0 0 .8em; line-height:1.5; }
 .paper-body pre code { background:none; padding:0; color:inherit; font-size:inherit; }
 .paper-body blockquote { border-left:2px solid var(--paper-line); padding-left:14px; color:var(--paper-mute); font-style:italic; margin:0 0 .8em; }
 .paper-body a { color:var(--petrol-2); }
@@ -275,6 +376,9 @@ body {
 .observation-label { font-family:"IBM Plex Mono",monospace; font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--muted-2); margin-bottom:3px; }
 .error-card { background:var(--ember-soft); border-left:2px solid var(--ember); border-radius:2px; padding:10px 14px; color:#e0a89a; font-family:"IBM Plex Sans",sans-serif; font-size:13px; line-height:1.5; max-width:620px; }
 .error-card .err-label { font-family:"IBM Plex Mono",monospace; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:var(--ember); display:block; margin-bottom:3px; }
+.cmd-result { font-family:"IBM Plex Mono",monospace; font-size:11.5px; background:var(--panel-2); border-radius:2px; padding:9px 12px; color:var(--fg); max-width:620px; border-left:2px solid var(--muted-2); line-height:1.6; }
+.cmd-result-title { font-family:"IBM Plex Sans",sans-serif; font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:var(--muted-2); margin-bottom:4px; }
+.cmd-result-line { white-space:pre-wrap; word-break:break-word; }
 .uploaded { font-family:"IBM Plex Sans",sans-serif; font-size:13px; color:var(--petrol); padding:2px 0; }
 .uploaded::before { content:"📎 Uploaded: "; font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted); letter-spacing:.06em; }
 
@@ -297,7 +401,7 @@ body {
 }
 
 /* ── Composer ─────────────────────────────────────────────────────── */
-.composer { flex-shrink:0; border-top:1px solid var(--line); background:var(--ink); padding:12px 24px 16px; }
+.composer { flex-shrink:0; border-top:1px solid var(--line); background:var(--ink); padding:12px 24px 16px; position:relative; }
 .attachments { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; min-height:0; }
 .attach-tag { font-family:"IBM Plex Mono",monospace; font-size:10.5px; background:var(--panel); border:1px solid var(--line); border-radius:2px; padding:3px 8px; color:var(--muted); display:flex; align-items:center; gap:6px; max-width:220px; }
 .attach-tag .at-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -318,6 +422,14 @@ body {
 .send-btn:hover:not(:disabled) { background:var(--petrol-2); }
 .send-btn:disabled { background:var(--panel); color:var(--muted-2); cursor:not-allowed; }
 .composer-hint { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); margin-top:7px; letter-spacing:.04em; }
+.cmd-popup { position:absolute; bottom:100%; left:24px; right:24px; margin-bottom:6px; background:var(--panel); border:1px solid var(--line); border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,.45); max-height:240px; overflow-y:auto; z-index:30; }
+.cmd-popup::-webkit-scrollbar { width:8px; }
+.cmd-popup::-webkit-scrollbar-thumb { background:var(--line); border-radius:4px; }
+.cmd-item { display:flex; align-items:baseline; gap:10px; padding:8px 12px; cursor:pointer; border-bottom:1px solid var(--line); }
+.cmd-item:last-child { border-bottom:none; }
+.cmd-item.active { background:var(--panel-2); }
+.cmd-item .cmd-label { font-family:"IBM Plex Mono",monospace; font-size:12.5px; color:var(--paper); white-space:nowrap; }
+.cmd-item .cmd-detail { font-family:"IBM Plex Sans",sans-serif; font-size:11px; color:var(--muted-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
 /* ── Empty / hero ────────────────────────────────────────────────── */
 .empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:40px; text-align:center; }
@@ -428,6 +540,7 @@ function msgReducer(msgs, action) {
     }
     case "add-result": return [...msgs, { type:"tool_result", tool_name:action.tool_name, result:action.result, is_error:!!action.is_error }];
     case "add-error": return [...msgs, { type:"error", content:action.content }];
+    case "add-cmd": return [...msgs, { type:"cmd", result:action.result }];
     case "add-uploaded": return [...msgs, { type:"uploaded", filename:action.filename }];
     default: return msgs;
   }
@@ -454,6 +567,8 @@ function Step({ msg, streaming }) {
     <div className="step step-tool_result"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="observation-label">{msg.is_error?"tool error":"observation"}</div><div className={"observation"+(msg.is_error?" error":"")}>{msg.result}</div></div></div>);
   if (t === "error") return (
     <div className="step step-error"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="error-card"><span className="err-label">Something went wrong</span>{msg.content}</div></div></div>);
+  if (t === "cmd") { const r = msg.result||{}; const lines = Array.isArray(r.lines)?r.lines:[]; return (
+    <div className="step step-cmd"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="cmd-result"><div className="cmd-result-title">{r.title||"Command result"}</div>{lines.map((l,i)=><div key={i} className="cmd-result-line">{l}</div>)}</div></div></div>);}
   if (t === "uploaded") return (
     <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="uploaded">{msg.filename}</div></div></div>);
   return null;
@@ -599,12 +714,21 @@ function PersonalizeTab() {
 const THEMES = [
   {id:"dark", name:"Workbench", desc:"Tinted instrument console. Dark, warm paper cards.", swatches:["#0e1518","#131c20","#2f8f86","#f3ece0"]},
   {id:"light", name:"Atelier", desc:"Warm drafting-paper console. Light, petrol accent.", swatches:["#f4f1ea","#ffffff","#1f7a72","#1b2426"]},
+  {id:"dark-plus", name:"Dark+", desc:"VS Code's default dark. Neutral graphite, true-blue accent.", swatches:["#1e1e1e","#252526","#007acc","#d4d4d4"]},
+  {id:"monokai", name:"Monokai", desc:"The classic. Olive-black stage, neon green and hot pink.", swatches:["#272822","#3e3d32","#a6e22e","#f8f8f2"]},
+  {id:"one-dark", name:"One Dark", desc:"Atom's cool blue-grey console, soft sky-blue accent.", swatches:["#282c34","#2c313a","#61afef","#abb2bf"]},
+  {id:"dracula", name:"Dracula", desc:"Moody slate with a lavender glow and candy accents.", swatches:["#282a36","#343746","#bd93f9","#f8f8f2"]},
+  {id:"tokyo-night", name:"Tokyo Night", desc:"A quiet neon city. Indigo night, muted blue-violet.", swatches:["#1a1b26","#1f2335","#7aa2f7","#c0caf5"]},
+  {id:"github-dark", name:"GitHub Dark", desc:"GitHub's dim canvas. Near-black, cool blue, signal green.", swatches:["#0d1117","#161b22","#2f81f7","#e6edf3"]},
+  {id:"nord", name:"Nord", desc:"Arctic polar-night greys with frost-cyan highlights.", swatches:["#2e3440","#3b4252","#88c0d0","#d8dee9"]},
+  {id:"solarized-dark", name:"Solarized Dark", desc:"Deep teal with cyan and mustard. Ethan Schoonover's palette.", swatches:["#002b36","#073642","#2aa198","#93a1a1"]},
+  {id:"catppuccin", name:"Catppuccin", desc:"The Mocha palette. Warm dark base, pastel lavender.", swatches:["#1e1e2e","#313244","#cba6f7","#cdd6f4"]},
 ];
 function UITab({theme, setTheme}) {
   return (
     <div>
       <div className="settings-section-label">Interface Theme</div>
-      <div style={{display:"flex", gap:"12px"}}>
+      <div style={{display:"flex", flexWrap:"wrap", gap:"12px"}}>
         {THEMES.map(t => (
           <div key={t.id} className={"theme-card" + (theme===t.id?" active":"")} onClick={()=>setTheme(t.id)}>
             <div className="theme-swatch">{t.swatches.map((c,i)=><span key={i} style={{background:c}}></span>)}</div>
@@ -673,15 +797,16 @@ function RenameDialog({ session, onRename, onClose }) {
     </div>);}
 
 /* ── Workspace dialog (session creation requires a workspace) ─────── */
-function WorkspaceDialog({ onClose, onCreated }) {
-  const [path, setPath] = useState("");
-  const [title, setTitle] = useState("New Session");
+function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) {
+  const [path, setPath] = useState(initialPath || "");
+  const [title, setTitle] = useState(initialTitle || "New Session");
   const [val, setVal] = useState(null);
   const [checking, setChecking] = useState(false);
   const [creating, setCreating] = useState(false);
   const [err, setErr] = useState("");
   const ref = useRef(null);
   useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+  useEffect(() => { if (initialPath) validate(initialPath); /* mount only */ }, []);
 
   const validate = async (p) => {
     if (!p.trim()) { setVal(null); return; }
@@ -697,11 +822,7 @@ function WorkspaceDialog({ onClose, onCreated }) {
     if (!val || !val.valid) { setErr("Choose an existing directory first."); return; }
     setCreating(true); setErr("");
     try {
-      const r = await fetch(API+"/sessions", {method:"POST", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({workspace: val.resolved, title: title.trim()||"New Session"})});
-      if (!r.ok) { let d={}; try{d=await r.json();}catch(e){} throw new Error(d.detail || ("HTTP "+r.status)); }
-      const s = await r.json();
-      await onCreated(s);
+      await createSession(val.resolved, title.trim()||"New Session");
       onClose();
     } catch(e) { setErr(e.message || "Couldn't create the session."); }
     setCreating(false);
@@ -741,6 +862,21 @@ function WorkspaceDialog({ onClose, onCreated }) {
   );
 }
 
+/* ── Slash command completion popup ─────────────────────────────── */
+function CommandPopup({items, selected, onSelect}) {
+  if (!items || items.length === 0) return null;
+  return (
+    <div className="cmd-popup">
+      {items.map((it, i) => (
+        <div key={i} className={"cmd-item"+(i===selected?" active":"")} onClick={()=>onSelect(i)}>
+          <span className="cmd-label">{it.label}</span>
+          {it.detail ? <span className="cmd-detail">{it.detail}</span> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /* ── App ──────────────────────────────────────────────────────────── */
 function App() {
   const [sessions, setSessions] = useState([]);
@@ -767,6 +903,10 @@ function App() {
   const composingRef = useRef(false);
   const menuRef = useRef(null);
   const dropCounter = useRef(0);
+  const [cmd, setCmd] = useState({open:false, items:[], replaceFrom:0, selected:0});
+  const [wsInit, setWsInit] = useState(null); // {path, name} prefill for the WorkspaceDialog
+  const cmdTimer = useRef(null);
+  const dispatchingRef = useRef(false); // re-entry guard for slash dispatch (across the async boundary)
 
   useEffect(() => { loadSessions(); }, []);
   // On first load, auto-select the most recently updated session so the
@@ -818,7 +958,7 @@ function App() {
     catch(e){}
   }, [api]);
 
-  const startSession = useCallback(() => { setShowWorkspace(true); }, []);
+  const startSession = useCallback(() => { setWsInit(null); setShowWorkspace(true); }, []);
 
   const onSessionCreated = async (s) => {
     setSessions(p => [...p, s]);
@@ -834,12 +974,14 @@ function App() {
   const switchSession = async (id) => {
     setCtxMenu(null);
     if (id === currentId) return;
-    setCurrentId(id);
+    // Defer setCurrentId until the session validates; a 404 (typo / stale id)
+    // must leave the UI on the previous session, not a phantom one.
     try {
       const s = await api("/sessions/"+id);
+      setCurrentId(id);
       dispatchMsg({type:"set", msgs:Array.isArray(s.messages)?s.messages:[]});
+      loadAttachments(id);
     } catch(e) { flash("Couldn't load this session."); }
-    loadAttachments(id);
   };
 
   const renameSession = async (sid, newName) => {
@@ -858,6 +1000,106 @@ function App() {
       setSessions(p => p.filter(s => s.session_id!==sid));
       if (currentId===sid) { setCurrentId(""); dispatchMsg({type:"set", msgs:[]}); }
     } catch(e) { flash("Couldn't delete that session."); }
+  };
+
+  /* ── Session creation (shared by the dialog and /session new) ─────── */
+  const createSession = async (workspace, title) => {
+    const r = await fetch(API+"/sessions", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({workspace, title: title || "New Session"})});
+    if (!r.ok) { let d={}; try{d=await r.json();}catch(e){} throw new Error(d.detail || ("HTTP "+r.status)); }
+    const s = await r.json();
+    await onSessionCreated(s);
+    return s;
+  };
+
+  /* ── Slash commands (Runtime-owned: complete + dispatch via Gateway) ── */
+  const scheduleComplete = (v) => {
+    if (cmdTimer.current) clearTimeout(cmdTimer.current);
+    if (!v.startsWith("/")) { setCmd({open:false, items:[], replaceFrom:0, selected:0}); return; }
+    cmdTimer.current = setTimeout(() => doComplete(v), 120);
+  };
+  const doComplete = async (v) => {
+    try {
+      const r = await fetch(API+"/commands/complete?input="+encodeURIComponent(v));
+      if (!r.ok) return;
+      const res = await r.json();
+      if (!res.items || res.items.length === 0 || res.kind === "none") {
+        setCmd({open:false, items:[], replaceFrom:0, selected:0});
+      } else {
+        setCmd({open:true, items:res.items, replaceFrom:res.replace_from||0, selected:0});
+      }
+    } catch(e) {}
+  };
+  const pickCmd = (i) => {
+    const item = cmd.items[i]; if (!item) return;
+    const v = taRef.current ? taRef.current.value : "";
+    const nv = v.slice(0, cmd.replaceFrom) + item.insert;
+    if (taRef.current) taRef.current.value = nv;
+    setHasText(nv.trim().length > 0);
+    scheduleComplete(nv);
+    if (taRef.current) taRef.current.focus();
+  };
+  const dispatchSlashCommand = async (text) => {
+    if (dispatchingRef.current) return;
+    dispatchingRef.current = true;
+    // Clear synchronously (like send) so a second Enter during the await reads
+    // an empty textarea and short-circuits - prevents double-dispatch / double
+    // /chat/stream for /skill <task>. Restored on error so input isn't lost.
+    if (taRef.current) { taRef.current.value = ""; }
+    setHasText(false);
+    const restore = () => { if (taRef.current) { taRef.current.value = text; } setHasText(true); };
+    try {
+      const sid = currentId || null;
+      let outcome;
+      try {
+        const r = await fetch(API+"/commands/dispatch", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({input:text, session_id:sid})});
+        if (!r.ok) throw new Error("HTTP "+r.status);
+        outcome = await r.json();
+      } catch(e) { flash("Couldn't reach the command service."); restore(); return; }
+      if (outcome.kind === "error") { flash(outcome.message || "Unknown command."); restore(); return; }
+      if (outcome.kind === "result") {
+        dispatchMsg({type:"add-cmd", result: outcome.result});
+      } else if (outcome.kind === "intent" && outcome.intent) {
+        const it = outcome.intent;
+        if (it.kind === "skill_run") {
+          // Run the task as a chat with the explicit skill loaded (§9.3 mode 1).
+          if (!currentId) { flash("Start a session first."); restore(); return; }
+          setCmd({open:false, items:[], replaceFrom:0, selected:0});
+          send(it.task, it.skill_name);
+          return;  // textarea already cleared; send owns the stream
+        }
+        try {
+          if (it.kind === "create_session") {
+            if (it.workspace) { await createSession(it.workspace, it.name); }
+            else { setWsInit({path:"", name: it.name || ""}); setShowWorkspace(true); }
+          } else if (it.kind === "list_sessions") {
+            await loadSessions(); flash("Refreshed the session list.");
+          } else if (it.kind === "switch_session") {
+            await switchSession(it.session_id);
+          } else if (it.kind === "rename_session") {
+            await renameSession(it.session_id, it.title);
+          } else if (it.kind === "delete_session") {
+            await deleteSession(it.session_id);
+          }
+        } catch(e) {
+          // Direct create failed (e.g. invalid workspace) -> fall back to the
+          // dialog pre-filled so the user can fix it instead of losing input.
+          if (it.kind === "create_session" && it.workspace) {
+            setWsInit({path: it.workspace, name: it.name || ""}); setShowWorkspace(true);
+          } else { flash(e.message || "Command failed."); }
+        }
+      }
+      setCmd({open:false, items:[], replaceFrom:0, selected:0});
+    } finally {
+      dispatchingRef.current = false;
+    }
+  };
+  const submitInput = () => {
+    const v = taRef.current ? taRef.current.value : "";
+    if (!v.trim()) return;
+    if (loading || dispatchingRef.current) return;  // don't dispatch/send while a chat stream or command dispatch is active
+    if (v.trim().startsWith("/")) dispatchSlashCommand(v);
+    else send(v);
   };
 
   const loadAttachments = async (id) => {
@@ -909,17 +1151,20 @@ function App() {
   }, [currentId, uploadFile]);
 
   /* ── Streaming send ────────────────────────────────────────────── */
-  const send = async (text) => {
-    if (!text || !text.trim() || !currentId || loading) return;
+  const send = async (text, skillName) => {
+    if (!text || !text.trim() || loading) return;
+    if (!currentId) { flash("Create a session first (or use /session new)."); return; }
     const body = text.trim();
     dispatchMsg({type:"add", msg:{type:"user", content:body}});
     dispatchMsg({type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
     if (taRef.current) { taRef.current.value = ""; }
     setHasText(false); setLoading(true); setStreaming(true);
     try {
+      const reqBody = {session_id:currentId, message:body, stream:true};
+      if (skillName) reqBody.skill = skillName;
       const resp = await fetch(API+"/chat/stream", {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({session_id:currentId, message:body, stream:true}),
+        body:JSON.stringify(reqBody),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const reader = resp.body.getReader();
@@ -948,16 +1193,23 @@ function App() {
     // During IME composition the browser fires keydown with isComposing=true
     // and/or keyCode===229. Do NOT send in that case — only compositionend
     // should commit the IME candidate.
+    // Command popup navigation (only while a completion list is open).
+    if (cmd.open && cmd.items.length) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setCmd(c => ({...c, selected:(c.selected+1)%c.items.length})); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); setCmd(c => ({...c, selected:(c.selected-1+c.items.length)%c.items.length})); return; }
+      if (e.key === "Escape") { setCmd(c => ({...c, open:false})); return; }
+      if (e.key === "Tab") { e.preventDefault(); pickCmd(cmd.selected); return; }
+    }
     if (e.key === "Enter" && !e.shiftKey && !composingRef.current
         && !(e.nativeEvent && e.nativeEvent.isComposing)
         && e.keyCode !== 229) {
       e.preventDefault();
-      send(taRef.current ? taRef.current.value : "");
+      submitInput();
     }
   };
 
   const pickSkill = async (name) => {
-    if (!currentId) { setPendingSkill(name); setShowWorkspace(true); return; }
+    if (!currentId) { setPendingSkill(name); setWsInit(null); setShowWorkspace(true); return; }
     if (taRef.current) { taRef.current.value = "Use the "+name+" skill to help me: "; setHasText(true); taRef.current.focus(); }
   };
 
@@ -1006,7 +1258,11 @@ function App() {
       )}
       {renameTarget && <RenameDialog session={renameTarget} onRename={renameSession} onClose={()=>setRenameTarget(null)}/>}
       {showSettings && <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}/>}
-      {showWorkspace && <WorkspaceDialog onClose={()=>{setShowWorkspace(false); setPendingSkill(null);}} onCreated={onSessionCreated}/>}
+      {showWorkspace && <WorkspaceDialog
+        onClose={()=>{setShowWorkspace(false); setWsInit(null); setPendingSkill(null);}}
+        createSession={createSession}
+        initialPath={wsInit ? wsInit.path : ""}
+        initialTitle={wsInit ? wsInit.name : ""}/>}
 
       <main className="main">
         <div className="topbar">
@@ -1032,6 +1288,9 @@ function App() {
           )}
         </div>
         <div className="composer">
+          {cmd.open && cmd.items.length>0 && (
+            <CommandPopup items={cmd.items} selected={cmd.selected} onSelect={pickCmd}/>
+          )}
           {attachments.length>0 && (
             <div className="attachments">
               {attachments.map(a => (<span key={a.attachment_id} className="attach-tag" title={a.filename}><span className="at-name">{a.filename}</span><span className="at-size">{fmtSize(a.size)}</span></span>))}
@@ -1040,18 +1299,18 @@ function App() {
           {uploading>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{width:uploading+"%"}}></div></div>}
           <div className="composer-row">
             <textarea ref={taRef} defaultValue=""
-                      onChange={e => setHasText(e.target.value.trim().length > 0)}
+                      onChange={e => { setHasText(e.target.value.trim().length > 0); scheduleComplete(e.target.value); }}
                       onKeyDown={onKey} onCompositionStart={isComposing} onCompositionEnd={isComposing}
-                      placeholder={currentId?"Describe what you need done…":"Start a session to begin"}
-                      disabled={!currentId} rows={1}/>
+                      placeholder={currentId?"Describe what you need done…  ·  type / for commands":"Type / for commands (e.g. /session new)"}
+                      rows={1}/>
             <label className="attach-btn" title="Attach a file">
               <span>📎</span>
               <input type="file" onChange={onFileInput} disabled={!currentId}/>
             </label>
-            <button className="send-btn" onClick={()=>send(taRef.current ? taRef.current.value : "")}
-                    disabled={!currentId||loading||!hasText}>Send</button>
+            <button className="send-btn" onClick={submitInput}
+                    disabled={loading||!hasText}>Send</button>
           </div>
-          <div className="composer-hint">enter to send · shift+enter for a new line</div>
+          <div className="composer-hint">type / for commands · tab to complete · enter to send · shift+enter for a new line</div>
         </div>
       </main>
       {toast && <div className="toast">{toast}</div>}

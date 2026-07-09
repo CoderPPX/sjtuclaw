@@ -6,6 +6,8 @@ class ChatRequest(BaseModel):
     session_id: str
     message: str
     stream: bool = False
+    # Optional explicit skill (README §9.3 mode 1) for /skill <name> <task>.
+    skill: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
