@@ -1,8 +1,11 @@
 import logging
+import uuid
+from datetime import datetime, timezone
 
 from agent.scheduler.Scheduler import Scheduler
 from agent.scheduler.SchedulerTask import SchedulerTask
 from agent.scheduler.SchedulerStore import SchedulerStore
+from agent.scheduler.SchedulerRunStore import SchedulerRunStore
 from agent.scheduler.CronScheduler import CronScheduler
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.sessions.SessionManager import SessionManager
@@ -24,6 +27,7 @@ class SchedulerManager:
         session_manager: SessionManager,
     ) -> None:
         self._store: SchedulerStore = SchedulerStore()
+        self._runs: SchedulerRunStore = SchedulerRunStore()
         self._agent_runtime: AgentRuntime = agent_runtime
         self._session_manager: SessionManager = session_manager
 
@@ -42,20 +46,39 @@ class SchedulerManager:
                 logger.warning(f"Failed to restore task {task.name}: {e}")
 
     def _handleTrigger(self, task: SchedulerTask) -> None:
-        """Handle a scheduled task trigger."""
+        """Handle a scheduled task trigger (README §7.3: status + execution history)."""
+        started = datetime.now(timezone.utc)
+        task.status = "running"
+        self._store.save(task)  # reflect in-flight state in listTasks
+        reply, error = "", ""
         try:
-            # Make sure the session exists
-            session = self._session_manager.switch(task.session_id)
+            # Read-only session check - must not hijack the global current-session
+            # pointer; agent_runtime.run switches itself.
+            session = self._session_manager.loadOrGet(task.session_id)
             if session is None:
-                logger.error(f"Task {task.name}: session {task.session_id} not found")
-                return
-
-            # Run through AgentRuntime (full loop with context/memory/tools)
+                raise RuntimeError(f"session {task.session_id} not found")
             logger.info(f"Running task: {task.name} in session {task.session_id[:8]}")
-            reply = self._agent_runtime.run(task.session_id, task.prompt)
+            reply = self._agent_runtime.run(task.session_id, task.prompt) or ""
+            task.status = "completed"
             logger.info(f"Task {task.name} completed: {reply[:100]}")
         except Exception as e:
+            error = str(e)
+            task.status = "failed"
             logger.error(f"Task {task.name} failed: {e}")
+        finally:
+            # Only re-save if the task still exists (a concurrent session
+            # delete could cascade-remove it mid-trigger - don't resurrect it).
+            if self._store.load(task.task_id) is not None:
+                self._store.save(task)
+            self._runs.append(task.task_id, {
+                "run_id": str(uuid.uuid4()),
+                "task_id": task.task_id,
+                "started_at": started.isoformat(),
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "status": task.status,
+                "reply": reply[:4000],
+                "error": error,
+            })
 
     def start(self) -> None:
         self._scheduler.start()
@@ -110,6 +133,7 @@ class SchedulerManager:
             return False
         self._scheduler.deleteTask(task_id)
         self._store.delete(task_id)
+        self._runs.deleteForTask(task_id)  # also remove execution history
         return True
 
     def enableTask(self, task_id: str) -> bool:
@@ -140,3 +164,14 @@ class SchedulerManager:
 
     def listTasks(self) -> list[SchedulerTask]:
         return self._store.list()
+
+    def listRuns(self, task_id: str) -> list[dict]:
+        """Return the execution history for a task (README §7.3)."""
+        return self._runs.listForTask(task_id)
+
+    def deleteForSession(self, session_id: str) -> None:
+        """Delete all tasks belonging to a session (cascade on session delete)."""
+        for task_id in self._store.list():
+            task = self._store.load(task_id)
+            if task is not None and task.session_id == session_id:
+                self.deleteTask(task_id)

@@ -17,7 +17,7 @@ def buildCompactCommands(session_manager, compaction_manager) -> list[SlashComma
         sid = parsed.session_id
         if not sid:
             return CommandOutcome(kind="error", message="No active session - open a session first.")
-        session = session_manager.switch(sid)
+        session = session_manager.loadOrGet(sid)
         if session is None:
             return CommandOutcome(kind="error", message=f"Session not found: {sid}")
         res = compaction_manager.compactNow(session)

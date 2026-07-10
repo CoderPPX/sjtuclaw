@@ -59,3 +59,12 @@ class SkillUsageTracker:
                 except json.JSONDecodeError:
                     pass
         return records
+
+    def deleteForSession(self, session_id: str) -> None:
+        """Remove a session's skill-usage log."""
+        path = USAGE_DIR / f"{session_id}.jsonl"
+        if path.exists():
+            try:
+                path.unlink()
+            except OSError:
+                pass

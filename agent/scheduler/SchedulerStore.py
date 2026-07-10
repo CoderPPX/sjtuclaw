@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from agent.scheduler.SchedulerTask import SchedulerTask
+from agent.persistence import atomicWriteJson, readJsonFile
 
 
 TASKS_DIR = Path("data/tasks")
@@ -15,31 +16,36 @@ class SchedulerStoreError(Exception):
 class SchedulerStore:
     """Persistent storage for scheduled tasks."""
 
-    def __init__(self) -> None:
-        TASKS_DIR.mkdir(parents=True, exist_ok=True)
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = root
+        (root or TASKS_DIR).mkdir(parents=True, exist_ok=True)
+
+    @property
+    def _dir(self) -> Path:
+        return self._root or TASKS_DIR
 
     def save(self, task: SchedulerTask) -> None:
         """Save a task to disk."""
-        path = TASKS_DIR / f"{task.task_id}.json"
+        path = self._dir / f"{task.task_id}.json"
         try:
-            path.write_text(json.dumps(task.toDict(), indent=2, ensure_ascii=False))
+            atomicWriteJson(path, task.toDict())
         except OSError as e:
             raise SchedulerStoreError(f"Failed to save task: {e}")
 
     def load(self, task_id: str) -> SchedulerTask | None:
         """Load a task from disk."""
-        path = TASKS_DIR / f"{task_id}.json"
+        path = self._dir / f"{task_id}.json"
         if not path.exists():
             return None
         try:
-            data = json.loads(path.read_text())
+            data = readJsonFile(path)
             return SchedulerTask.fromDict(data)
         except (json.JSONDecodeError, KeyError, OSError) as e:
             raise SchedulerStoreError(f"Invalid task file: {e}")
 
     def delete(self, task_id: str) -> None:
         """Delete a task file."""
-        path = TASKS_DIR / f"{task_id}.json"
+        path = self._dir / f"{task_id}.json"
         if path.exists():
             try:
                 path.unlink()
@@ -51,7 +57,7 @@ class SchedulerStore:
         if not TASKS_DIR.exists():
             return []
         tasks = []
-        for p in TASKS_DIR.iterdir():
+        for p in self._dir.iterdir():
             if p.suffix == ".json":
                 try:
                     task = self.load(p.stem)

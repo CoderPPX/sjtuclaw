@@ -10,11 +10,13 @@ delegates to the Runtime CommandRegistry - it contains no command logic.
 """
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from app.runtime.commands.CommandRegistry import CommandRegistry
+if TYPE_CHECKING:
+    from app.runtime.commands.CommandRegistry import CommandRegistry
 
 
 class CommandDispatchRequest(BaseModel):
@@ -24,7 +26,7 @@ class CommandDispatchRequest(BaseModel):
     session_id: str | None = None
 
 
-def createCommandRouter(command_registry: CommandRegistry) -> APIRouter:
+def createCommandRouter(command_registry: CommandRegistry, intent_executor=None) -> APIRouter:
     router = APIRouter(prefix="/commands", tags=["commands"])
 
     @router.get("/search")
@@ -40,6 +42,15 @@ def createCommandRouter(command_registry: CommandRegistry) -> APIRouter:
 
     @router.post("/dispatch")
     async def dispatchCommand(req: CommandDispatchRequest) -> dict:
-        return command_registry.dispatch(req.input, req.session_id).toDict()
+        outcome = command_registry.dispatch(req.input, req.session_id)
+        # Fulfill stateless intents server-side so every frontend shares one
+        # execution path (no per-frontend Intent->action reimplementation).
+        # UI-specific intents (create_session dialog, skill_run stream) stay as
+        # intents for the frontend.
+        if (outcome.kind == "intent" and outcome.intent is not None
+                and intent_executor is not None
+                and intent_executor.canFulfill(outcome.intent.kind)):
+            outcome = intent_executor.fulfill(outcome.intent)
+        return outcome.toDict()
 
     return router

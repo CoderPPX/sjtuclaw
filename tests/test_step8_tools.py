@@ -305,6 +305,18 @@ class Step8ToolTests(unittest.TestCase):
         self.assertFalse(r.is_error, r.result)
         self.assertEqual(r.result, str(self.ws_root))
 
+    def test_shell_lazy_restore_after_restart(self) -> None:
+        # Persisted shell state (cwd + env) survives a process restart via
+        # ShellManager.get() lazy restore (README §8.3).
+        state = self.shells.start(self.session, self.ws_root)
+        state.env_file.write_text("export FOO=bar\n", encoding="utf-8")
+        from agent.tools.WorkspaceTools import ShellManager
+        sm2 = ShellManager()  # fresh in-memory _shells (simulates restart)
+        restored = sm2.get(self.session)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.cwd, self.ws_root)
+        self.assertIn("FOO=bar", restored.env_file.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

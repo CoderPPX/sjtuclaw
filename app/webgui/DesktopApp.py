@@ -57,8 +57,6 @@ from agent.context.CompactionManager import CompactionManager
 from agent.tools.ToolRegistry import ToolRegistry
 from agent.tools.ToolExecutor import ToolExecutor
 from agent.runtime.AgentRuntime import AgentRuntime
-from gateway.GatewayServer import createGatewayApp
-from gateway.AttachmentStore import AttachmentStore, AttachmentIndex
 
 
 GATEWAY_HOST = "127.0.0.1"
@@ -112,42 +110,8 @@ def serveGateway(
     session_manager: SessionManager,
 ) -> None:
     """Run the Gateway in a background thread."""
-    from app.runtime import (
-        getApprovalManager,
-        getAttachmentIndex,
-        getAttachmentStore,
-        getCommandRegistry,
-        getContextBuilder,
-        getDownloadRegistry,
-        getRuntimeConfig,
-        getWorkspaceManager,
-        reloadModels,
-    )
-    from agent.approval.ApprovalManager import ApprovalManager
-    from gateway.DownloadRegistry import DownloadRegistry
-    try:
-        cb = getContextBuilder()
-        rc = getRuntimeConfig()
-        wm = getWorkspaceManager()
-        attachment_store = getAttachmentStore()
-        attachment_index = getAttachmentIndex()
-        download_registry = getDownloadRegistry()
-        approval_manager = getApprovalManager()
-        command_registry = getCommandRegistry()
-    except Exception:
-        cb = rc = wm = None
-        attachment_store = AttachmentStore()
-        attachment_index = AttachmentIndex(attachment_store)
-        download_registry = DownloadRegistry()
-        approval_manager = ApprovalManager()
-        command_registry = None
-    app = createGatewayApp(
-        session_manager, agent_runtime, attachment_store, attachment_index,
-        context_builder=cb, runtime_config=rc, model_reloader=reloadModels,
-        workspace_manager=wm,
-        download_registry=download_registry, approval_manager=approval_manager,
-        command_registry=command_registry,
-    )
+    from app.runtime import buildGatewayApp
+    app = buildGatewayApp(session_manager, agent_runtime)
 
     @app.get("/ui")
     async def ui() -> FileResponse:

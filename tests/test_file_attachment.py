@@ -209,29 +209,123 @@ class ContextBuilderAttachmentTest(unittest.TestCase):
         AS.ATTACHMENTS_ROOT = self._orig
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _block(self):
-        for m in self.cb.build(self.session):
-            if "[Attachments]" in (m.content or ""):
-                return m.content
-        return None
+    def _presentations(self):
+        return [m for m in self.cb.build(self.session) if "[Attachment id=" in (m.content or "")]
 
     def test_small_text_inlined(self):
         self.idx.createAttachment(self.session.session_id, b"hello note", "n.txt", "text/plain", "web_upload")
-        block = self._block()
-        self.assertIsNotNone(block)
-        self.assertIn("n.txt", block)
-        self.assertIn("hello note", block)  # inlined
+        ps = self._presentations()
+        self.assertEqual(len(ps), 1)
+        self.assertIn("n.txt", ps[0].content)
+        self.assertIn("hello note", ps[0].content)  # inlined
 
     def test_large_file_metadata_only(self):
-        big = b"x" * 20000
-        self.idx.createAttachment(self.session.session_id, big, "big.txt", "text/plain", "web_upload")
-        block = self._block()
-        self.assertIsNotNone(block)
-        self.assertIn("big.txt", block)
-        self.assertNotIn("xxxxxxxxxx", block)  # not inlined (over cap)
+        self.idx.createAttachment(self.session.session_id, b"x" * 20000, "big.txt", "text/plain", "web_upload")
+        ps = self._presentations()
+        self.assertEqual(len(ps), 1)
+        self.assertIn("big.txt", ps[0].content)
+        self.assertNotIn("xxxxxxxxxx", ps[0].content)  # not inlined (over cap)
 
-    def test_no_attachments_no_block(self):
-        self.assertIsNone(self._block())
+    def test_presented_once_not_reinlined(self):
+        # An attachment is presented exactly once; a second build must not append
+        # another presentation (so compaction, not re-inlining, bounds context).
+        self.idx.createAttachment(self.session.session_id, b"hi", "n.txt", "text/plain", "web_upload")
+        self.cb.build(self.session)
+        self.cb.build(self.session)
+        ps = [m for m in self.session.conversation.getMessages() if "[Attachment id=" in (m.content or "")]
+        self.assertEqual(len(ps), 1)
+
+    def test_no_attachments_no_presentation(self):
+        self.assertEqual(self._presentations(), [])
+
+
+class ReadAttachmentToolTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._orig = AS.ATTACHMENTS_ROOT
+        AS.ATTACHMENTS_ROOT = Path(self.tmp)
+        from agent.tools.WorkspaceTools import ReadAttachmentTool
+        from agent.tools.ToolCall import ToolCall
+        self.ToolCall = ToolCall
+        self.idx = AttachmentIndex(AttachmentStore())
+        self.tool = ReadAttachmentTool(self.idx)
+        self.sid = "s1"
+
+    def tearDown(self):
+        AS.ATTACHMENTS_ROOT = self._orig
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _call(self, aid):
+        tc = self.ToolCall(tool_call_id="x", tool_name="read_attachment",
+                           arguments={"attachment_id": aid}, session_id=self.sid)
+        return self.tool.execute(tc)
+
+    def test_text_attachment_decoded(self):
+        a = self.idx.createAttachment(self.sid, b"hello", "n.txt", "text/plain", "web_upload")
+        r = self._call(a.attachment_id)
+        self.assertIn("hello", r.result)
+        self.assertFalse(r.is_error)
+
+    def test_binary_attachment_summary(self):
+        a = self.idx.createAttachment(self.sid, b"\x00\x01\x02", "b.bin", "application/octet-stream", "web_upload")
+        r = self._call(a.attachment_id)
+        self.assertIn("binary", r.result)
+
+    def test_not_found(self):
+        r = self._call("nope")
+        self.assertTrue(r.is_error)
+
+
+class ApprovalSafetyLevelTest(unittest.TestCase):
+    def test_approval_driven_by_safety_level(self):
+        from agent.approval.ApprovalManager import ApprovalManager
+        from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_WRITE, SAFETY_SHELL
+        am = ApprovalManager()
+        self.assertFalse(am.requiresApproval(SAFETY_READ_ONLY))
+        self.assertTrue(am.requiresApproval(SAFETY_WRITE))
+        self.assertTrue(am.requiresApproval(SAFETY_SHELL))
+
+
+class SessionDeleteCascadeTest(unittest.TestCase):
+    def test_delete_calls_cleaners(self):
+        from agent.sessions.SessionManager import SessionManager
+
+        class FakeCleaner:
+            def __init__(self):
+                self.deleted = []
+
+            def deleteForSession(self, sid):
+                self.deleted.append(sid)
+
+        sm = SessionManager()
+        c1, c2 = FakeCleaner(), FakeCleaner()
+        sm.registerSessionCleaner(c1)
+        sm.registerSessionCleaner(c2)
+        tmp = tempfile.mkdtemp()
+        sess = sm.new(tmp, "T")
+        sm.delete(sess.session_id)
+        self.assertEqual(c1.deleted, [sess.session_id])
+        self.assertEqual(c2.deleted, [sess.session_id])
+
+
+class AttachmentIndexDeleteSessionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._orig = AS.ATTACHMENTS_ROOT
+        AS.ATTACHMENTS_ROOT = Path(self.tmp)
+        self.idx = AttachmentIndex(AttachmentStore())
+
+    def tearDown(self):
+        AS.ATTACHMENTS_ROOT = self._orig
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_delete_for_session_removes_dir_and_meta(self):
+        self.idx.createAttachment("s1", b"hi", "f.txt", "text/plain", "web_upload")
+        att_dir = AS.ATTACHMENTS_ROOT / "s1" / "attachments"
+        self.assertTrue(att_dir.exists())
+        self.idx.deleteForSession("s1")
+        self.assertFalse(att_dir.exists())
+        self.assertEqual(self.idx.list("s1"), [])
 
 
 if __name__ == "__main__":
