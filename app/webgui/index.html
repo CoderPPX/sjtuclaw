@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SJTUClaw</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTIwIDEyMCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0ibG9ic3Rlci1ncmFkaWVudCIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZjRkNGQiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjOTkxYjFiIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8IS0tIEJvZHkgLS0+CiAgPHBhdGggZD0iTTYwIDEwIEMzMCAxMCAxNSAzNSAxNSA1NSBDMTUgNzUgMzAgOTUgNDUgMTAwIEw0NSAxMTAgTDU1IDExMCBMNTUgMTAwIEM1NSAxMDAgNjAgMTAyIDY1IDEwMCBMNjUgMTEwIEw3NSAxMTAgTDc1IDEwMCBDOTAgOTUgMTA1IDc1IDEwNSA1NSBDMTA1IDM1IDkwIDEwIDYwIDEwWiIgZmlsbD0idXJsKCNsb2JzdGVyLWdyYWRpZW50KSIvPgogIDwhLS0gTGVmdCBDbGF3IC0tPgogIDxwYXRoIGQ9Ik0yMCA0NSBDNSA0MCAwIDUwIDUgNjAgQzEwIDcwIDIwIDY1IDI1IDU1IEMyOCA0OCAyNSA0NSAyMCA0NVoiIGZpbGw9InVybCgjbG9ic3Rlci1ncmFkaWVudCkiLz4KICA8IS0tIFJpZ2h0IENsYXcgLS0+CiAgPHBhdGggZD0iTTEwMCA0NSBDMTE1IDQwIDEyMCA1MCAxMTUgNjAgQzExMCA3MCAxMDAgNjUgOTUgNTUgQzkyIDQ4IDk1IDQ1IDEwMCA0NVoiIGZpbGw9InVybCgjbG9ic3Rlci1ncmFkaWVudCkiLz4KICA8IS0tIEFudGVubmEgLS0+CiAgPHBhdGggZD0iTTQ1IDE1IFEzNSA1IDMwIDgiIHN0cm9rZT0iI2ZmNGQ0ZCIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNNzUgMTUgUTg1IDUgOTAgOCIgc3Ryb2tlPSIjZmY0ZDRkIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDwhLS0gRXllcyAtLT4KICA8Y2lyY2xlIGN4PSI0NSIgY3k9IjM1IiByPSI2IiBmaWxsPSIjMDUwODEwIi8+CiAgPGNpcmNsZSBjeD0iNzUiIGN5PSIzNSIgcj0iNiIgZmlsbD0iIzA1MDgxMCIvPgogIDxjaXJjbGUgY3g9IjQ2IiBjeT0iMzQiIHI9IjIuNSIgZmlsbD0iIzAwZTVjYyIvPgogIDxjaXJjbGUgY3g9Ijc2IiBjeT0iMzQiIHI9IjIuNSIgZmlsbD0iIzAwZTVjYyIvPgo8L3N2Zz4K"/>
 <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
 <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
@@ -151,9 +152,8 @@ body {
   border-right:1px solid var(--line); display:flex; flex-direction:column;
 }
 .brand { padding:22px 20px 18px; display:flex; align-items:baseline; gap:10px; border-bottom:1px solid var(--line); }
-.brand-mark { font-family:"IBM Plex Mono",monospace; font-weight:600; font-size:13px; color:var(--petrol); letter-spacing:.04em; }
-.brand-mark::before { content:"◢◤"; margin-right:4px; color:var(--petrol); }
-.brand-name { font-family:"IBM Plex Sans",sans-serif; font-weight:600; font-size:17px; color:var(--paper); letter-spacing:-.01em; }
+.brand-mark { display:flex; align-items:center; gap:6px; font-family:"IBM Plex Sans",sans-serif; font-weight:600; font-size:17px; color:var(--petrol); letter-spacing:-.01em; }
+.brand-mark svg { width:18px; height:18px; flex-shrink:0; display:block; }
 
 .side-top { padding:8px 10px 4px; display:flex; flex-direction:column; gap:4px; border-bottom:1px solid var(--line); }
 .side-btn {
@@ -279,22 +279,71 @@ body {
 .settings-row .settings-field { flex:1; }
 .settings-save-row { display:flex; gap:10px; justify-content:flex-end; margin-top:8px; padding-top:14px; border-top:1px solid var(--line); }
 .settings-note { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; color:var(--muted-2); line-height:1.5; margin-top:4px; }
-.model-row {
-  display:flex; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--line);
-  border-radius:3px; margin-bottom:8px; background:var(--ink);
+/* ── Settings: Models (editable connection cards) ─────────────────── */
+.mc-list { display:flex; flex-direction:column; gap:12px; }
+.mc-head-label { display:flex; align-items:center; gap:10px; }
+.mc-count { font-family:"IBM Plex Mono",monospace; font-size:11px; color:var(--muted-2); }
+.mc-card {
+  border:1px solid var(--line); border-radius:5px; background:var(--ink);
+  padding:14px 16px; transition:border-color .15s, box-shadow .15s;
 }
-.model-row.default { border-left:2px solid var(--petrol); }
-.model-badge { font-family:"IBM Plex Mono",monospace; font-size:10px; padding:2px 7px; border-radius:2px; text-transform:uppercase; letter-spacing:.06em; }
-.model-badge.anthropic { background:var(--petrol-soft); color:var(--petrol); }
-.model-badge.openai { background:var(--ember-soft); color:var(--ember); }
-.model-name { font-size:13px; color:var(--paper); font-weight:500; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.model-url { font-family:"IBM Plex Mono",monospace; font-size:10.5px; color:var(--muted-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:200px; }
-.model-key { font-family:"IBM Plex Mono",monospace; font-size:10.5px; color:var(--muted); }
-.model-del { background:none; border:1px solid var(--line); color:var(--muted); cursor:pointer; border-radius:3px; padding:3px 9px; font-size:12px; }
-.model-del:hover { color:var(--ember); border-color:var(--ember); }
-.model-default-btn { background:none; border:1px solid var(--line); color:var(--muted); cursor:pointer; border-radius:3px; padding:3px 9px; font-size:11px; font-family:"IBM Plex Mono",monospace; }
-.model-default-btn.is-default { color:var(--petrol); border-color:var(--petrol); }
-.add-model-form { border:1px dashed var(--line); border-radius:3px; padding:14px; margin-top:10px; }
+.mc-card.default { border-left:3px solid var(--petrol); }
+.mc-card.dirty { border-color:var(--petrol); box-shadow:inset 0 0 0 1px var(--petrol); }
+.mc-card.add { border-style:dashed; }
+.mc-card-head { display:flex; align-items:center; gap:10px; margin-bottom:14px; flex-wrap:wrap; }
+.mc-badge {
+  display:inline-flex; align-items:center; gap:5px; font-family:"IBM Plex Mono",monospace;
+  font-size:10px; text-transform:uppercase; letter-spacing:.06em; padding:3px 8px;
+  border-radius:3px; background:var(--panel-2); color:var(--muted); flex-shrink:0;
+}
+.mc-badge .dot { width:6px; height:6px; border-radius:50%; background:var(--muted); }
+.mc-badge.anthropic { background:var(--petrol-soft); color:var(--petrol); }
+.mc-badge.anthropic .dot { background:var(--petrol); }
+.mc-badge.openai { background:var(--ember-soft); color:var(--ember); }
+.mc-badge.openai .dot { background:var(--ember); }
+.mc-name { flex:1; min-width:140px; font-size:14px; font-weight:500; color:var(--paper); }
+.mc-pill {
+  font-family:"IBM Plex Mono",monospace; font-size:10px; text-transform:uppercase; letter-spacing:.06em;
+  color:var(--petrol); padding:3px 8px; border:1px solid var(--petrol); border-radius:3px; flex-shrink:0;
+}
+.mc-icon-btn {
+  background:none; border:1px solid var(--line); color:var(--muted); cursor:pointer;
+  border-radius:3px; padding:4px 10px; font-size:11.5px; font-family:"IBM Plex Sans",sans-serif;
+  flex-shrink:0; transition:color .15s, border-color .15s;
+}
+.mc-icon-btn:hover { color:var(--paper); border-color:var(--muted); }
+.mc-icon-btn.danger:hover { color:var(--ember); border-color:var(--ember); }
+.mc-body { display:grid; grid-template-columns:150px 1fr 1fr; gap:14px; }
+.mc-field { display:flex; flex-direction:column; gap:6px; min-width:0; }
+.mc-field label { font-family:"IBM Plex Mono",monospace; font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--muted-2); }
+.mc-seg { display:inline-flex; border:1px solid var(--line); border-radius:3px; overflow:hidden; align-self:flex-start; }
+.mc-seg-btn { background:none; border:none; color:var(--muted); cursor:pointer; padding:5px 11px; font-family:"IBM Plex Mono",monospace; font-size:10px; text-transform:uppercase; letter-spacing:.06em; transition:background .12s, color .12s; }
+.mc-seg-btn.active { background:var(--petrol-soft); color:var(--petrol); }
+.mc-seg-btn:not(.active):hover { color:var(--paper); }
+.mc-input {
+  width:100%; background:transparent; border:none; border-bottom:1px solid var(--line);
+  color:var(--paper); padding:5px 2px; font-family:"IBM Plex Sans",sans-serif; font-size:13px; outline:none;
+  border-radius:0; transition:border-color .15s; min-width:0;
+}
+.mc-input:focus { border-bottom-color:var(--petrol); }
+.mc-input.mono { font-family:"IBM Plex Mono",monospace; font-size:12px; }
+.mc-input::placeholder { color:var(--muted-2); }
+.mc-key-row { display:flex; align-items:flex-end; gap:6px; }
+.mc-key-row .mc-input { flex:1; min-width:0; }
+.mc-eye { background:none; border:none; border-bottom:1px solid var(--line); color:var(--muted); cursor:pointer; padding:5px 4px; font-size:13px; line-height:1; }
+.mc-eye:hover { color:var(--paper); }
+.mc-footer { display:flex; gap:8px; justify-content:flex-end; align-items:center; margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+.mc-error { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; color:var(--ember); margin-top:10px; }
+.mc-flash { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; color:var(--petrol); margin-top:2px; }
+.mc-add-btn {
+  align-self:flex-start; background:var(--panel-2); border:1px dashed var(--line); color:var(--muted);
+  cursor:pointer; border-radius:5px; padding:9px 14px; font-family:"IBM Plex Sans",sans-serif; font-size:12.5px;
+  transition:color .15s, border-color .15s;
+}
+.mc-add-btn:hover { color:var(--petrol); border-color:var(--petrol); }
+.mc-empty { border:1px dashed var(--line); border-radius:5px; padding:28px 20px; text-align:center; }
+.mc-empty-title { font-family:"IBM Plex Sans",sans-serif; font-size:14px; color:var(--paper); margin-bottom:4px; }
+.mc-empty-sub { font-family:"IBM Plex Sans",sans-serif; font-size:12px; color:var(--muted-2); margin-bottom:14px; }
 .theme-card {
   border:1px solid var(--line); border-radius:4px; padding:14px; cursor:pointer; flex:1 1 160px; min-width:150px; transition:border-color .15s;
 }
@@ -381,6 +430,10 @@ body {
 .cmd-result-line { white-space:pre-wrap; word-break:break-word; }
 .uploaded { font-family:"IBM Plex Sans",sans-serif; font-size:13px; color:var(--petrol); padding:2px 0; }
 .uploaded::before { content:"📎 Uploaded: "; font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted); letter-spacing:.06em; }
+/* Persisted attachment record (rendered from a system message on reload). */
+.attach-record { font-family:"IBM Plex Sans",sans-serif; font-size:13px; color:var(--petrol); padding:2px 0; display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+.attach-record-name { font-weight:600; }
+.attach-record-meta { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted); letter-spacing:.04em; }
 
 /* ── Drop zone overlay ───────────────────────────────────────────── */
 .drop-zone {
@@ -460,6 +513,26 @@ body {
 .ws-err { color:#e0a89a; }
 .ws-checking,.ws-hint { color:var(--muted-2); }
 .ws-resolved { color:var(--muted); font-family:"IBM Plex Mono",monospace; font-size:10.5px; }
+
+/* ── Workspace path completion popup ──────────────────────────── */
+.ws-complete {
+  position:absolute; left:0; right:0; top:100%; margin-top:2px;
+  background:var(--panel); border:1px solid var(--line); border-radius:3px;
+  max-height:200px; overflow-y:auto; z-index:10;
+  box-shadow:0 6px 16px rgba(0,0,0,.45);
+}
+.ws-complete::-webkit-scrollbar { width:6px; }
+.ws-complete::-webkit-scrollbar-thumb { background:var(--line); border-radius:3px; }
+.ws-comp-item {
+  display:flex; align-items:center; gap:7px; padding:6px 10px; cursor:pointer;
+  font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--fg);
+  border-bottom:1px solid var(--line); transition:background .1s;
+}
+.ws-comp-item:last-child { border-bottom:none; }
+.ws-comp-item.active, .ws-comp-item:hover { background:var(--panel-2); color:var(--paper); }
+.ws-comp-icon { flex-shrink:0; font-size:12px; opacity:.7; }
+.ws-comp-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ws-comp-path { font-family:"IBM Plex Sans",sans-serif; font-size:10px; color:var(--muted-2); margin-left:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:160px; }
 
 /* ── Topbar workspace readout (immutable mount-point) ────────────── */
 .topbar { position:relative; }
@@ -579,6 +652,20 @@ function Step({ msg, streaming }) {
     <div className="step step-cmd"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="cmd-result"><div className="cmd-result-title">{r.title||"Command result"}</div>{lines.map((l,i)=><div key={i} className="cmd-result-line">{l}</div>)}</div></div></div>);}
   if (t === "uploaded") return (
     <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="uploaded">{msg.filename}</div></div></div>);
+  if (t === "system") {
+    // The only system messages persisted to the conversation are attachment
+    // presentations (ContextBuilder.presentNewAttachments). Render them as a
+    // durable attachment record so they survive reload; ignore any other system
+    // message. Header: [Attachment id=<id>] <filename> (<size> bytes, <mime>, source=...)
+    const c = msg.content || "";
+    if (!c.startsWith("[Attachment id=")) return null;
+    const firstLine = c.split("\n")[0];
+    const m = firstLine.match(/^\[Attachment id=[^\]]*\]\s+(.+?)\s+\((\d+)\s*bytes,\s*([^,]+),\s*(.+)\)$/);
+    const filename = m ? m[1] : firstLine.replace(/^\[Attachment id=[^\]]*\]\s*/, "");
+    const meta = m ? (m[2] + " bytes · " + m[3] + " · " + m[4]) : "";
+    return (
+      <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="attach-record"><span className="attach-record-name">📎 {filename}</span>{meta && <span className="attach-record-meta">{meta}</span>}</div></div></div>);
+  }
   return null;
 }
 
@@ -599,10 +686,21 @@ function ModelsTab() {
   const [cfg, setCfg] = useState({default:"", models:{}});
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState("");
-  const [add, setAdd] = useState({provider:"anthropic", model:"", base_url:"", api_key:""});
+  const [drafts, setDrafts] = useState({});        // key -> {type,base_url,api_key,model} (editable copy)
+  const [reveal, setReveal] = useState({});         // key -> bool (show API key)
+  const [errors, setErrors] = useState({});         // key -> validation message
+  const [adding, setAdding] = useState(false);
+  const [nd, setNd] = useState({type:"anthropic", model:"", base_url:"", api_key:""});
+  const [ndErr, setNdErr] = useState("");
+  const [ndReveal, setNdReveal] = useState(false);
 
   const load = useCallback(async () => {
-    try { setCfg(await fetch(API+"/config/models").then(r=>r.json())); } catch(e){ setFlash("Load failed"); }
+    try {
+      const c = await fetch(API+"/config/models").then(r=>r.json());
+      setCfg(c);
+      const d = {}; for (const [k,m] of Object.entries(c.models||{})) d[k] = {...m};
+      setDrafts(d);
+    } catch(e) { setFlash("Couldn't load models."); }
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -610,59 +708,125 @@ function ModelsTab() {
     setSaving(true);
     try {
       await fetch(API+"/config/models", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(newCfg)});
-      setCfg(newCfg); setFlash("Saved. Restart to apply model changes.");
+      setCfg(newCfg);
+      const d = {}; for (const [k,m] of Object.entries(newCfg.models||{})) d[k] = {...m};
+      setDrafts(d);
+      setFlash("Saved - models.json updated, active client rebuilt.");
       setTimeout(()=>setFlash(""), 3500);
-    } catch(e) { setFlash("Save failed"); }
+    } catch(e) { setFlash("Save failed."); }
     setSaving(false);
   };
-  const doAdd = () => {
-    if (!add.model.trim()) return;
-    const key = add.model.trim();
-    const newModels = {...cfg.models, [key]: {type:add.provider, base_url:add.base_url, api_key:add.api_key, model:key}};
-    const newCfg = {...cfg, models:newModels, default: cfg.default || key};
-    save(newCfg); setAdd({provider:"anthropic", model:"", base_url:"", api_key:""});
+
+  const draftOf = (k) => drafts[k] || {type:"openai", base_url:"", api_key:"", model:k};
+  const isDirty = (k) => {
+    const o = cfg.models[k], d = drafts[k];
+    if (!o || !d) return false;
+    return o.type!==d.type || o.base_url!==(d.base_url||"") || o.api_key!==(d.api_key||"") || k!==(d.model||"").trim();
   };
-  const doDelete = (key) => {
-    const newModels = {...cfg.models}; delete newModels[key];
-    let newDefault = cfg.default;
-    if (newDefault === key) newDefault = Object.keys(newModels)[0] || "";
-    save({...cfg, models:newModels, default:newDefault});
+  const setField = (k, f, v) => setDrafts(s => ({...s, [k]: {...s[k], [f]: v}}));
+
+  const saveCard = (k) => {
+    const d = drafts[k]; if (!d) return;
+    const name = (d.model||"").trim();
+    if (!name) { setErrors(s=>({...s,[k]:"Model name is required."})); return; }
+    if (Object.keys(cfg.models).some(x => x!==k && x===name)) { setErrors(s=>({...s,[k]:"A model with this name already exists."})); return; }
+    setErrors(s=>({...s,[k]:""}));
+    const newModels = {};
+    for (const [ok,om] of Object.entries(cfg.models)) {
+      newModels[ok===k ? name : ok] = ok===k ? {type:d.type, base_url:d.base_url||"", api_key:d.api_key||"", model:name} : om;
+    }
+    save({default: cfg.default===k ? name : cfg.default, models:newModels});
   };
-  const setDefault = (key) => save({...cfg, default:key});
+  const revertCard = (k) => { setDrafts(s=>({...s,[k]:{...cfg.models[k]}})); setErrors(s=>({...s,[k]:""})); };
+  const setDefault = (k) => save({...cfg, default:k});
+  const deleteModel = (k) => {
+    const newModels = {...cfg.models}; delete newModels[k];
+    save({default: cfg.default===k ? (Object.keys(newModels)[0]||"") : cfg.default, models:newModels});
+  };
+
+  const addModel = () => {
+    const name = (nd.model||"").trim();
+    if (!name) { setNdErr("Model name is required."); return; }
+    if (Object.keys(cfg.models).includes(name)) { setNdErr("A model with this name already exists."); return; }
+    setNdErr("");
+    save({...cfg, models:{...cfg.models, [name]: {type:nd.type, base_url:nd.base_url||"", api_key:nd.api_key||"", model:name}}, default: cfg.default || name});
+    setNd({type:"anthropic", model:"", base_url:"", api_key:""}); setAdding(false);
+  };
+  const cancelAdd = () => { setNd({type:"anthropic", model:"", base_url:"", api_key:""}); setNdErr(""); setAdding(false); };
+
+  const seg = (active, onPick) => (["anthropic","openai"].map(p =>
+    <button key={p} className={"mc-seg-btn"+(active===p?" active":"")} onClick={()=>onPick(p)}>{p}</button>));
+
+  const renderFields = (d, k, onName, onType, onUrl, onKey, revealOn, toggleReveal, err) => (
+    <>
+      <div className="mc-card-head">
+        <span className={"mc-badge "+(d.type||"openai")}><span className="dot"></span>{d.type||"?"}</span>
+        <input className="mc-input mc-name" value={d.model||""} onChange={e=>onName(e.target.value)} placeholder="model name"/>
+        {k && (cfg.default===k
+          ? <span className="mc-pill">★ default</span>
+          : <button className="mc-icon-btn" onClick={()=>setDefault(k)}>Set default</button>)}
+        {k && <button className="mc-icon-btn danger" onClick={()=>deleteModel(k)}>Delete</button>}
+      </div>
+      <div className="mc-body">
+        <div className="mc-field"><label>Provider</label><div className="mc-seg">{seg(d.type||"openai", onType)}</div></div>
+        <div className="mc-field"><label>Base URL</label>
+          <input className="mc-input mono" value={d.base_url||""} onChange={e=>onUrl(e.target.value)} placeholder="https://api.example.com/v1"/></div>
+        <div className="mc-field"><label>API key</label>
+          <div className="mc-key-row">
+            <input className="mc-input mono" type={revealOn?"text":"password"} value={d.api_key||""} onChange={e=>onKey(e.target.value)} placeholder="sk-..."/>
+            <button className="mc-eye" onClick={toggleReveal} title={revealOn?"Hide":"Show"}>{revealOn?"🙈":"👁"}</button>
+          </div></div>
+      </div>
+      {err && <div className="mc-error">{err}</div>}
+    </>
+  );
 
   return (
-    <div>
-      <div className="settings-section-label">Available Models</div>
-      {Object.keys(cfg.models).length === 0 && <div className="settings-note">No models configured.</div>}
-      {Object.entries(cfg.models).map(([key, m]) => (
-        <div key={key} className={"model-row" + (cfg.default===key?" default":"")}>
-          <span className={"model-badge " + (m.type||"openai")}>{m.type||"?"}</span>
-          <span className="model-name">{key}</span>
-          <span className="model-url" title={m.base_url}>{m.base_url}</span>
-          <span className="model-key">{m.api_key ? m.api_key.slice(0,6)+"••••"+m.api_key.slice(-4) : "(no key)"}</span>
-          <button className={"model-default-btn" + (cfg.default===key?" is-default":"")} onClick={()=>setDefault(key)}>{cfg.default===key?"default":"set default"}</button>
-          <button className="model-del" onClick={()=>doDelete(key)}>Delete</button>
-        </div>
-      ))}
-      <div className="add-model-form">
-        <div className="settings-section-label" style={{marginBottom:"10px"}}>Add Model</div>
-        <div className="settings-row">
-          <div className="settings-field"><label>Provider</label>
-            <select value={add.provider} onChange={e=>setAdd({...add, provider:e.target.value})}>
-              <option value="anthropic">anthropic</option><option value="openai">openai</option>
-            </select>
-          </div>
-          <div className="settings-field"><label>Model Name</label>
-            <input value={add.model} onChange={e=>setAdd({...add, model:e.target.value})} placeholder="deepseek-v4-flash"/></div>
-        </div>
-        <div className="settings-field"><label>Base URL</label>
-          <input value={add.base_url} onChange={e=>setAdd({...add, base_url:e.target.value})} placeholder="https://api.deepseek.com/anthropic"/></div>
-        <div className="settings-field"><label>API Key</label>
-          <input value={add.api_key} onChange={e=>setAdd({...add, api_key:e.target.value})} placeholder="sk-..." type="password"/></div>
-        <div className="settings-save-row"><button className="dialog-confirm" onClick={doAdd} disabled={saving||!add.model.trim()}>Add</button></div>
+    <div className="mc-list">
+      <div className="mc-head-label">
+        <span className="settings-section-label" style={{marginBottom:0}}>Connected models</span>
+        <span className="mc-count">{Object.keys(cfg.models).length}</span>
       </div>
-      {flash && <div className="settings-note" style={{marginTop:"10px", color:"var(--petrol)"}}>{flash}</div>}
-      <div className="settings-note" style={{marginTop:"14px"}}>Model changes write to config/models.json and rebuild the active LLM client immediately — no restart needed.</div>
+
+      {Object.keys(cfg.models).length === 0 && !adding && (
+        <div className="mc-empty">
+          <div className="mc-empty-title">No models yet</div>
+          <div className="mc-empty-sub">Add a model to start running sessions.</div>
+          <button className="mc-add-btn" onClick={()=>setAdding(true)}>+ Add model</button>
+        </div>
+      )}
+
+      {Object.entries(cfg.models).map(([key,_]) => {
+        const d = draftOf(key); const dr = isDirty(key); const err = errors[key];
+        return (
+          <div key={key} className={"mc-card"+(cfg.default===key?" default":"")+(dr?" dirty":"")}>
+            {renderFields(d, key, v=>setField(key,"model",v), p=>setField(key,"type",p), v=>setField(key,"base_url",v), v=>setField(key,"api_key",v), !!reveal[key], ()=>setReveal(s=>({...s,[key]:!s[key]})), err)}
+            {dr && (
+              <div className="mc-footer">
+                <button className="mc-icon-btn" onClick={()=>revertCard(key)}>Revert</button>
+                <button className="dialog-confirm" onClick={()=>saveCard(key)} disabled={saving}>Save changes</button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {adding && (
+        <div className="mc-card add">
+          {renderFields(nd, null, v=>setNd({...nd,model:v}), p=>setNd({...nd,type:p}), v=>setNd({...nd,base_url:v}), v=>setNd({...nd,api_key:v}), ndReveal, ()=>setNdReveal(v=>!v), ndErr)}
+          <div className="mc-footer">
+            <button className="mc-icon-btn" onClick={cancelAdd}>Cancel</button>
+            <button className="dialog-confirm" onClick={addModel} disabled={saving||!(nd.model||"").trim()}>Add model</button>
+          </div>
+        </div>
+      )}
+
+      {!adding && Object.keys(cfg.models).length > 0 && (
+        <button className="mc-add-btn" onClick={()=>setAdding(true)}>+ Add model</button>
+      )}
+
+      {flash && <div className="mc-flash">{flash}</div>}
+      <div className="settings-note" style={{marginTop:"6px"}}>Changes write to config/models.json and rebuild the active LLM client immediately - no restart needed.</div>
     </div>
   );
 }
@@ -812,9 +976,24 @@ function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) 
   const [checking, setChecking] = useState(false);
   const [creating, setCreating] = useState(false);
   const [err, setErr] = useState("");
-  const ref = useRef(null);
-  useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+  const [completions, setCompletions] = useState([]);
+  const [compIdx, setCompIdx] = useState(-1);
+  const inputRef = useRef(null);
+  const popupRef = useRef(null);
+  const compTimer = useRef(null);
+  useEffect(() => { if (inputRef.current) inputRef.current.focus(); }, []);
   useEffect(() => { if (initialPath) validate(initialPath); /* mount only */ }, []);
+
+  /* Close popup on outside click */
+  useEffect(() => {
+    const h = (e) => {
+      if (popupRef.current && !popupRef.current.contains(e.target)
+          && inputRef.current && !inputRef.current.contains(e.target))
+        setCompletions([]);
+    };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, []);
 
   const validate = async (p) => {
     if (!p.trim()) { setVal(null); return; }
@@ -824,6 +1003,31 @@ function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) 
       setVal(await r.json());
     } catch(e) { setVal(null); }
     setChecking(false);
+  };
+
+  const fetchCompletions = async (v) => {
+    if (!v.trim()) { setCompletions([]); return; }
+    try {
+      const r = await fetch(API+"/workspace/list?prefix="+encodeURIComponent(v));
+      if (!r.ok) { setCompletions([]); return; }
+      const data = await r.json();
+      setCompletions(Array.isArray(data) ? data : []);
+    } catch(e) { setCompletions([]); }
+  };
+
+  const scheduleComplete = (v) => {
+    if (compTimer.current) clearTimeout(compTimer.current);
+    setCompIdx(-1);
+    compTimer.current = setTimeout(() => fetchCompletions(v), 150);
+  };
+
+  const pickCompletion = (item) => {
+    setCompletions([]);
+    setCompIdx(-1);
+    setPath(item.path);
+    setVal(null);
+    setErr("");
+    setTimeout(() => validate(item.path), 50);
   };
 
   const create = async () => {
@@ -841,14 +1045,34 @@ function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) 
       <div className="dialog ws-dialog">
         <div className="dialog-title">Select Workspace</div>
         <div className="ws-thesis">Where does this session live?</div>
-        <div className="settings-field">
+        <div className="settings-field" style={{position:"relative"}}>
           <label>Workspace directory — absolute path</label>
-          <input ref={ref} value={path} spellCheck={false}
-                 onChange={e=>{setPath(e.target.value); setVal(null); setErr("");}}
-                 onBlur={()=>validate(path)}
-                 onKeyDown={e=>{if(e.key==="Enter"){ if(val&&val.valid){create();} else {validate(path);} }}}
+          <input ref={inputRef} value={path} spellCheck={false}
+                 onChange={e=>{setPath(e.target.value); setVal(null); setErr(""); scheduleComplete(e.target.value);}}
+                 onBlur={()=>{ /* defer so pickCompletion (mousedown) runs first and updates path */ setTimeout(() => validate(path), 80); }}
+                 onKeyDown={e=>{
+                   if (completions.length) {
+                     if (e.key === "ArrowDown") { e.preventDefault(); setCompIdx(i => Math.min(i+1, completions.length-1)); return; }
+                     if (e.key === "ArrowUp") { e.preventDefault(); setCompIdx(i => Math.max(i-1, -1)); return; }
+                     if (e.key === "Tab") { e.preventDefault(); pickCompletion(compIdx>=0 ? completions[compIdx] : completions[0]); return; }
+                     if (e.key === "Escape") { setCompletions([]); setCompIdx(-1); return; }
+                   }
+                   if (e.key === "Enter") { if (val && val.valid) { create(); } else { validate(path); } }
+                 }}
                  placeholder="/home/you/project/backend"
                  className={"ws-input"+(val?(val.valid?" ws-valid":" ws-invalid"):"")}/>
+          {completions.length > 0 && (
+            <div className="ws-complete" ref={popupRef}>
+              {completions.map((c, i) => (
+                <div key={i} className={"ws-comp-item"+(i===compIdx?" active":"")}
+                     onMouseDown={e=>{e.preventDefault(); pickCompletion(c);}}>
+                  <span className="ws-comp-icon">📁</span>
+                  <span className="ws-comp-name">{c.name}</span>
+                  <span className="ws-comp-path">{c.path}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
         <div className="ws-validation">
           {checking ? <span className="ws-checking">Checking…</span>
@@ -871,10 +1095,10 @@ function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) 
 }
 
 /* ── Slash command completion popup ─────────────────────────────── */
-function CommandPopup({items, selected, onSelect}) {
+function CommandPopup({items, selected, onSelect, popupRef}) {
   if (!items || items.length === 0) return null;
   return (
-    <div className="cmd-popup">
+    <div className="cmd-popup" ref={popupRef}>
       {items.map((it, i) => (
         <div key={i} className={"cmd-item"+(i===selected?" active":"")} onClick={()=>onSelect(i)}>
           <span className="cmd-label">{it.label}</span>
@@ -915,6 +1139,7 @@ function App() {
   const [cmd, setCmd] = useState({open:false, items:[], replaceFrom:0, selected:0});
   const [wsInit, setWsInit] = useState(null); // {path, name} prefill for the WorkspaceDialog
   const cmdTimer = useRef(null);
+  const cmdPopupRef = useRef(null);
   const dispatchingRef = useRef(false); // re-entry guard for slash dispatch (across the async boundary)
 
   useEffect(() => { loadSessions(); }, []);
@@ -1241,6 +1466,29 @@ function App() {
     if (cmd.open && cmd.items.length) {
       if (e.key === "ArrowDown") { e.preventDefault(); setCmd(c => ({...c, selected:(c.selected+1)%c.items.length})); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setCmd(c => ({...c, selected:(c.selected-1+c.items.length)%c.items.length})); return; }
+      if (e.key === "PageDown") {
+        e.preventDefault();
+        const el = cmdPopupRef.current;
+        if (!el) return;
+        const maxScroll = el.scrollHeight - el.clientHeight;
+        if (el.scrollTop >= maxScroll - 2) {
+          setCmd(c => ({...c, selected: c.items.length - 1}));
+        } else {
+          el.scrollTop = Math.min(el.scrollTop + el.clientHeight, maxScroll);
+        }
+        return;
+      }
+      if (e.key === "PageUp") {
+        e.preventDefault();
+        const el = cmdPopupRef.current;
+        if (!el) return;
+        if (el.scrollTop <= 0) {
+          setCmd(c => ({...c, selected: 0}));
+        } else {
+          el.scrollTop = Math.max(el.scrollTop - el.clientHeight, 0);
+        }
+        return;
+      }
       if (e.key === "Escape") { setCmd(c => ({...c, open:false})); return; }
       if (e.key === "Tab") { e.preventDefault(); pickCmd(cmd.selected); return; }
     }
@@ -1269,7 +1517,7 @@ function App() {
   return (
     <>
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark">SJTU</span><span className="brand-name">Claw</span></div>
+        <div className="brand"><span className="brand-mark"><svg viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="lobster-gradient" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stopColor="#ff4d4d"/><stop offset="100%" stopColor="#991b1b"/></linearGradient></defs><path d="M60 10 C30 10 15 35 15 55 C15 75 30 95 45 100 L45 110 L55 110 L55 100 C55 100 60 102 65 100 L65 110 L75 110 L75 100 C90 95 105 75 105 55 C105 35 90 10 60 10Z" fill="url(#lobster-gradient)"/><path d="M20 45 C5 40 0 50 5 60 C10 70 20 65 25 55 C28 48 25 45 20 45Z" fill="url(#lobster-gradient)"/><path d="M100 45 C115 40 120 50 115 60 C110 70 100 65 95 55 C92 48 95 45 100 45Z" fill="url(#lobster-gradient)"/><path d="M45 15 Q35 5 30 8" stroke="#ff4d4d" strokeWidth="3" strokeLinecap="round"/><path d="M75 15 Q85 5 90 8" stroke="#ff4d4d" strokeWidth="3" strokeLinecap="round"/><circle cx="45" cy="35" r="6" fill="#050810"/><circle cx="75" cy="35" r="6" fill="#050810"/><circle cx="46" cy="34" r="2.5" fill="#00e5cc"/><circle cx="76" cy="34" r="2.5" fill="#00e5cc"/></svg>SJTUClaw</span></div>
         <div className="side-top">
           <button className="side-btn settings" onClick={() => setShowSettings(true)}>Settings</button>
           <button className="side-btn new-sess" onClick={startSession}>Start a Session</button>
@@ -1332,7 +1580,7 @@ function App() {
         </div>
         <div className="composer">
           {cmd.open && cmd.items.length>0 && (
-            <CommandPopup items={cmd.items} selected={cmd.selected} onSelect={pickCmd}/>
+            <CommandPopup items={cmd.items} selected={cmd.selected} onSelect={pickCmd} popupRef={cmdPopupRef}/>
           )}
           {attachments.length>0 && (
             <div className="attachments">

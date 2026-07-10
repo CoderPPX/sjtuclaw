@@ -71,17 +71,49 @@ class ContextBuilder:
 
     def _attachmentPresentation(self, a, session_id: str) -> str:
         """One-time presentation of an attachment: metadata + inlined text (small/
-        text); binary/large get metadata only (use the read_attachment tool)."""
+        text); binary/large (or unreadable) get metadata only AND an explicit
+        read_attachment instruction - the docstring's intent, now surfaced to the
+        model so it knows how to read a non-inlined file instead of falling back
+        to search_file/list_dir."""
         provenance = f"source={a.source}" + (f", path={a.original_path}" if a.original_path else "")
         lines = [f"[Attachment id={a.attachment_id}] {a.filename} "
                  f"({a.size} bytes, {a.mime_type}, {provenance})"]
+        inlined = False
         if a.size <= _INLINE_SIZE_CAP and self._isInlineText(a.mime_type):
             content = self._attachment_service.loadContent(session_id, a.attachment_id)
             if content is not None:
                 lines.append("```")
                 lines.append(content.decode("utf-8", errors="replace"))
                 lines.append("```")
+                inlined = True
+        if not inlined:
+            # Not inlined (too large, binary, or content missing): tell the model
+            # exactly how to read it rather than leaving a bare metadata line.
+            lines.append(
+                f"内容未内联。读取此文件请调用 read_attachment 工具，"
+                f"参数 attachment_id={a.attachment_id}。"
+            )
         return "\n".join(lines)
+
+    def presentNewAttachments(self, session: Session) -> None:
+        """Present each not-yet-presented attachment ONCE as a conversation
+        SystemMessage, so it participates in compaction like any history
+        (README §6.5 + §4). Tracked on the session - never re-presented after
+        compaction/restart.
+
+        Call this BEFORE appending the user's message (AgentRuntime._prepare)
+        so the presentation precedes the question chronologically. build() no
+        longer presents; it only assembles context (plus the always-on manifest).
+        """
+        if self._attachment_service is None:
+            return
+        for a in self._attachment_service.list(session.session_id):
+            if a.attachment_id in session.presented_attachment_ids:
+                continue
+            session.conversation.addMessage(
+                SystemMessage(content=self._attachmentPresentation(a, session.session_id))
+            )
+            session.markAttachmentPresented(a.attachment_id)
 
     def build(self, session: Session) -> list[BaseMessage]:
         messages: list[BaseMessage] = []
@@ -104,18 +136,24 @@ class ContextBuilder:
         for mem in memories:
             messages.append(SystemMessage(content=f"[Memory] {mem.content}"))
 
-        # Present each new attachment ONCE as a conversation SystemMessage, so it
-        # participates in compaction like any history (README §6.5 + §4). Tracked
-        # on the session - never re-inlined after compaction/restart. The message
-        # is appended here; the recent-turns injection below surfaces it to the LLM.
+        # Always-on attachment manifest (ephemeral, NOT persisted to the
+        # conversation): one metadata line per attachment + how to read it. This
+        # guarantees the model always knows which attachments exist and their
+        # ids, even after the one-time inlined presentation (added by
+        # presentNewAttachments) is compacted out of the recent-turns window.
+        # Bounded: one line per attachment, no content; not subject to the
+        # once-only rule (it is rebuilt every turn, never enters the conversation
+        # so it cannot disturb compacted_up_to).
         if self._attachment_service is not None:
-            for a in self._attachment_service.list(session.session_id):
-                if a.attachment_id in session.presented_attachment_ids:
-                    continue
-                session.conversation.addMessage(
-                    SystemMessage(content=self._attachmentPresentation(a, session.session_id))
-                )
-                session.markAttachmentPresented(a.attachment_id)
+            atts = self._attachment_service.list(session.session_id)
+            if atts:
+                mlines = [
+                    f"- [Attachment id={a.attachment_id}] {a.filename} "
+                    f"({a.size} bytes, {a.mime_type}, source={a.source})"
+                    f" - 调用 read_attachment(attachment_id={a.attachment_id}) 读取内容"
+                    for a in atts
+                ]
+                messages.append(SystemMessage(content="[Attachments]\n" + "\n".join(mlines)))
 
         # Selected Skill (full content) - read from the session (per-run, not a
         # shared singleton) so concurrent runs don't race on skill context.

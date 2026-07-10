@@ -130,6 +130,11 @@ class AgentRuntime:
                     source="explicit", user_task=user_message,
                 ))
 
+        # Present any not-yet-presented attachments BEFORE the user's message, so
+        # the attachment presentation precedes the question chronologically
+        # (ContextBuilder.presentNewAttachments is once-only, persisted on the
+        # session). Done here (shared by run/runStream) so both paths see it.
+        self._context_builder.presentNewAttachments(session)
         session.conversation.addMessage(UserMessage(content=user_message))
         self._touchAndPersist(session, session_id)
         return session

@@ -210,10 +210,13 @@ class ContextBuilderAttachmentTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _presentations(self):
-        return [m for m in self.cb.build(self.session) if "[Attachment id=" in (m.content or "")]
+        # Presentations start with "[Attachment id="; the always-on manifest
+        # starts with "[Attachments]" - keep them distinct.
+        return [m for m in self.cb.build(self.session) if (m.content or "").startswith("[Attachment id=")]
 
     def test_small_text_inlined(self):
         self.idx.createAttachment(self.session.session_id, b"hello note", "n.txt", "text/plain", "web_upload")
+        self.cb.presentNewAttachments(self.session)
         ps = self._presentations()
         self.assertEqual(len(ps), 1)
         self.assertIn("n.txt", ps[0].content)
@@ -221,22 +224,50 @@ class ContextBuilderAttachmentTest(unittest.TestCase):
 
     def test_large_file_metadata_only(self):
         self.idx.createAttachment(self.session.session_id, b"x" * 20000, "big.txt", "text/plain", "web_upload")
+        self.cb.presentNewAttachments(self.session)
         ps = self._presentations()
         self.assertEqual(len(ps), 1)
         self.assertIn("big.txt", ps[0].content)
         self.assertNotIn("xxxxxxxxxx", ps[0].content)  # not inlined (over cap)
+        self.assertIn("read_attachment", ps[0].content)  # non-inlined -> hint surfaced
 
     def test_presented_once_not_reinlined(self):
-        # An attachment is presented exactly once; a second build must not append
+        # An attachment is presented exactly once; a second call must not append
         # another presentation (so compaction, not re-inlining, bounds context).
         self.idx.createAttachment(self.session.session_id, b"hi", "n.txt", "text/plain", "web_upload")
-        self.cb.build(self.session)
-        self.cb.build(self.session)
-        ps = [m for m in self.session.conversation.getMessages() if "[Attachment id=" in (m.content or "")]
+        self.cb.presentNewAttachments(self.session)
+        self.cb.presentNewAttachments(self.session)
+        ps = [m for m in self.session.conversation.getMessages() if (m.content or "").startswith("[Attachment id=")]
         self.assertEqual(len(ps), 1)
 
     def test_no_attachments_no_presentation(self):
         self.assertEqual(self._presentations(), [])
+
+    def test_manifest_always_present_and_lists_ids(self):
+        # The ephemeral [Attachments] manifest is injected every build (even
+        # before/without once-only presentation) so the model always knows the
+        # attachment ids and how to read them.
+        a = self.idx.createAttachment(self.session.session_id, b"hi", "n.txt", "text/plain", "web_upload")
+        msgs = self.cb.build(self.session)
+        manifest = [m for m in msgs if (m.content or "").startswith("[Attachments]")]
+        self.assertEqual(len(manifest), 1)
+        self.assertIn(a.attachment_id, manifest[0].content)
+        self.assertIn("read_attachment", manifest[0].content)
+
+    def test_manifest_absent_when_no_attachments(self):
+        msgs = self.cb.build(self.session)
+        self.assertFalse(any((m.content or "").startswith("[Attachments]") for m in msgs))
+
+    def test_presentation_precedes_user_message(self):
+        # presentNewAttachments is called before the user message is appended
+        # (AgentRuntime._prepare), so the presentation precedes the question.
+        self.idx.createAttachment(self.session.session_id, b"hi", "n.txt", "text/plain", "web_upload")
+        self.cb.presentNewAttachments(self.session)
+        self.session.conversation.appendUser("summarize n.txt")
+        contents = [m.content or "" for m in self.cb.build(self.session)]
+        pidx = next(i for i, c in enumerate(contents) if c.startswith("[Attachment id="))
+        uidx = next(i for i, c in enumerate(contents) if c == "summarize n.txt")
+        self.assertLess(pidx, uidx)
 
 
 class ReadAttachmentToolTest(unittest.TestCase):

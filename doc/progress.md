@@ -1095,3 +1095,119 @@ web 端忽略 `/exit`（no-op，仅提示）。
 - `6d1b164`：2-round 对抗式架构审计整改（24/25 findings，181 tests），详见 progress.md 上半部分。
 - `544253e`：统一文件输入（`/file` + Attachment）。
 - `b8b1d77`：Runtime 斜杠命令框架 + 编辑器主题包。
+
+---
+## 后续前端 UI 改进
+
+### 1. Workspace 路径自动补全（commit c03546c）
+
+**完成时间**: 2026-07-10
+
+#### 所做工作
+- **后端**：`gateway/WorkspaceRouter.py` 新增 `GET /workspace/list?prefix=` 端点，使用 `LocalDirectoryLister` 列出匹配的子目录（仅目录），支持 `~` 展开、绝对路径、前缀过滤，返回 `{name, path}`。
+- **前端**：`WorkspaceDialog` 新增 debounced completion（150ms 防抖），输入时自动请求 `/workspace/list`；弹出窗口（`.ws-complete`）显示匹配目录；键盘导航（↑↓/Tab 选中/Escape 关闭）、鼠标点击选中；选中后自动触发 `/workspace/validate` 校验。
+- **CSS**：新增 `.ws-complete`、`.ws-comp-item`、`.ws-comp-path` 样式，含滚动条、hover/active 状态。
+
+#### 验证
+- 端点测试：`~/Proj` → `Projects/`、`~/.c` → `.cache/ .cargo/ .claude/` 等、`/` → 根目录全部子目录、空 prefix → 空列表。
+- 全量 73 测试（test_intent_executor、test_path_completion 等）通过。
+
+#### 新增/修改文件
+- `gateway/WorkspaceRouter.py`（新增 `/list` 端点）
+- `app/webgui/index.html`（WorkspaceDialog 完成窗口 + 样式）
+
+---
+### 2. OpenClaw SVG 图标 + Favicon（commit 74a7778）
+
+**完成时间**: 2026-07-10
+
+#### 所做工作
+- 记录 `app/webserver/openclaw.svg` 到 Git（龙虾造型渐变色 SVG 图标）。
+- **Favicon**：`<link rel="icon">` 用 base64 内联 SVG data URI，所有浏览器直接显示图标。
+- **品牌标识**：侧边栏左上角原来 CSS `::before` 伪元素渲染的 `◢◤` 字符，替换为真实 inline SVG（16×16px），保留文字 `SJTU`。
+
+#### 验证
+- `GET /` 返回页面，浏览器标签页显示龙虾图标；侧边栏品牌区正常渲染 SVG + 文字。
+- 73 测试通过。
+
+#### 新增/修改文件
+- `app/webserver/openclaw.svg`（记录到 Git）
+- `app/webgui/index.html`（favicon + 内联 SVG + CSS）
+
+---
+### 3. 品牌合并为 SJTUClaw（commit d429c32）
+
+**完成时间**: 2026-07-10
+
+#### 所做工作
+- 侧边栏品牌文字 `SJTU` + `Claw` 合并为统一的 `SJTUClaw`；移除废弃的 `.brand-name` span 和 CSS。
+- 字体改为 IBM Plex Sans 17px、颜色统一使用 `var(--petrol)`（所有主题下均为主题色）。
+- SVG 图标略增至 18×18px 保持视觉平衡。
+
+#### 验证
+- 73 测试通过。
+
+#### 修改文件
+- `app/webgui/index.html`（移除 `.brand-name`、合并 span、调整 CSS）
+
+---
+### 4. 命令弹出窗口 PgDn/PgUp 滚动（commit 038aa62）
+
+**完成时间**: 2026-07-10
+
+#### 所做工作
+- **PgDn**：将命令弹出窗口（`CommandPopup`）内容向下滚动一屏高度（`scrollTop += clientHeight`）。当滚动容器已在底部时（`scrollTop ≥ scrollHeight - clientHeight`），将高亮移至最后一项。
+- **PgUp**：向上滚动一屏。当已在顶部时（`scrollTop ≤ 0`），将高亮移至第一项。
+- 新增 `cmdPopupRef`（`useRef`），通过 `popupRef` prop 传入 `CommandPopup`，使 `onKey` 处理器能直接操纵滚动容器的 `scrollTop`/`scrollHeight`/`clientHeight`。
+
+#### 验证
+- 逻辑正确：`scrollHeight === clientHeight`（不溢出时）PgDn 直接选中末项；有滚动时先滚动、到底后选中末项。
+- 服务器 200，Babel 转译无报错，73 测试通过。
+
+#### 修改文件
+- `app/webgui/index.html`（`CommandPopup` ref prop + `onKey` PgDn/PgUp 分支）
+
+---
+### 注意事项
+- 以上均为纯前端 UI 改进，不影响 Runtime 核心架构约束。
+- 无新增 Python 包依赖。
+- 所有修改已通过 `python -m unittest` 验证。
+
+---
+
+## 附件可见性与模型读取修复（2026-07-10）
+
+### 背景
+用户反馈两个症状：
+1. 重新加载网页后，输入框上方的附件 chip 保留，但**对话中**的附件记录消失。
+2. 让 AI 总结附件（如"总结 main.cpp"）时，模型调用 `search_file`/`list_dir` 而非直接读取附件。
+
+### 诊断结论
+`/file` 与网页上传的**持久化与核心机制本身工作正常**（25/28 单测通过；`data/sessions/<sid>/attachments/` 有真实字节 + `index.json`；HTTP 端到端上传 + `/file` 落盘并跨重启重载成功）。问题在**可见性**与**模型行为**：
+
+- **症状1根因**：附件呈现以 `SystemMessage` 持久化进 `session.conversation`（`ContextBuilder.presentNewAttachments`，原在 `build` 内），`SessionStore` 保存所有消息含 system，GET `/sessions/{id}` 以 `type:"system"` 返回；但前端 `Step` 组件对 `system` 类型 `return null` 不渲染。"📎 Uploaded" 气泡又是纯前端临时态，不持久化。
+- **症状2根因**：① `system_prompt.md`/`soul.md` 完全没提附件/`read_attachment`；② `>12KB` 或非文本文件只给元数据，且呈现文本里没写"用 read_attachment"（只在 docstring）；③ once-only 呈现会跌出 recent 窗口后不再注入，模型彻底丢失附件认知；④ 附件呈现落在用户消息**之后**（`_prepare` 先加用户消息再 `build`）。
+
+### 所做工作
+- **`agent/context/ContextBuilder.py`**：
+  - 抽出 `presentNewAttachments(session)` 方法（once-only 呈现，单一职责不变），`build()` 不再负责呈现。
+  - `_attachmentPresentation`：非内联（过大/二进制/内容缺失）分支追加 `内容未内联。读取此文件请调用 read_attachment 工具，参数 attachment_id=<id>。`
+  - `build()`：memory 之后注入**常驻 ephemeral `[Attachments]` 清单**（每附件一行元数据 + `调用 read_attachment(attachment_id=<id>) 读取内容`），不写进 `session.conversation`、不参与 once-only、不受 recent 窗口限制、不扰动 `compacted_up_to`。
+- **`agent/runtime/AgentRuntime.py`**：`_prepare` 在 `addMessage(UserMessage)` **之前**调 `presentNewAttachments`，使呈现按时间顺序落在用户消息之前（run/runStream 共享，两条路径都覆盖）。
+- **`config/system_prompt.md`**：新增"附件"段落，告知模型 `[Attachment id=...]` 块/`[Attachments]` 清单的含义、内联 vs `read_attachment` 的取舍，并明确**对已附加文件优先 `read_attachment` 而非 `search_file`/`list_dir`**。
+- **`app/webgui/index.html`**：`Step` 组件新增 `type==="system"` 分支——仅渲染 `content` 以 `[Attachment id=` 开头的消息为附件记录卡片（📎 filename · size · mime · source），其余 system 消息仍 `return null`；新增 `.attach-record`/`.attach-record-name`/`.attach-record-meta` 样式。
+
+### 验证
+- `python -m unittest tests.test_file_attachment`：28 测试全过（25 原有 + 3 新增：`test_manifest_always_present_and_lists_ids`、`test_manifest_absent_when_no_attachments`、`test_presentation_precedes_user_message`；并更新 `ContextBuilderAttachmentTest` 改用 `presentNewAttachments`）。
+- `python -m unittest discover tests`：184 测试全过，无回归。
+- 端到端探针：呈现先于用户消息（索引 [5,6] < 用户 7）；清单含双 id + read_attachment 提示；大文件(>12KB)=元数据+提示非内联，小文件=内联；持久化 `_types=['system','system','user']`（呈现在用户消息前，跨重载保留）。
+- 前端 regex 对三种头格式（含/不含 path、二进制 mime）解析正确；`[Memory]` 等 system 消息被 guard 跳过；GET / 返回 200。
+
+### 修改文件
+- `agent/context/ContextBuilder.py`、`agent/runtime/AgentRuntime.py`、`config/system_prompt.md`、`app/webgui/index.html`、`tests/test_file_attachment.py`
+- 新增文档：`doc/architecture-step-attachments-visibility.md`、`doc/api-reference-step-attachments-visibility.md`
+
+### 注意事项
+- 未改动 `AttachmentRouter`/`AttachmentStore`/`AttachmentIndex`/`FileCommands`/`LocalFileReader`/`SessionStore`/`read_attachment` 工具——持久化与路由本就正确。
+- `presentNewAttachments` 是从 `build` 抽出的纯重构 + 调用点前移，呈现在对话中的语义不变（仍 once-only、仍参与压缩），仅顺序修正为先于用户消息。
+- 常驻 `[Attachments]` 清单是 ephemeral（每轮重建、不入对话、不持久化），体积有界（每附件一行元数据）。
