@@ -16,6 +16,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from agent.persistence import atomicWriteJson, atomicWriteText
+
 CONFIG_DIR = Path("config")
 MODELS_PATH = CONFIG_DIR / "models.json"
 RUNTIME_PATH = CONFIG_DIR / "runtime.json"
@@ -90,8 +92,8 @@ class ConfigRouter:
 
         @router.put("/personalize", response_model=PersonalizeConfig)
         async def putPersonalize(cfg: PersonalizeConfig) -> PersonalizeConfig:
-            SYSTEM_PROMPT_PATH.write_text(cfg.system_prompt, encoding="utf-8")
-            SOUL_PATH.write_text(cfg.soul, encoding="utf-8")
+            atomicWriteText(SYSTEM_PROMPT_PATH, cfg.system_prompt)
+            atomicWriteText(SOUL_PATH, cfg.soul)
             if self._context_builder is not None:
                 try:
                     self._context_builder.reload()
@@ -112,8 +114,7 @@ class ConfigRouter:
 
     @staticmethod
     def _writeJson(path: Path, data: dict) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        atomicWriteJson(path, data)
 
     @staticmethod
     def _readText(path: Path) -> str:

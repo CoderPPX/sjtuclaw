@@ -27,12 +27,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from agent.approval.ApprovalManager import ApprovalManager
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.sessions.SessionManager import SessionManager
-from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
-from gateway.DownloadRegistry import DownloadRegistry
-from gateway.GatewayServer import createGatewayApp
 
 # The WebGUI lives in app/webgui/ (single-file React SPA today).
 WEBGUI_DIR: Path = Path(__file__).resolve().parent.parent / "webgui"
@@ -61,44 +57,11 @@ def createWebServerApp(
         agent_runtime: Runtime AgentRuntime (shared with Gateway).
         dev: Development mode - disable static caching, verbose.
     """
-    # Reuse the Gateway app - this brings in /chat, /chat/stream, /sessions,
-    # /attachments, /approvals, /downloads, /health with their CORS and SSE
-    # handling. We do NOT reimplement any of them. Pass context_builder +
-    # runtime_config so the config router can reload after Settings edits.
-    from app.runtime import (
-        getApprovalManager,
-        getAttachmentIndex,
-        getAttachmentStore,
-        getCommandRegistry,
-        getContextBuilder,
-        getDownloadRegistry,
-        getRuntimeConfig,
-        getWorkspaceManager,
-        reloadModels,
-    )
-    try:
-        cb = getContextBuilder()
-        rc = getRuntimeConfig()
-        wm = getWorkspaceManager()
-        attachment_store = getAttachmentStore()
-        attachment_index = getAttachmentIndex()
-        download_registry = getDownloadRegistry()
-        approval_manager = getApprovalManager()
-        command_registry = getCommandRegistry()
-    except Exception:
-        cb = rc = wm = None
-        attachment_store = AttachmentStore()
-        attachment_index = AttachmentIndex(attachment_store)
-        download_registry = DownloadRegistry()
-        approval_manager = ApprovalManager()
-        command_registry = None
-    app = createGatewayApp(
-        session_manager, agent_runtime, attachment_store, attachment_index,
-        context_builder=cb, runtime_config=rc, model_reloader=reloadModels,
-        workspace_manager=wm,
-        download_registry=download_registry, approval_manager=approval_manager,
-        command_registry=command_registry,
-    )
+    # Reuse the Gateway app - single source of wiring lives in app.runtime
+    # (buildGatewayApp). We do NOT reimplement /chat, /sessions, /attachments,
+    # /approvals, /downloads, /health, /commands; they come from the Gateway.
+    from app.runtime import buildGatewayApp
+    app = buildGatewayApp(session_manager, agent_runtime)
     app.title = "SJTUClaw WebServer"
 
     # Optional static mount for JS/CSS assets.

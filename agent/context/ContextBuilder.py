@@ -38,7 +38,6 @@ class ContextBuilder:
         self._memory_store = MemoryStore()
         self._runtime_config = runtime_config
         self._skill_registry = None  # Set by main
-        self._selected_skill_name: str | None = None
         self._attachment_service: "AttachmentService | None" = None  # Set by bridge
 
     def _loadFile(self, path: Path, name: str) -> str:
@@ -61,9 +60,6 @@ class ContextBuilder:
         self._system_prompt = self._loadFile(SYSTEM_PROMPT_PATH, "system_prompt.md")
         self._soul = self._loadFile(SOUL_PATH, "soul.md")
 
-    def setSelectedSkill(self, skill_name: str | None) -> None:
-        self._selected_skill_name = skill_name
-
     def _isInlineText(self, mime_type: str) -> bool:
         """True if a text-like attachment should be inlined.
 
@@ -73,24 +69,19 @@ class ContextBuilder:
         return (any(mime_type.startswith(p) for p in _TEXT_MIME)
                 or mime_type.endswith("+xml") or mime_type.endswith("+json"))
 
-    def _attachmentBlock(self, session_id: str, atts: list) -> str:
-        """Format the session's attachments; inline small text content."""
-        lines = ["[Attachments]"]
-        for a in atts:
-            provenance = f"source={a.source}" + (f", path={a.original_path}" if a.original_path else "")
-            lines.append(f"- {a.filename} ({a.size} bytes, {a.mime_type}, {provenance})")
-            if a.size <= _INLINE_SIZE_CAP and self._isInlineText(a.mime_type):
-                content = self._attachment_service.loadContent(session_id, a.attachment_id)
-                if content is not None:
-                    text = content.decode("utf-8", errors="replace")
-                    lines.append("```")
-                    lines.append(text)
-                    lines.append("```")
+    def _attachmentPresentation(self, a, session_id: str) -> str:
+        """One-time presentation of an attachment: metadata + inlined text (small/
+        text); binary/large get metadata only (use the read_attachment tool)."""
+        provenance = f"source={a.source}" + (f", path={a.original_path}" if a.original_path else "")
+        lines = [f"[Attachment id={a.attachment_id}] {a.filename} "
+                 f"({a.size} bytes, {a.mime_type}, {provenance})"]
+        if a.size <= _INLINE_SIZE_CAP and self._isInlineText(a.mime_type):
+            content = self._attachment_service.loadContent(session_id, a.attachment_id)
+            if content is not None:
+                lines.append("```")
+                lines.append(content.decode("utf-8", errors="replace"))
+                lines.append("```")
         return "\n".join(lines)
-
-    @property
-    def selectedSkill(self) -> str | None:
-        return self._selected_skill_name
 
     def build(self, session: Session) -> list[BaseMessage]:
         messages: list[BaseMessage] = []
@@ -113,18 +104,23 @@ class ContextBuilder:
         for mem in memories:
             messages.append(SystemMessage(content=f"[Memory] {mem.content}"))
 
-        # Attachments (README §6.5: the agent sees the session's attachments via
-        # explicit context). Text attachments under a size cap are inlined so the
-        # LLM can use them directly; binary/large ones are listed and reached via
-        # copy_attachment_to_workspace + read_file.
+        # Present each new attachment ONCE as a conversation SystemMessage, so it
+        # participates in compaction like any history (README §6.5 + §4). Tracked
+        # on the session - never re-inlined after compaction/restart. The message
+        # is appended here; the recent-turns injection below surfaces it to the LLM.
         if self._attachment_service is not None:
-            atts = self._attachment_service.list(session.session_id)
-            if atts:
-                messages.append(SystemMessage(content=self._attachmentBlock(session.session_id, atts)))
+            for a in self._attachment_service.list(session.session_id):
+                if a.attachment_id in session.presented_attachment_ids:
+                    continue
+                session.conversation.addMessage(
+                    SystemMessage(content=self._attachmentPresentation(a, session.session_id))
+                )
+                session.markAttachmentPresented(a.attachment_id)
 
-        # Selected Skill (full content)
-        if self._selected_skill_name and self._skill_registry:
-            skill = self._skill_registry.get(self._selected_skill_name)
+        # Selected Skill (full content) - read from the session (per-run, not a
+        # shared singleton) so concurrent runs don't race on skill context.
+        if session.selected_skill and self._skill_registry:
+            skill = self._skill_registry.get(session.selected_skill)
             if skill:
                 messages.append(SystemMessage(content=skill.toContextBlock()))
 

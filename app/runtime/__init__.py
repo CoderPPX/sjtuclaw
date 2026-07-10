@@ -32,6 +32,7 @@ from agent.tools.WorkspaceTools import (
     ListDirTool,
     NewShellTool,
     OverwriteFileTool,
+    ReadAttachmentTool,
     ReadFileTool,
     RunCommandTool,
     SearchFileTool,
@@ -51,7 +52,6 @@ from app.runtime.commands.SkillCommands import buildSkillCommands
 from app.runtime.commands.ExitCommands import buildExitCommand
 from app.runtime.commands.FileCommands import buildFileCommands
 from agent.runtime.AgentRuntime import AgentRuntime
-from agent.runtime.ChatService import ChatService
 from agent.scheduler.SchedulerManager import SchedulerManager
 
 
@@ -77,7 +77,6 @@ _attachment_store: AttachmentStore | None = None
 _attachment_index: AttachmentIndex | None = None
 _download_registry: DownloadRegistry | None = None
 _approval_manager: ApprovalManager | None = None
-_chat_service: ChatService | None = None
 _scheduler_manager: SchedulerManager | None = None
 _context_builder: ContextBuilder | None = None
 _runtime_config: RuntimeConfig | None = None
@@ -90,7 +89,7 @@ def buildRuntime() -> None:
     """Initialize all runtime components once."""
     global _runtime, _session_manager, _memory_store, _skill_registry
     global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry
-    global _approval_manager, _chat_service, _scheduler_manager
+    global _approval_manager, _scheduler_manager
     global _tool_registry, _model_name, _context_builder, _runtime_config, _command_registry
 
     if _runtime is not None:
@@ -130,6 +129,7 @@ def buildRuntime() -> None:
     _tool_registry.register(NewShellTool(_workspace_manager, _shell_manager))
     _tool_registry.register(RunCommandTool(_workspace_manager, _shell_manager))
     _tool_registry.register(CopyAttachmentTool(_workspace_manager, _attachment_index))
+    _tool_registry.register(ReadAttachmentTool(_attachment_index))
     _tool_registry.register(DownloadTool(_workspace_manager, _download_registry))
 
     _skill_registry = SkillRegistry()
@@ -151,7 +151,13 @@ def buildRuntime() -> None:
 
     _scheduler_manager = SchedulerManager(_runtime, _session_manager)
     _scheduler_manager.start()
-    _chat_service = ChatService(_session_manager, _runtime)
+    # Cascade session-scoped data on session delete (attachments, shells,
+    # approvals, skill-usage, scheduler tasks) - README §2.5 lifecycle.
+    _session_manager.registerSessionCleaner(_attachment_index)
+    _session_manager.registerSessionCleaner(_shell_manager)
+    _session_manager.registerSessionCleaner(_approval_manager)
+    _session_manager.registerSessionCleaner(_runtime.usageTracker())
+    _session_manager.registerSessionCleaner(_scheduler_manager)
 
     # Slash Command framework (Runtime-owned). PathCompleter is backed by the
     # Gateway's LocalDirectoryLister (server-side FS access only). Commands are
@@ -217,10 +223,6 @@ def getApprovalManager() -> ApprovalManager:
     assert _approval_manager is not None
     return _approval_manager
 
-def getChatService() -> ChatService:
-    assert _chat_service is not None
-    return _chat_service
-
 def getSchedulerManager() -> SchedulerManager:
     assert _scheduler_manager is not None
     return _scheduler_manager
@@ -260,3 +262,27 @@ def getContextBuilder() -> ContextBuilder:
 def getRuntimeConfig() -> RuntimeConfig:
     assert _runtime_config is not None
     return _runtime_config
+
+
+def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime):
+    """Build the Gateway FastAPI app wired with all Runtime singletons.
+
+    Single source of dependency-wiring for both entry points (webserver,
+    desktop). Fails loudly if the runtime isn't built - never constructs
+    fallback instances that would split state ownership from the bridge
+    singletons.
+    """
+    from gateway.GatewayServer import createGatewayApp
+    from app.runtime.commands.IntentExecutor import IntentExecutor
+    return createGatewayApp(
+        session_manager, agent_runtime,
+        getAttachmentStore(), getAttachmentIndex(),
+        context_builder=getContextBuilder(),
+        runtime_config=getRuntimeConfig(),
+        model_reloader=reloadModels,
+        workspace_manager=getWorkspaceManager(),
+        download_registry=getDownloadRegistry(),
+        approval_manager=getApprovalManager(),
+        command_registry=getCommandRegistry(),
+        intent_executor=IntentExecutor(session_manager),
+    )

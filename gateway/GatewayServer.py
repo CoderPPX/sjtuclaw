@@ -18,7 +18,7 @@ from starlette.responses import StreamingResponse
 
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.StreamEvents import (
-    AssistantDeltaEvent, AssistantDoneEvent, StatusEvent,
+    ApprovalRequiredEvent, AssistantDeltaEvent, AssistantDoneEvent, StatusEvent,
     ToolCallEvent, ToolResultEvent,
 )
 from agent.sessions.SessionManager import SessionManager
@@ -55,6 +55,13 @@ def _serializeEvent(ev: Any) -> dict[str, Any]:
         }
     if isinstance(ev, StatusEvent):
         return {"type": "status", "status": ev.status}
+    if isinstance(ev, ApprovalRequiredEvent):
+        return {
+            "type": "approval_required",
+            "approval_id": ev.approval_id,
+            "tool_name": ev.tool_name,
+            "arguments": ev.arguments,
+        }
     return {"type": "unknown"}
 
 
@@ -70,6 +77,7 @@ def createGatewayApp(
     download_registry: Any = None,
     approval_manager: Any = None,
     command_registry: Any = None,
+    intent_executor: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -168,7 +176,7 @@ def createGatewayApp(
 
     # Command routes (slash-command search/complete/dispatch -> Runtime)
     if command_registry is not None:
-        app.include_router(createCommandRouter(command_registry))
+        app.include_router(createCommandRouter(command_registry, intent_executor))
 
     # Config routes (Settings UI: models/runtime/personalize)
     from gateway.ConfigRouter import ConfigRouter

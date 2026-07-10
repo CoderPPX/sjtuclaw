@@ -6,6 +6,7 @@ from typing import Any
 from agent.sessions.Session import Session
 from agent.context.Summary import Summary
 from agent.runtime.Messages import BaseMessage
+from agent.persistence import atomicWriteJson, readJsonFile
 
 
 SESSION_DIR = Path("data/sessions")
@@ -19,14 +20,20 @@ class SessionStoreError(Exception):
 class SessionStore:
     """Handles JSON persistence of Session objects.
 
-    Each session is stored as a single JSON file in data/sessions/.
+    Each session is stored as a single JSON file in data/sessions/ (or
+    ``root`` if provided - allows tests to use a tmp_path without chdir).
     """
 
-    def __init__(self) -> None:
-        SESSION_DIR.mkdir(parents=True, exist_ok=True)
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = root
+        (root or SESSION_DIR).mkdir(parents=True, exist_ok=True)
+
+    @property
+    def _dir(self) -> Path:
+        return self._root or SESSION_DIR
 
     def _sessionPath(self, session_id: str) -> Path:
-        return SESSION_DIR / f"{session_id}.json"
+        return self._dir / f"{session_id}.json"
 
     def save(self, session: Session) -> None:
         """Save a session to disk."""
@@ -38,6 +45,7 @@ class SessionStore:
             "created_at": session.created_at.isoformat(),
             "updated_at": session.updated_at.isoformat(),
             "compacted_up_to": session.compacted_up_to,
+            "presented_attachment_ids": sorted(session.presented_attachment_ids),
         }
 
         if session.summary is not None and not session.summary.is_empty:
@@ -48,7 +56,7 @@ class SessionStore:
 
         path = self._sessionPath(session.session_id)
         try:
-            path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+            atomicWriteJson(path, data)
         except OSError as e:
             raise SessionStoreError(f"Failed to save session: {e}")
 
@@ -63,7 +71,7 @@ class SessionStore:
             raise SessionStoreError(f"Session file not found: {path}")
 
         try:
-            data = json.loads(path.read_text())
+            data = readJsonFile(path)
         except json.JSONDecodeError as e:
             raise SessionStoreError(f"Invalid session file: {e}")
 
@@ -102,6 +110,10 @@ class SessionStore:
             except (ValueError, TypeError):
                 pass
 
+        # Restore presented attachment ids (once-presented attachments)
+        for aid in data.get("presented_attachment_ids", []):
+            session.markAttachmentPresented(str(aid))
+
         return session
 
     def delete(self, session_id: str) -> None:
@@ -115,8 +127,7 @@ class SessionStore:
 
     def list(self) -> list[str]:
         """List all session IDs available on disk."""
-        if not SESSION_DIR.exists():
+        d = self._dir
+        if not d.exists():
             return []
-        return sorted(
-            p.stem for p in SESSION_DIR.iterdir() if p.suffix == ".json"
-        )
+        return sorted(p.stem for p in d.iterdir() if p.suffix == ".json")

@@ -32,6 +32,13 @@ class Session:
         self._updated_at = datetime.now(timezone.utc)
         self._summary: Summary | None = None
         self._compacted_up_to = compacted_up_to
+        # Attachment ids already presented into the conversation (once each).
+        # Persisted so compaction/restart never re-inlines an attachment.
+        self._presented_attachment_ids: set[str] = set()
+        # Transient (not persisted): the skill selected for the current turn.
+        # Lives on the session (per-run), not on a shared singleton, so
+        # concurrent runs don't race on skill context (audit R1).
+        self._selected_skill: str | None = None
 
     @property
     def session_id(self) -> str:
@@ -86,6 +93,23 @@ class Session:
             raise ValueError("compacted_up_to must be non-negative")
         self._compacted_up_to = value
         self._updated_at = datetime.now(timezone.utc)
+
+    @property
+    def presented_attachment_ids(self) -> set[str]:
+        return self._presented_attachment_ids
+
+    def markAttachmentPresented(self, attachment_id: str) -> None:
+        """Record that an attachment's content has been presented into the
+        conversation (so it is never re-inlined)."""
+        self._presented_attachment_ids.add(attachment_id)
+
+    @property
+    def selected_skill(self) -> str | None:
+        return self._selected_skill
+
+    @selected_skill.setter
+    def selected_skill(self, value: str | None) -> None:
+        self._selected_skill = value
 
     def touch(self) -> None:
         """Update the updated_at timestamp."""

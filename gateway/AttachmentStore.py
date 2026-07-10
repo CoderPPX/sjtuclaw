@@ -1,11 +1,13 @@
 from typing import Any
 import json
 import os
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from agent.attachments.Attachment import Attachment, SOURCE_WEB_UPLOAD
+from agent.persistence import atomicWriteJson
 
 
 ATTACHMENTS_ROOT = Path("data/sessions")
@@ -130,6 +132,13 @@ class AttachmentIndex:
             raise AttachmentStoreError(f"Failed to persist attachment deletion for {session_id}")
         self._store.delete(session_id, attachment_id)
 
+    def deleteForSession(self, session_id: str) -> None:
+        """Remove ALL of a session's attachments (metadata + bytes)."""
+        self._metadata.pop(session_id, None)
+        session_dir = self._store._sessionDir(session_id)
+        if session_dir.exists():
+            shutil.rmtree(session_dir, ignore_errors=True)
+
     # ── internals ───────────────────────────────────────────────────────
     def _addMeta(
         self,
@@ -160,15 +169,12 @@ class AttachmentIndex:
         """Atomically write this session's metadata to index.json.
 
         Raises OSError on failure (callers roll back); never silently drops.
-        Atomic via a temp file + os.replace, so a crash mid-write cannot leave
-        a truncated/corrupt index.json.
+        Atomic via temp file + os.replace (in atomicWriteJson), so a crash
+        mid-write cannot leave a truncated/corrupt index.json.
         """
         path = self._indexPath(session_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
         metas = list(self._metadata.get(session_id, {}).values())
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(metas, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        atomicWriteJson(path, metas, indent=2)
 
     def _loadAll(self) -> None:
         """Load every session's index.json on startup."""

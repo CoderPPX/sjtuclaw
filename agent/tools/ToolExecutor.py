@@ -63,17 +63,14 @@ class ToolExecutor:
 
     def __init__(self, tool_registry: ToolRegistry) -> None:
         self._tool_registry = tool_registry
-        self._session_id: str = ""
-
-    def setSessionId(self, session_id: str) -> None:
-        """Set the current session ID for tool execution context."""
-        self._session_id = session_id
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Execute a single tool call.
 
         Args:
-            tool_call: The tool call to execute.
+            tool_call: The tool call to execute (session_id must be set by the
+                caller - the agent loop sets it per-call, not on this singleton,
+                so concurrent runs don't race on shared state).
 
         Returns:
             A ToolResult. If the tool doesn't exist, arguments are invalid, or
@@ -87,10 +84,6 @@ class ToolExecutor:
                 result=f"Tool '{tool_call.tool_name}' not found",
                 is_error=True,
             )
-
-        # Inject session_id into tool call for workspace context
-        if self._session_id and not tool_call.session_id:
-            tool_call.session_id = self._session_id
 
         # Validate arguments against the tool's schema (README §5.3.3/§5.7.4).
         err = _validateArguments(tool_call.arguments, tool.definition.parameters)

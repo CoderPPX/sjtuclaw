@@ -31,7 +31,7 @@ from agent.workspace.PathResolver import PathResolverError
 
 if TYPE_CHECKING:
     from agent.attachments.AttachmentService import AttachmentService
-    from gateway.DownloadRegistry import DownloadRegistry
+    from agent.tools.DownloadSink import DownloadSink
 
 
 _SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "dist",
@@ -529,8 +529,32 @@ class ShellManager:
     def has(self, session_id: str) -> bool:
         return session_id in self._shells
 
+    def deleteForSession(self, session_id: str) -> None:
+        """Remove a session's persisted shell state (cwd + env files)."""
+        self._shells.pop(session_id, None)
+        shell_dir = _SHELLS_ROOT / session_id
+        if shell_dir.exists():
+            shutil.rmtree(shell_dir, ignore_errors=True)
+
     def get(self, session_id: str) -> ShellState | None:
-        return self._shells.get(session_id)
+        state = self._shells.get(session_id)
+        if state is not None:
+            return state
+        # Lazy restore: reconstruct from persisted cwd/env files so the shell
+        # survives a process restart (README §8.3). run_command then works
+        # without a new_shell call, preserving the prior cwd + exported env.
+        shell_dir = (_SHELLS_ROOT / session_id).resolve()
+        cwd_file = shell_dir / "cwd"
+        env_file = shell_dir / "env.sh"
+        if cwd_file.exists():
+            try:
+                cwd = Path(cwd_file.read_text(encoding="utf-8").strip())
+            except OSError:
+                return None
+            state = ShellState(cwd, env_file, cwd_file)
+            self._shells[session_id] = state
+            return state
+        return None
 
     def start(self, session_id: str, cwd: Path) -> ShellState:
         """Start a fresh shell for a session, closing any existing one."""
@@ -755,9 +779,9 @@ class CopyAttachmentTool(Tool):
 class DownloadTool(Tool):
     """Register a workspace file for download via the Gateway."""
 
-    def __init__(self, workspace_manager: WorkspaceManager, download_registry: "DownloadRegistry") -> None:
+    def __init__(self, workspace_manager: WorkspaceManager, download_sink: "DownloadSink") -> None:
         self._wm: WorkspaceManager = workspace_manager
-        self._registry: DownloadRegistry = download_registry
+        self._registry: "DownloadSink" = download_sink
 
     @property
     def definition(self) -> ToolDefinition:
@@ -791,4 +815,75 @@ class DownloadTool(Tool):
             tool_call_id=tool_call.tool_call_id,
             tool_name="create_download",
             result=f"Download ready: download_id={download_id}, filename={resolved.name}",
+        )
+
+
+# ── read_attachment ────────────────────────────────────────────────────────
+_ATTACHMENT_TEXT_MIME = ("text/", "application/json", "application/xml",
+                         "application/javascript", "application/x-yaml",
+                         "application/x-sh")
+
+
+def _isAttachmentText(mime_type: str) -> bool:
+    return (any(mime_type.startswith(p) for p in _ATTACHMENT_TEXT_MIME)
+            or mime_type.endswith("+xml") or mime_type.endswith("+json"))
+
+
+class ReadAttachmentTool(Tool):
+    """Read a session attachment's content by attachment_id.
+
+    Source-agnostic and workspace-free (README §6.5): reads directly via the
+    AttachmentService - no workspace binding, no approval (read_only). Text
+    attachments return decoded content (capped); binary ones return a size/type
+    summary and point the model at copy_attachment_to_workspace. This keeps the
+    LLM from having to touch the workspace merely to read an upload.
+    """
+
+    def __init__(self, attachment_service: "AttachmentService") -> None:
+        self._service: "AttachmentService" = attachment_service
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="read_attachment",
+            description="Read a session attachment's content by attachment_id. Text attachments return decoded content; binary ones return a size/type summary (use copy_attachment_to_workspace for those). No workspace required.",
+            safety_level="read_only",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "attachment_id": {"type": "string", "description": "ID of the attachment to read"},
+                    "max_bytes": {"type": "integer", "description": "Maximum bytes to decode (default 200000)"},
+                },
+                "required": ["attachment_id"],
+            },
+        )
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        args = tool_call.arguments
+        aid = str(args.get("attachment_id", ""))
+        max_bytes = int(args.get("max_bytes", 200000) or 200000)
+        if not aid:
+            return _err(tool_call, "read_attachment", "attachment_id is required")
+
+        att = self._service.get(tool_call.session_id, aid)
+        if att is None:
+            return _err(tool_call, "read_attachment", f"Attachment not found: {aid}")
+        content = self._service.loadContent(tool_call.session_id, aid)
+        if content is None:
+            return _err(tool_call, "read_attachment", f"Attachment content missing: {aid}")
+
+        header = f"[{att.filename} ({att.mime_type}, {att.size} bytes)"
+        if _isAttachmentText(att.mime_type):
+            text = content[:max_bytes].decode("utf-8", errors="replace")
+            if len(content) > max_bytes:
+                text += f"\n...[truncated, {len(content) - max_bytes} more bytes]"
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="read_attachment",
+                result=header + "]\n" + text,
+            )
+        return ToolResult(
+            tool_call_id=tool_call.tool_call_id,
+            tool_name="read_attachment",
+            result=header + " - binary, not decoded. Use copy_attachment_to_workspace to persist it into the workspace, then read_file.]",
         )

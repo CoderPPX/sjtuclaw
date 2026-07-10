@@ -50,6 +50,9 @@ class FakeSessionManager:
     def switch(self, sid: str):
         return self._s.get(sid)
 
+    def loadOrGet(self, sid: str):
+        return self._s.get(sid)
+
     def save(self, sid: str) -> None:
         self.saved.append(sid)
 

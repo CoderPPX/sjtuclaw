@@ -996,3 +996,102 @@ web 端忽略 `/exit`（no-op，仅提示）。
 - 全量 161/161 通过；Babel 转译通过。
 - 端到端：web 上传(`source=drag_drop`) + `/file`(result) 两者都进入 `[Attachments]` 上下文块（含 source/path + 文本内联）。
 - 对抗式审查修复 5 个真实缺陷：(1) `CopyAttachmentTool` 改用 `AttachmentService.loadContent`（去除 agent 核心对 gateway `AttachmentStore`/`getPath` 的依赖）；(2) `_persist` 原子写（temp+`os.replace`）+ 失败抛错+回滚（不再静默丢、不再截断 corrupt）；(3) `delete` 先持久化元数据再删字节（失败留一致状态，不产生 phantom）；(4) `--flag=value` 补全：含 `=` 的 token 不再误判为待补值 flag，used 集合按 `=` 归一；(5) paste/拖拽处理器从 `.conversation` 移到 `.main`（textarea 粘贴/拖拽现在生效，不再让浏览器导航到 file://）。另修两个 minor：`/file` 后刷新附件 chip 列表；非 UTF-8 文本（Latin-1）也能内联（`errors=replace`）。
+
+
+---
+
+## 架构审计整改（14 项）
+
+对系统做了 5 方向（attachment / slash / session 生命周期 / runtime-gateway 解耦 / 重复代码）对抗式审计，按价值排序逐项整改，14 项中完成 13 项（R11 延后，见末尾）。共 ~16 个提交、181 tests 通过。
+
+- **R1b 阻塞式审批闸门（§8.5，#1）**：web 模式下 `_executeWithApproval` 此前不等待用户即执行写/shell 工具（违反 §8.5）。改为创建审批后 `waitForDecision` 阻塞，新增 `ApprovalRequiredEvent`（SSE）+ 前端审批横幅；批准才执行 + `markExecuted`（无 phantom pending）；拒绝/超时不执行。阻塞+超时本身安全（未批准即不执行）。
+- **R1a 审批来源单一化**：`requiresApproval` 由硬编码工具名白名单改为 `ToolDefinition.safety_level`（单一真相源）。
+- **R5 `read_attachment` 工具**：read_only、无需 workspace/审批，经 `AttachmentService.loadContent` 读取（文本解码截断、二进制摘要），消除「读附件必须 copy 到 workspace」的抽象泄漏。
+- **R2 附件参与 compaction**：附件改为一次性注入 conversation（SystemMessage），由 `presented_attachment_ids`（持久化在 Session）去重；不再每次 build 重读重内联，且可被 compaction 压缩。
+- **R3 统一 agent loop**：`run`/`runStream` 两份重复循环合并为 `_prepare`+`_callLLM`+`_runLoop`（`on_event=None` 即非流式）；消除 select_skill 处理分歧与 8 处 `[:per_turn_cap]` 重复。
+- **R4 服务端 IntentExecutor**：`/session list|switch|rename|delete` 由 `IntentExecutor` 在服务端履行（返回带 `intent_kind` 的 result），前端仅同步本地状态；`create_session`（对话框）/`skill_run`（流式）仍为 Intent。前端不再重复命令逻辑，未来 CLI/bot 共用同一执行路径。
+- **R6 会话删除级联**：`SessionManager.delete` 级联清理 attachments/shells/approvals/skill_usage/scheduler tasks（各 store 新增 `deleteForSession`，bridge 注册 cleaner）。
+- **R8 持久化错误可见**：`new`/`rename` 不再吞 `SessionStoreError`（传播 -> 500）；`_touchAndPersist` 检查 `save()` 返回值并告警。
+- **R9 只读会话访问**：新增 `SessionManager.loadOrGet`（不改变 current session），`/compact` 与 scheduler 触发改用它，不再劫持全局 current-session 指针。
+- **R10 DownloadTool 解耦**：`DownloadTool` 改依赖核心层 `DownloadSink` 协议（不再 import gateway `DownloadRegistry`）。
+- **R12 共享原子 JSON 持久化**：`agent.persistence.atomicWriteJson`（temp+`os.replace`）应用于 SessionStore/SchedulerStore/ApprovalStore/MemoryStore/AttachmentIndex，崩溃不再截断/损坏。
+- **R13 单一 Gateway 装配源**：`app.runtime.buildGatewayApp` 统一两个入口（webserver/desktop）的依赖装配，删除会分裂状态所有权的 try/except fallback。
+- **R14 shell 重启恢复**：`ShellManager.get` 懒恢复（从 `cwd`/`env.sh` 重建 ShellState），重启后 `run_command` 直接可用、保留 env；`new_shell` 仍按 §8.3 重置。
+- **R7 调度器状态+历史（§7.3）**：`SchedulerTask` 增 `status`（waiting/running/completed/failed/disabled）；`SchedulerRunStore`（每任务 JSONL）记录每次执行；`_handleTrigger` 更新状态+追加历史；`deleteTask` 级联清理历史。
+- **主题对比度修复**：`--paper` 此前同时充当「强调文字」与「卡片底色」，编辑器主题下为暗底色 -> 文字隐形。拆分为 `--card`（卡片底）+ `--paper`（亮文字）；并修 Atelier 同样问题、链接色（`--petrol-2`->`--petrol`）、过暗的 `--muted-2`。WCAG 审计全 11 主题达标。
+
+### 延后：R11 ShellRunner 平台抽象
+`RunCommandTool`/`ShellManager` 硬编码 bash（`subprocess.run(['bash','-c',…])` + env.sh/cwd 语义）。审计建议抽象 `ShellRunner` 协议 + `BashShellRunner` 实现以支持 Windows。**延后理由**：目标平台为 Linux/WSL/macOS（README §0.2），均内置 bash；Windows 非当前目标。该重构侵入 shell 工具核心（subprocess/状态语义迁移），收益（Windows 可移植性）不在当前需求内，风险高于收益。未来若需 Windows 支持再引入 `ShellRunner` 协议。
+
+
+---
+
+## 第 2 轮架构审计（9 项）
+
+在 14 项第一轮整改完成后，对变更后的代码库做了 4 方向（变更回归/解耦/重复代码/README 合规）第二轮审计，发现 11 项新问题，按价值排序整改。本轮已完成 7 项、延后 4 项。~7 个提交、181 tests 通过。
+
+- **R1 移除单例共享可变状态（并发）**：`ToolExecutor._session_id` 与 `ContextBuilder._selected_skill_name` 是进程级单例，无同步。调度器线程+Gateway 线程+多标签并发时，session B 的 `_prepare` 覆盖 `tool_executor._session_id` 为 B -> session A 的工具执行注入 session_id=B -> 解析到错误 workspace/attachment。修复：移除 `ToolExecutor._session_id`/`setSessionId`，agent loop 改为每次调用设置 `tc.session_id = session_id`（per-call，无共享状态）；` selected_skill` 移至 `Session` 对象（瞬态、不持久化），`ContextBuilder.build()` 从 session 读取。每个 `run()`/`runStream()` 自包含，不再依赖单例状态。
+- **R2 select_skill 成功路径缺失 tool_result**：模型自动选择 skill 时 `_handleSelectSkill` 成功路径不追加 `ToolResultMessage`（仅 not-found 分支有）。LLM API 拒绝「tool_calls 无跟随 tool_result」 -> turn 中断 -> §9.3 自动 skill 完全不可用。修复：始终追加 `ToolResultMessage`（成功：`Skill 'X' loaded`，失败：`Skill not found`），使每个 tool_call 在下一轮 LLM turn 前都有对应的 tool_result。
+- **R3 审批无人值守模式阻塞**：调度器（`on_event=None`）+ 非流式 `/chat` 调用 `waitForDecision` 阻塞 300s 且无法审批（无 SSE 流，/chat 同步运行于事件循环 -> 网关冻结）。修复：无人值守模式（`on_event=None` + 非交互）立即拒绝，不阻塞；Web 流式（`on_event` 真值）仍阻塞+emit ApprovalRequiredEvent。
+- **R4 ConfigRouter 非原子写**：`_writeJson` 与 `.md` 写入掉队于第一轮原子化迁移（未用 `atomicWriteJson`/新增 `atomicWriteText`），崩溃中的 `PUT /config` 会截断 `models.json`/`runtime.json` -> 重启垮进程。修复：ConfigRouter 改用共享 `atomicWriteJson`/`atomicWriteText`。
+- **R8 gateway->bridge 反向依赖**：`CommandRouter` 顶层 `from app.runtime.commands.CommandRegistry import CommandRegistry`（gateway import bridge，方向错误）。修复：移入 `TYPE_CHECKING`（已有 `from __future__ import annotations`，运行时不受影响）。
+- **R11 上下文质量**：`_runLoop` 在 tool_calls 存在时同时追加 `AssistantMessage` 与 `ToolCallMessage`（携带相同文本）-> 上下文重复。修复：仅最终回合（无 tool_calls）追加 `AssistantMessage`；有 tool_calls 时由 `ToolCallMessage` 携带文本。
+- **R7 GET /sessions/{id} 不应改变当前 session**：`SessionRouter.getSession` 调用 `switch()`（副作用），GET 应只读。修复：改用 `loadOrGet`（与第一轮 R9 一致）。
+- **R9 读取路径统一**：4 个 store 各自内联 `json.loads(path.read_text())` 而 `agent.persistence.readJsonFile` 从未被调用。修复：全部改用 `readJsonFile(path)`，与原子写路径对称。
+- **R6 调度器生命周期竞争**：`_handleTrigger` 的 `finally` 无条件回存 task；若会话在触发中被删除（级联 `deleteForSession`），回存会在磁盘上复活已删除的任务（僵尸任务）。修复：存前检查 `self._store.load(task.task_id) is not None`；执行记录（runs）仍追加。
+
+### 延后（第 2 轮）
+
+- **R5 序列化分化/漂移**：`BaseMessage.toDict`、`SessionRouter.serializeMessage`、`GatewayServer._serializeEvent`三套独立序列化同一逻辑概念（字段集、类型名不一致）。延后：需统一消息序列化协议（toUiDict/shared field defs），跨层改动较多、收益（一致性）低于风险。
+- **R6b 全局指针残留**：`AgentRuntime._prepare` 仍调用 `session_manager.switch()`，若两个并发入口同时 run 会互相复写 `_current_session_id`。延后：`switch` 改为 `loadOrGet` 需审查 run 内依赖 `_current_session_id` 的调用方（`ChatService.send` 无 session_id 时用 `current()`），改动收关 session 切换语义，风险中等。
+- **R10 测试隔离/可重定位性**：8 个存储层硬编码 `Path('data/<subdir>')` 模块常量，测试靠 `os.chdir` 隔离。延后：改为可注入 root dir 参数，测试用 temp dir，无需 chdir。
+
+
+---
+
+## 继续迭代（R6b 遗留指针 + R10 测试隔离 + ChatService 清理）
+
+- **R6b AgentRuntime._prepare 不再修改全局 current-session 指针**：`_prepare` 此前调用 `switch()` 设置 `_current_session_id`——调度器触发 session B 时会覆盖 session A 的「当前」指针（最后一个共享单例状态，ToolExecutor 与 ContextBuilder 已在 R1 修复）。改为 `loadOrGet`（只读）。`SessionRouter.updateSession` 同步改为 `loadOrGet(session_id)`（返回刚改名的 session，而非碰巧是当前的 session）。
+- **删除死代码 ChatService**：`ChatService.send/.sendStream/.sendWithSkill` 零调用方（CLI 已遗弃），其 `current()` 调用因 `_prepare` 不再设置 `_current_session_id` 而不可靠。移除文件、bridge 导入/全局/构造/getter；`IntentExecutor` 的最后一处 `switch()` 改为 `loadOrGet`。全项目零 `switch()` 调用在 SessionManager 外、零 `current()` 消费方。
+- **R10 测试隔离（store root param）**：SessionStore/SchedulerStore/ApprovalStore/MemoryStore 每个都有硬编码的 `Path('data/<subdir>')` 模块常量；测试靠 `os.chdir` 隔离。改为可选 `root: Path | None` 构造参数（默认回退到常量），添加 `_dir` 属性。测试现在可传 `tmp_path` 而非 chdir。
+- 最终状态：agent-core 零 gateway 导入；gateway→runtime 仅导入核心协议（`DirectoryLister`、`CommandRegistry` 在 TYPE_CHECKING 下）；前端零 FS/命令逻辑；181 tests。
+- 余下延后项：R5 序列化（`BaseMessage.toDict`/`serializeMessage`/`_serializeEvent` 三套独立序列化服务持久化/REST/SSE 不同协议——属协议分异，非简单重复）；ShellRunner（Linux/WSL/macOS 目标均内置 bash，Windows 非当前目标）。两项均附设计理由。
+
+
+- **R5 序列化单一源头**：`serializeMessage` 此前与 `BaseMessage.toDict()` 独立定义每种消息类型的字段——两套字段定义相互漂移。改为从 `msg.toDict()` 派生 UI 字典（`_type`→`type` 换名），持久化 schema 是字段定义的唯一真相源。输出格式不变（5 种消息类型逐比特验证）；移除了 SessionRouter 上不再需要的 4 个消息子类导入。
+
+## 最终状态
+
+- **2 轮对抗式审计**，25 项发现，**24 项已解决**，~30 个提交，181 tests 全通过。
+- **延后 1 项**：ShellRunner 平台抽象（`RunCommandTool` 硬编码 bash）。延后理由：目标平台 Linux/WSL/macOS（README §0.2）均内置 bash；Windows 非当前目标。该重构侵入 shell 工具核心，收益不在当前需求内。
+- **架构约束全通过**：agent-core 零 gateway 导入、零共享单例状态、零 switch() 位于 SessionManager 外；gateway→runtime 仅导入核心协议（TYPE_CHECKING）；frontend 零 FS/命令逻辑。
+- 工作树干净。
+
+---
+
+## 后继 Agent 交接（Handoff）
+
+### 环境
+- Python 3.10+，venv 在 `/home/zhj/Projects/sjtu-agent/.venv`。
+- 运行测试：`python3 -m unittest tests.test_<module>`（181 tests，全部在 `tests/` 下）。
+- Babel 前端转译校验：`node -e '...'`（`@babel/standalone` 安装在 `/tmp/node_modules/`）。
+- WebServer 启动：`python -m app.webserver`（端口 8000）；desktop：`python app/webgui/DesktopApp.py`。
+- 工作目录：`/home/zhj/Projects/sjtuclaw`。
+
+### 当前架构核心约束
+1. **agent-core（`agent/`）不得导入 gateway**：agent 核心只依赖自身协议（`DirectoryLister`, `AttachmentService`, `FileReader`, `DownloadSink`）。具体 gateway 实现由 bridge（`app/runtime/__init__.py`）注入。
+2. **gateway→runtime 仅在一级方向**：gateway 可导入 runtime 核心模块（如 `app.runtime.commands.`），但 `app.runtime.__init__`（bridge 组合根）只应被 gateway 视作组装点。建议把「gateway→bridge」放在 `TYPE_CHECKING` 下。
+3. **无共享单例状态**：`ToolExecutor._session_id` 已移除；`ContextBuilder._selected_skill_name` 移至 `Session.selected_skill`；`AgentRuntime._prepare` 使用 `loadOrGet` 而非 `switch`。不要往单例上挂请求级状态。
+4. **持久化全部原子化**：所有 store 使用 `agent.persistence.atomicWriteJson`（temp+`os.replace`）；文本文件使用 `atomicWriteText`。ConfigRouter 也已统一。
+5. **路径补全**：`DirectoryLister.listEntries(path) -> list[(name, is_dir)]`；`PathCompleter(lister, home, cwd, dirs_only=True)`——`dirs_only=False` 给 `/file` 用。
+6. **附件**：统一模型 `Attachment`（`agent/attachments/`），含 `source`/`original_path`；`createAttachment` 是唯一漏斗；`ContextBuilder` 一次性注入到 conversation（`presented_attachment_ids` 去重）；`read_attachment` 工具无 workspace/无审批。
+7. **审批**：流式 web 模式有 `ApprovalRequiredEvent` + 阻塞等待；无人值守（`on_event=None`）快速失败。审批由 `safety_level` 驱动（不再维护白名单）。
+8. **slash 命令**：全部经 Runtime `CommandRegistry`；前端无命令逻辑；`/session list|switch|rename|delete` 由 `IntentExecutor` 服务端履行。
+
+### 唯一延后项
+- **ShellRunner 平台抽象**：`RunCommandTool`/`ShellManager` 硬编码 bash（`subprocess.run(['bash','-c',…])` + env.sh/cwd 语义）。如果未来需要 Windows 支持，抽象 `ShellRunner` 协议 + `BashShellRunner` 实现，替换 core 中的 subprocess/bash 调用。
+
+### 最近提交（squashed）
+- `6d1b164`：2-round 对抗式架构审计整改（24/25 findings，181 tests），详见 progress.md 上半部分。
+- `544253e`：统一文件输入（`/file` + Attachment）。
+- `b8b1d77`：Runtime 斜杠命令框架 + 编辑器主题包。

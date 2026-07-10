@@ -46,6 +46,20 @@ class StatusEvent:
     status: str
 
 
+@dataclass
+class ApprovalRequiredEvent:
+    """A write/shell tool needs user approval before it runs (README §8.5).
+
+    The frontend shows an approve/reject prompt; the agent loop blocks until
+    the user decides (via /approvals/{id}/approve|reject) or the timeout expires.
+    """
+
+    approval_id: str
+    tool_name: str
+    arguments: dict[str, Any]
+
+
 RuntimeEvent = (
-    AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent | StatusEvent
+    AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent
+    | StatusEvent | ApprovalRequiredEvent
 )

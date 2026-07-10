@@ -12,7 +12,15 @@ class SessionManager:
         self._store = SessionStore()
         self._sessions: dict[str, Session] = {}
         self._current_session_id: str | None = None
+        # Session-scoped stores whose data must be cascaded on delete.
+        self._cleaners: list = []
         self._loadExistingSessions()
+
+    def registerSessionCleaner(self, cleaner) -> None:
+        """Register a store with a deleteForSession(session_id) method, called
+        on session deletion to cascade-remove its data (attachments, shells,
+        approvals, skill-usage, scheduler tasks)."""
+        self._cleaners.append(cleaner)
 
     def _loadExistingSessions(self) -> None:
         """Load all sessions from disk into memory on startup."""
@@ -49,10 +57,7 @@ class SessionManager:
         session = Session(title=title, workspace_path=str(root))
         self._sessions[session.session_id] = session
         self._current_session_id = session.session_id
-        try:
-            self._store.save(session)
-        except SessionStoreError:
-            pass
+        self._store.save(session)  # SessionStoreError propagates (no silent drop)
         return session
 
     def switch(self, session_id: str) -> Session | None:
@@ -65,6 +70,20 @@ class SessionManager:
                 return None
         self._current_session_id = session_id
         self._sessions[session_id].touch()
+        return self._sessions[session_id]
+
+    def loadOrGet(self, session_id: str) -> Session | None:
+        """Return a session by id WITHOUT changing the current session.
+
+        Read-only access for operations (e.g. /compact, scheduler triggers)
+        that must not hijack the global current-session pointer. Loads from
+        the store if not in memory.
+        """
+        if session_id not in self._sessions:
+            try:
+                self._sessions[session_id] = self._store.load(session_id)
+            except SessionStoreError:
+                return None
         return self._sessions[session_id]
 
     def list(self) -> list[Session]:
@@ -82,10 +101,7 @@ class SessionManager:
                 return False  # duplicate name — caller should report it
         session.title = title
         session.touch()
-        try:
-            self._store.save(session)
-        except SessionStoreError:
-            pass
+        self._store.save(session)  # SessionStoreError propagates (no silent drop)
         return True
 
     def renameSession(self, session_id: str, new_name: str) -> bool:
@@ -98,6 +114,13 @@ class SessionManager:
             return False
         del self._sessions[session_id]
         self._store.delete(session_id)
+        # Cascade: remove this session's data from every session-scoped store
+        # (attachments, shells, approvals, skill-usage, scheduler tasks).
+        for cleaner in self._cleaners:
+            try:
+                cleaner.deleteForSession(session_id)
+            except Exception as e:  # noqa: BLE001 - best-effort cleanup
+                print(f"Warning: session cleanup failed for {session_id[:8]}...: {e}", file=sys.stderr)
         if self._current_session_id == session_id:
             if self._sessions:
                 self._current_session_id = next(iter(self._sessions))

@@ -14,6 +14,7 @@ class SchedulerTask:
         cron_expression: str,
         enabled: bool = True,
         task_id: str | None = None,
+        status: str = "waiting",
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
     ) -> None:
@@ -23,6 +24,8 @@ class SchedulerTask:
         self._prompt = prompt
         self._cron_expression = cron_expression
         self._enabled = enabled
+        # waiting | running | completed | failed | disabled (README §7.3)
+        self._status = "disabled" if not enabled else status
         self._created_at = created_at or datetime.now(timezone.utc)
         self._updated_at = updated_at or datetime.now(timezone.utc)
 
@@ -68,6 +71,17 @@ class SchedulerTask:
     @enabled.setter
     def enabled(self, value: bool) -> None:
         self._enabled = value
+        # Reflect enable/disable in status (README §7.3).
+        self._status = "waiting" if value else "disabled"
+        self._updated_at = datetime.now(timezone.utc)
+
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @status.setter
+    def status(self, value: str) -> None:
+        self._status = value
         self._updated_at = datetime.now(timezone.utc)
 
     @property
@@ -89,6 +103,7 @@ class SchedulerTask:
             "prompt": self._prompt,
             "cron_expression": self._cron_expression,
             "enabled": self._enabled,
+            "status": self._status,
             "created_at": self._created_at.isoformat(),
             "updated_at": self._updated_at.isoformat(),
         }
@@ -104,6 +119,7 @@ class SchedulerTask:
             prompt=data["prompt"],
             cron_expression=data["cron_expression"],
             enabled=data.get("enabled", True),
+            status=data.get("status", "waiting"),
             created_at=created_at,
             updated_at=updated_at,
         )
