@@ -1066,3 +1066,32 @@ web 端忽略 `/exit`（no-op，仅提示）。
 - **延后 1 项**：ShellRunner 平台抽象（`RunCommandTool` 硬编码 bash）。延后理由：目标平台 Linux/WSL/macOS（README §0.2）均内置 bash；Windows 非当前目标。该重构侵入 shell 工具核心，收益不在当前需求内。
 - **架构约束全通过**：agent-core 零 gateway 导入、零共享单例状态、零 switch() 位于 SessionManager 外；gateway→runtime 仅导入核心协议（TYPE_CHECKING）；frontend 零 FS/命令逻辑。
 - 工作树干净。
+
+---
+
+## 后继 Agent 交接（Handoff）
+
+### 环境
+- Python 3.10+，venv 在 `/home/zhj/Projects/sjtu-agent/.venv`。
+- 运行测试：`python3 -m unittest tests.test_<module>`（181 tests，全部在 `tests/` 下）。
+- Babel 前端转译校验：`node -e '...'`（`@babel/standalone` 安装在 `/tmp/node_modules/`）。
+- WebServer 启动：`python -m app.webserver`（端口 8000）；desktop：`python app/webgui/DesktopApp.py`。
+- 工作目录：`/home/zhj/Projects/sjtuclaw`。
+
+### 当前架构核心约束
+1. **agent-core（`agent/`）不得导入 gateway**：agent 核心只依赖自身协议（`DirectoryLister`, `AttachmentService`, `FileReader`, `DownloadSink`）。具体 gateway 实现由 bridge（`app/runtime/__init__.py`）注入。
+2. **gateway→runtime 仅在一级方向**：gateway 可导入 runtime 核心模块（如 `app.runtime.commands.`），但 `app.runtime.__init__`（bridge 组合根）只应被 gateway 视作组装点。建议把「gateway→bridge」放在 `TYPE_CHECKING` 下。
+3. **无共享单例状态**：`ToolExecutor._session_id` 已移除；`ContextBuilder._selected_skill_name` 移至 `Session.selected_skill`；`AgentRuntime._prepare` 使用 `loadOrGet` 而非 `switch`。不要往单例上挂请求级状态。
+4. **持久化全部原子化**：所有 store 使用 `agent.persistence.atomicWriteJson`（temp+`os.replace`）；文本文件使用 `atomicWriteText`。ConfigRouter 也已统一。
+5. **路径补全**：`DirectoryLister.listEntries(path) -> list[(name, is_dir)]`；`PathCompleter(lister, home, cwd, dirs_only=True)`——`dirs_only=False` 给 `/file` 用。
+6. **附件**：统一模型 `Attachment`（`agent/attachments/`），含 `source`/`original_path`；`createAttachment` 是唯一漏斗；`ContextBuilder` 一次性注入到 conversation（`presented_attachment_ids` 去重）；`read_attachment` 工具无 workspace/无审批。
+7. **审批**：流式 web 模式有 `ApprovalRequiredEvent` + 阻塞等待；无人值守（`on_event=None`）快速失败。审批由 `safety_level` 驱动（不再维护白名单）。
+8. **slash 命令**：全部经 Runtime `CommandRegistry`；前端无命令逻辑；`/session list|switch|rename|delete` 由 `IntentExecutor` 服务端履行。
+
+### 唯一延后项
+- **ShellRunner 平台抽象**：`RunCommandTool`/`ShellManager` 硬编码 bash（`subprocess.run(['bash','-c',…])` + env.sh/cwd 语义）。如果未来需要 Windows 支持，抽象 `ShellRunner` 协议 + `BashShellRunner` 实现，替换 core 中的 subprocess/bash 调用。
+
+### 最近提交（squashed）
+- `6d1b164`：2-round 对抗式架构审计整改（24/25 findings，181 tests），详见 progress.md 上半部分。
+- `544253e`：统一文件输入（`/file` + Attachment）。
+- `b8b1d77`：Runtime 斜杠命令框架 + 编辑器主题包。
