@@ -474,8 +474,8 @@ body {
 .send-btn { background:var(--petrol); color:var(--paper); border:none; border-radius:3px; padding:0 22px; height:44px; font-family:"IBM Plex Sans",sans-serif; font-size:13.5px; font-weight:500; cursor:pointer; letter-spacing:.02em; transition:background .15s; white-space:nowrap; min-width:52px; }
 .send-btn:hover:not(:disabled) { background:var(--petrol-2); }
 .send-btn:disabled { background:var(--panel); color:var(--muted-2); cursor:not-allowed; }
-.send-btn.running { font-size:18px; padding:0 14px; }
-.send-btn.running:disabled { background:var(--panel-2); color:var(--muted); }
+.send-btn.running { font-size:18px; padding:0 14px; background:var(--ember-soft); color:var(--ember); cursor:pointer; }
+.send-btn.running:hover { background:var(--ember); color:var(--paper); }
 .composer-hint { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); margin-top:7px; letter-spacing:.04em; }
 .cmd-popup { position:absolute; bottom:100%; left:24px; right:24px; margin-bottom:6px; background:var(--panel); border:1px solid var(--line); border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,.45); max-height:240px; overflow-y:auto; z-index:30; }
 .cmd-popup::-webkit-scrollbar { width:8px; }
@@ -1611,6 +1611,17 @@ function App() {
     for (const f of files) uploadFile(f, "drag_drop");
   }, [currentId, uploadFile]);
 
+  /* ── Abort ─────────────────────────────────────────────────────── */
+  const abortChat = useCallback(async () => {
+    if (!currentId || (!loading && !streaming && !pendingApproval)) return;
+    try {
+      await fetch(API+"/chat/abort", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({session_id:currentId}),
+      });
+    } catch(e) { /* fire-and-forget; the stream will end on its own */ }
+  }, [currentId, loading, streaming, pendingApproval]);
+
   /* ── Streaming send ────────────────────────────────────────────── */
   const send = async (text, skillName) => {
     if (!text || !text.trim() || loading) return;
@@ -1806,9 +1817,9 @@ function App() {
               <input type="file" onChange={onFileInput} disabled={!currentId}/>
             </label>
             <button className={"send-btn"+(loading||streaming||pendingApproval?" running":"")}
-                    onClick={submitInput}
-                    disabled={loading||streaming||!!pendingApproval||!hasText}
-                    title={loading||streaming?"Running…":pendingApproval?"Waiting for approval…":"Send message"}>
+                    onClick={loading||streaming||pendingApproval ? abortChat : submitInput}
+                    disabled={!currentId || ((loading||streaming||!!pendingApproval) ? false : !hasText)}
+                    title={loading||streaming?"Click to abort…":pendingApproval?"Click to abort (waiting for approval)":"Send message"}>
               {loading||streaming||pendingApproval ? "■" : "↑"}
             </button>
           </div>

@@ -57,6 +57,11 @@ class AgentRuntime:
         # while an approval is pending, or concurrent /chat/stream requests).
         self._session_locks: dict[str, threading.Lock] = {}
         self._session_locks_guard = threading.Lock()
+        # Per-session abort events: cooperative abort support.  The agent loop
+        # checks this event at safe points; waitForDecision uses it instead of
+        # time.sleep.  abort() sets it; _runLoop clears it on entry.
+        self._session_abort_events: dict[str, threading.Event] = {}
+        self._abort_events_guard = threading.Lock()
 
     def setSkillRegistry(self, registry) -> None:
         self._skill_registry = registry
@@ -92,6 +97,81 @@ class AgentRuntime:
         lock.acquire()
         return lock
 
+    # ── Abort (cooperative, per-session) ───────────────────────────────────
+
+    def abort(self, session_id: str) -> None:
+        """Signal that the current run for *session_id* should abort.
+
+        Does NOT kill threads or hold locks — it only sets a threading.Event
+        that the agent loop checks at safe points.  Safe to call from any
+        thread (including the web request handler).
+        """
+        with self._abort_events_guard:
+            ev = self._session_abort_events.get(session_id)
+            if ev is None:
+                ev = threading.Event()
+                self._session_abort_events[session_id] = ev
+        ev.set()
+
+    def _abortEvent(self, session_id: str) -> threading.Event:
+        """Return the abort Event for *session_id*, creating it if needed."""
+        with self._abort_events_guard:
+            ev = self._session_abort_events.get(session_id)
+            if ev is None:
+                ev = threading.Event()
+                self._session_abort_events[session_id] = ev
+        return ev
+
+    def _clearAbort(self, session_id: str) -> None:
+        """Reset the abort flag at the start of a new run.
+
+        Must be called AFTER the session lock is held, so a concurrent abort()
+        only races with the current run."""
+        with self._abort_events_guard:
+            ev = self._session_abort_events.get(session_id)
+            if ev is not None:
+                ev.clear()
+
+    def _isAborted(self, session_id: str) -> bool:
+        with self._abort_events_guard:
+            ev = self._session_abort_events.get(session_id)
+            return ev is not None and ev.is_set()
+
+    def _checkAbort(self, session_id: str, session, conversation, on_event,
+                    batch=None, batch_idx=0):
+        """If the abort flag is set, close out any remaining tools in *batch*
+        starting at *batch_idx*, persist the session, emit a done event, and
+        return True.  The caller should return ``"(aborted)"`` immediately."""
+        if not self._isAborted(session_id):
+            return False
+        if batch and batch_idx < len(batch):
+            for tc in batch[batch_idx:]:
+                if tc.tool_name == "select_skill":
+                    continue
+                self._abortToolCall(tc, conversation, on_event)
+        self._touchAndPersist(session, session_id)
+        if on_event:
+            on_event(AssistantDoneEvent(text=""))
+            on_event(StatusEvent(status="Idle"))
+        return True
+
+    def _abortToolCall(self, tc: ToolCall, conversation, on_event) -> None:
+        """Write an aborted tool_result for a tool that was never executed."""
+        msg = "Tool execution aborted by user."
+        result = ToolResult(
+            tool_call_id=tc.tool_call_id, tool_name=tc.tool_name,
+            result=msg, is_error=True,
+        )
+        conversation.addMessage(ToolResultMessage(
+            tool_call_id=result.tool_call_id, tool_name=result.tool_name,
+            content=result.result, result=result.result, is_error=result.is_error,
+        ))
+        if on_event:
+            on_event(ToolResultEvent(
+                tool_call_id=result.tool_call_id, tool_name=result.tool_name,
+                result=result.result, is_error=result.is_error,
+            ))
+
     # ── Public entry points (thin wrappers over the shared loop) ────────────
 
     def run(self, session_id: str, user_message: str, skill_name: str | None = None) -> str:
@@ -102,6 +182,7 @@ class AgentRuntime:
         """
         lock = self._acquireSessionLock(session_id)
         try:
+            self._clearAbort(session_id)
             session = self._prepare(session_id, user_message, skill_name)
             return self._runLoop(session, session_id, session.conversation, None)
         finally:
@@ -124,6 +205,7 @@ class AgentRuntime:
         """
         lock = self._acquireSessionLock(session_id)
         try:
+            self._clearAbort(session_id)
             session = self._prepare(session_id, user_message, skill_name)
             return self._runLoop(session, session_id, session.conversation, on_event)
         finally:
@@ -200,9 +282,18 @@ class AgentRuntime:
         README §5.8: no total iteration cap; the per-turn tool batch is capped
         (max_tool_calls_per_turn). select_skill is a meta-tool that loads skill
         context (no tool_result); all other tools execute and feed results back.
+
+        Cooperative abort: checks _isAborted at every safe point.  When set,
+        remaining tools in the batch get an aborted ToolResult, the session is
+        persisted, and the loop returns ``"(aborted)"``.
         """
         per_turn_cap = self._runtime_config.max_tool_calls_per_turn
+        abort_ev = self._abortEvent(session_id)
         while True:
+            # ── Checkpoint 1: top of each loop iteration ──────────────────
+            if self._checkAbort(session_id, session, conversation, on_event):
+                return "(aborted)"
+
             final_messages = self._context_builder.build(session)
             self._compaction_manager.compactIfNeeded(session, final_messages)
             final_messages = self._context_builder.build(session)
@@ -215,6 +306,10 @@ class AgentRuntime:
 
             if on_event:
                 on_event(AssistantDoneEvent(text=assistant_text))
+
+            # ── Checkpoint 2: after LLM returns (stream completed or aborted) ─
+            if self._checkAbort(session_id, session, conversation, on_event):
+                return "(aborted)"
 
             truncated = (stop_reason == "max_tokens")
 
@@ -235,6 +330,12 @@ class AgentRuntime:
                 # the pending call in the persisted history and serialises
                 # behind the session lock).
                 self._touchAndPersist(session, session_id)
+
+                # ── Checkpoint 3: before executing any tools ───────────────
+                if self._checkAbort(session_id, session, conversation, on_event,
+                                    batch=batch):
+                    return "(aborted)"
+
                 # select_skill: autonomous skill use is gated by approval
                 # (README §9.4) - the model deciding to load a skill is an
                 # action the user must approve before the skill context loads.
@@ -242,7 +343,7 @@ class AgentRuntime:
                 # bypass this gate, having been chosen by the user directly.
                 for tc in batch:
                     if tc.tool_name == "select_skill":
-                        self._gateSkillUse(session, tc, conversation, on_event)
+                        self._gateSkillUse(session, tc, conversation, on_event, abort_ev)
                 # Emit tool-call events to the stream (skip select_skill)
                 if on_event:
                     for tc in batch:
@@ -253,17 +354,30 @@ class AgentRuntime:
                                 arguments=tc.arguments,
                             ))
                 # Execute non-select_skill tools (skip select_skill)
-                for tc in batch:
+                for idx, tc in enumerate(batch):
                     if tc.tool_name == "select_skill":
                         continue
+                    # ── Checkpoint 4: before each tool ─────────────────────
+                    if self._checkAbort(session_id, session, conversation, on_event,
+                                        batch=batch, batch_idx=idx):
+                        return "(aborted)"
                     if on_event:
                         on_event(StatusEvent(status="Calling Tool"))
                     tc.session_id = session_id  # per-call, not singleton (concurrency-safe)
-                    result = self._executeWithApproval(session_id, tc, conversation, on_event)
+                    result = self._executeWithApproval(session_id, tc, conversation, on_event, abort_ev)
+                    # ── Checkpoint 5: after each tool, before next tool ────
+                    if result.result == "(aborted)":
+                        # _executeWithApproval returned an abort sentinel;
+                        # close out the remaining tools in the batch.
+                        for rem in batch[idx+1:]:
+                            if rem.tool_name == "select_skill":
+                                continue
+                            self._abortToolCall(rem, conversation, on_event)
+                        self._touchAndPersist(session, session_id)
+                        if on_event:
+                            on_event(StatusEvent(status="Idle"))
+                        return "(aborted)"
                     if truncated and result.is_error:
-                        # The model response was cut off mid-generation; tool
-                        # arguments may be incomplete. Tell the model clearly
-                        # so it can adapt (split large files, use edit_file).
                         result.result = (
                             f"Output was truncated by the token limit. "
                             f"{result.result}. "
@@ -293,9 +407,6 @@ class AgentRuntime:
             if assistant_text:
                 conversation.addMessage(AssistantMessage(content=assistant_text))
             else:
-                # The model returned an empty turn (e.g. context overflow or
-                # API quirk). Add a note so the user sees something and knows
-                # to continue or rephrase, rather than a silent hang.
                 conversation.addMessage(AssistantMessage(
                     content="(The model returned an empty response — it may "
                             "have hit the context or token limit. Try sending "
@@ -352,7 +463,8 @@ class AgentRuntime:
                     )
                 )
 
-    def _gateSkillUse(self, session, tc: ToolCall, conversation, on_event) -> None:
+    def _gateSkillUse(self, session, tc: ToolCall, conversation, on_event,
+                      abort_ev: Any = None) -> None:
         """Gate autonomous skill use through approval (README §9.4).
 
         The model selecting a skill is an autonomous action the user must be
@@ -372,7 +484,6 @@ class AgentRuntime:
             tool_name="select_skill", arguments=tc.arguments, safety=SAFETY_SHELL,
         )
 
-        # Auto-approved (mode=full or an allow rule on select_skill): load + emit.
         if approval.status == "approved" and approval.resolved_by.startswith("auto"):
             if on_event:
                 on_event(ApprovalAutoApprovedEvent(
@@ -384,12 +495,10 @@ class AgentRuntime:
             self._handleSelectSkill(session, tc, conversation)
             return
 
-        # Auto-rejected (plan / deny): don't load, tell the model why.
         if approval.status == "rejected" and approval.resolved_by in ("plan", "deny"):
             self._skillDenied(tc, conversation, approval.reason)
             return
 
-        # Pending -> needs user decision (web). CLI already resolved inline.
         if approval.status == "pending":
             if not am.interactive:
                 if on_event:
@@ -398,9 +507,12 @@ class AgentRuntime:
                         tool_name="select_skill", arguments=tc.arguments,
                         risk_hint=riskHint("select_skill", tc.arguments),
                     ))
-                    approval = am.waitForDecision(approval.approval_id)
+                    approval = am.waitForDecision(
+                        approval.approval_id, cancel_event=abort_ev)
+                    if approval is not None and approval.status == "pending":
+                        self._skillDenied(tc, conversation, "skill use aborted by user")
+                        return
                 else:
-                    # Unattended: no user to notify -> autonomous skill use blocked.
                     self._skillDenied(tc, conversation, "unattended mode (no user to approve)")
                     return
 
@@ -410,7 +522,7 @@ class AgentRuntime:
             self._skillDenied(tc, conversation, status + (f": {reason}" if reason else ""))
             return
 
-        am.markExecuted(approval.approval_id)  # no phantom 'pending' survives
+        am.markExecuted(approval.approval_id)
         self._handleSelectSkill(session, tc, conversation)
 
     def _skillDenied(self, tc: ToolCall, conversation, reason: str) -> None:
@@ -424,25 +536,19 @@ class AgentRuntime:
             is_error=True,
         ))
 
-    def _executeWithApproval(self, session_id: str, tc: ToolCall, conversation, on_event) -> ToolResult:
+    def _executeWithApproval(self, session_id: str, tc: ToolCall, conversation,
+                             on_event, abort_ev: Any = None) -> ToolResult:
         am = self._approval_manager
-        # Approval is driven by ToolDefinition.safety_level (single source of
-        # truth), looked up from the registry - not a hardcoded name list.
         tool = self._tool_registry.get(tc.tool_name)
         safety = tool.definition.safety_level if tool is not None else SAFETY_READ_ONLY
         if not am.requiresApproval(safety):
             return self._tool_executor.execute(tc)
 
-        # Phase 2: decide() applies mode + allow/deny rules first; auto-decided
-        # requests come back already resolved (no prompt). Otherwise it falls
-        # through to createApproval (CLI prompts inline; web stays pending).
         approval = am.decide(
             session_id=session_id, tool_call_id=tc.tool_call_id,
             tool_name=tc.tool_name, arguments=tc.arguments, safety=safety,
         )
 
-        # Auto-approved (by mode or allow-rule): run + emit a transparency event
-        # so the UI shows it wasn't a silent bypass.
         if approval.status == "approved" and approval.resolved_by.startswith("auto"):
             if on_event:
                 on_event(ApprovalAutoApprovedEvent(
@@ -455,7 +561,6 @@ class AgentRuntime:
             am.markExecuted(approval.approval_id)
             return result
 
-        # Auto-rejected (plan mode / deny rule): don't run, surface the reason.
         if approval.status == "rejected" and approval.resolved_by in ("plan", "deny"):
             return ToolResult(
                 tool_call_id=tc.tool_call_id,
@@ -464,12 +569,6 @@ class AgentRuntime:
                 is_error=True,
             )
 
-        # Pending -> needs a user decision (web). CLI (interactive) already
-        # resolved it via input() inside decide()/createApproval.
-        # README §8.5: pause tool execution until the user decides.
-        # Unattended (non-interactive + no on_event, e.g. scheduler/non-stream
-        # /chat): fail fast - no UI to approve, blocking would deadlock. (Auto
-        # rules/mode above already let trusted ops through in unattended mode.)
         if approval.status == "pending":
             if not am.interactive:
                 if on_event:
@@ -479,7 +578,17 @@ class AgentRuntime:
                         arguments=tc.arguments,
                         risk_hint=riskHint(tc.tool_name, tc.arguments),
                     ))
-                    approval = am.waitForDecision(approval.approval_id)
+                    approval = am.waitForDecision(
+                        approval.approval_id, cancel_event=abort_ev)
+                    # Abort: waitForDecision returned with status still pending;
+                    # the caller will clean up remaining tools in the batch.
+                    if approval is not None and approval.status == "pending":
+                        return ToolResult(
+                            tool_call_id=tc.tool_call_id,
+                            tool_name=tc.tool_name,
+                            result="(aborted)",
+                            is_error=True,
+                        )
                 else:
                     return ToolResult(
                         tool_call_id=tc.tool_call_id,
@@ -490,9 +599,6 @@ class AgentRuntime:
 
         if approval is None or approval.status != "approved":
             status = approval.status if approval else "missing"
-            # README §8.5: surface the user's rejection reason so the model can
-            # be guided (e.g. "don't touch prod config") instead of just seeing
-            # a bare "rejected".
             reason = approval.reason if approval else ""
             suffix = f": {reason}" if reason else ""
             return ToolResult(
@@ -502,5 +608,5 @@ class AgentRuntime:
                 is_error=True,
             )
         result = self._tool_executor.execute(tc)
-        am.markExecuted(approval.approval_id)  # no phantom 'pending' survives
+        am.markExecuted(approval.approval_id)
         return result

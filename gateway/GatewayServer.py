@@ -102,6 +102,18 @@ def createGatewayApp(
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.post("/chat/abort")
+    async def abortChat(req: ChatRequest) -> dict[str, Any]:
+        """Signal the agent loop for *session_id* to abort cooperatively.
+
+        Does NOT kill threads — it sets a threading.Event that the loop
+        checks at every safe point (before tool execution, between LLM
+        turns, during approval wait).  The streaming /chat/stream request
+        for this session will return shortly after, with any remaining
+        tool calls marked as aborted."""
+        agent_runtime.abort(req.session_id)
+        return {"ok": True}
+
     # Non-streaming chat (backward compatible)
     @app.post("/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:
