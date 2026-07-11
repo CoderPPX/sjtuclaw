@@ -300,20 +300,33 @@ class ApprovalManager:
         self._store.save(approval)
         return approval
 
-    def waitForDecision(self, approval_id: str, poll_interval: float = 0.3) -> ApprovalRequest | None:
+    def waitForDecision(
+        self, approval_id: str, poll_interval: float = 0.3,
+        cancel_event: Any = None,
+    ) -> ApprovalRequest | None:
         """Block until an approval leaves 'pending' (approved/rejected/expired).
 
         Used in Gateway (web) mode: the agent loop blocks here while the user
         decides via /approvals/{id}/approve|reject. expireDue is polled so the
         timeout (default 300s) eventually expires an unanswered request.
-        Returns the (now-decided) approval, or None if it vanished.
+
+        Returns the (now-decided) approval, the original pending approval if
+        the abort event was signalled, or None if it vanished.
         """
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                # Abort signalled: return as-is so the caller can record an
+                # aborted tool_result instead of an orphan.
+                return self._store.load(approval_id)
             self.expireDue()
             approval = self._store.load(approval_id)
             if approval is None or approval.status != "pending":
                 return approval
-            time.sleep(poll_interval)
+            # Cooperative wait: Event.wait is interruptible (no busy spin).
+            if cancel_event is not None:
+                cancel_event.wait(timeout=poll_interval)
+            else:
+                time.sleep(poll_interval)
 
     def markExecuted(self, approval_id: str) -> None:
         """Record that an approved tool actually ran, so no phantom 'pending'
