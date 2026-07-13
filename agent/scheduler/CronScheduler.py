@@ -6,6 +6,7 @@ import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.jobstores.base import JobLookupError
 
 from agent.scheduler.Scheduler import Scheduler
@@ -38,10 +39,21 @@ class CronScheduler(Scheduler):
             self._tasks[task.task_id] = task
             return
 
-        try:
-            trigger = CronTrigger.from_crontab(task.cron_expression)
-        except Exception as e:
-            raise ValueError(f"Invalid cron expression '{task.cron_expression}': {e}")
+        # One-shot (run_at) -> DateTrigger; recurring -> CronTrigger.
+        # README §7.2: both task types must be supported.
+        if task.is_one_shot:
+            try:
+                run_date = datetime.fromisoformat(task.run_at)
+            except (ValueError, TypeError) as e:
+                raise ValueError(f"Invalid run_at '{task.run_at}': {e}")
+            trigger = DateTrigger(run_date=run_date)
+        else:
+            if not task.cron_expression:
+                raise ValueError("Task has neither cron_expression nor run_at")
+            try:
+                trigger = CronTrigger.from_crontab(task.cron_expression)
+            except Exception as e:
+                raise ValueError(f"Invalid cron expression '{task.cron_expression}': {e}")
 
         job_id = task.task_id
         self._tasks[task.task_id] = task
@@ -92,6 +104,16 @@ class CronScheduler(Scheduler):
             self._tasks.values(),
             key=lambda t: t.created_at,
         )
+
+    def nextRunTime(self, task_id: str):
+        """Return the next scheduled fire time for a task, or None if not scheduled."""
+        try:
+            job = self._scheduler.get_job(task_id)
+            if job is None:
+                return None
+            return job.next_run_time
+        except Exception:
+            return None
 
     def _triggerTask(self, task: SchedulerTask) -> None:
         """Internal: called by APScheduler when a job triggers."""

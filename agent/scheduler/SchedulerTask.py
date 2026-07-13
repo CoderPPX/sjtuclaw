@@ -11,21 +11,28 @@ class SchedulerTask:
         session_id: str,
         name: str,
         prompt: str,
-        cron_expression: str,
+        cron_expression: str | None = None,
         enabled: bool = True,
         task_id: str | None = None,
         status: str = "waiting",
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
+        run_at: str | None = None,
     ) -> None:
         self._task_id = task_id or str(uuid.uuid4())
         self._session_id = session_id
         self._name = name
         self._prompt = prompt
         self._cron_expression = cron_expression
+        # One-shot tasks carry an ISO-8601 datetime in run_at (README §7.2).
+        # Either cron_expression (recurring) or run_at (one-shot) must be set.
+        self._run_at = run_at
         self._enabled = enabled
-        # waiting | running | completed | failed | disabled (README §7.3)
-        self._status = "disabled" if not enabled else status
+        # waiting | running | completed | failed | disabled (README §7.3).
+        # A newly-created disabled task (default status "waiting") shows as
+        # "disabled"; but a reloaded task keeps its terminal status (e.g. a
+        # one-shot that completed then auto-disabled must stay "completed").
+        self._status = "disabled" if (not enabled and status == "waiting") else status
         self._created_at = created_at or datetime.now(timezone.utc)
         self._updated_at = updated_at or datetime.now(timezone.utc)
 
@@ -56,13 +63,28 @@ class SchedulerTask:
         self._updated_at = datetime.now(timezone.utc)
 
     @property
-    def cron_expression(self) -> str:
+    def cron_expression(self) -> str | None:
         return self._cron_expression
 
     @cron_expression.setter
-    def cron_expression(self, value: str) -> None:
+    def cron_expression(self, value: str | None) -> None:
         self._cron_expression = value
         self._updated_at = datetime.now(timezone.utc)
+
+    @property
+    def run_at(self) -> str | None:
+        """ISO-8601 datetime for a one-shot task (README §7.2). None = recurring."""
+        return self._run_at
+
+    @run_at.setter
+    def run_at(self, value: str | None) -> None:
+        self._run_at = value
+        self._updated_at = datetime.now(timezone.utc)
+
+    @property
+    def is_one_shot(self) -> bool:
+        """True if this is a one-shot task (run_at set), False if recurring (cron)."""
+        return self._run_at is not None
 
     @property
     def enabled(self) -> bool:
@@ -102,6 +124,8 @@ class SchedulerTask:
             "name": self._name,
             "prompt": self._prompt,
             "cron_expression": self._cron_expression,
+            "run_at": self._run_at,
+            "one_shot": self.is_one_shot,
             "enabled": self._enabled,
             "status": self._status,
             "created_at": self._created_at.isoformat(),
@@ -117,7 +141,8 @@ class SchedulerTask:
             session_id=data["session_id"],
             name=data["name"],
             prompt=data["prompt"],
-            cron_expression=data["cron_expression"],
+            cron_expression=data.get("cron_expression"),
+            run_at=data.get("run_at"),
             enabled=data.get("enabled", True),
             status=data.get("status", "waiting"),
             created_at=created_at,
