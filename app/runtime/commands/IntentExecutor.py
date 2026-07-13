@@ -21,10 +21,12 @@ from app.runtime.commands.CommandModels import CommandIntent, CommandOutcome
 class IntentExecutor:
     """Fulfills stateless command Intents against Runtime services."""
 
-    _FULFILLABLE = {"list_sessions", "switch_session", "rename_session", "delete_session"}
+    _FULFILLABLE = {"list_sessions", "switch_session", "rename_session", "delete_session",
+                     "set_permission_mode"}
 
-    def __init__(self, session_manager) -> None:
+    def __init__(self, session_manager, approval_manager=None) -> None:
         self._sm = session_manager
+        self._am = approval_manager
 
     def canFulfill(self, intent_kind: str) -> bool:
         return intent_kind in self._FULFILLABLE
@@ -57,5 +59,18 @@ class IntentExecutor:
             return CommandOutcome(kind="result", result={
                 "intent_kind": k, "session_id": intent.session_id,
                 "title": "Deleted session", "lines": [intent.session_id],
+            })
+        if k == "set_permission_mode":
+            mode = str(getattr(intent, "mode", "ask"))
+            if self._am is None:
+                return CommandOutcome(kind="error", message="Approval manager not available.")
+            try:
+                self._am.setPermissionMode(mode)
+            except ValueError as e:
+                return CommandOutcome(kind="error", message=str(e))
+            return CommandOutcome(kind="result", result={
+                "intent_kind": k,
+                "title": f"Permission mode: {mode}",
+                "lines": [f"Mode set to '{mode}'. All approval decisions follow this mode."],
             })
         return CommandOutcome(kind="error", message=f"IntentExecutor cannot fulfill: {k}")

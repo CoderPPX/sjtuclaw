@@ -313,7 +313,7 @@ body {
 }
 .mc-icon-btn:hover { color:var(--paper); border-color:var(--muted); }
 .mc-icon-btn.danger:hover { color:var(--ember); border-color:var(--ember); }
-.mc-body { display:grid; grid-template-columns:150px 1fr 1fr; gap:14px; }
+.mc-body { display:grid; grid-template-columns:150px 1fr 1fr 120px; gap:14px; }
 .mc-field { display:flex; flex-direction:column; gap:6px; min-width:0; }
 .mc-field label { font-family:"IBM Plex Mono",monospace; font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--muted-2); }
 .mc-seg { display:inline-flex; border:1px solid var(--line); border-radius:3px; overflow:hidden; align-self:flex-start; }
@@ -471,9 +471,11 @@ body {
 .attach-btn { background:none; border:1px solid var(--line); color:var(--muted); cursor:pointer; border-radius:3px; width:44px; height:44px; font-size:16px; display:flex; align-items:center; justify-content:center; transition:border-color .15s,color .15s; position:relative; }
 .attach-btn:hover { border-color:var(--petrol); color:var(--petrol); }
 .attach-btn input { display:none; }
-.send-btn { background:var(--petrol); color:var(--paper); border:none; border-radius:3px; padding:0 22px; height:44px; font-family:"IBM Plex Sans",sans-serif; font-size:13.5px; font-weight:500; cursor:pointer; letter-spacing:.02em; transition:background .15s; white-space:nowrap; }
+.send-btn { background:var(--petrol); color:var(--paper); border:none; border-radius:3px; padding:0 22px; height:44px; font-family:"IBM Plex Sans",sans-serif; font-size:13.5px; font-weight:500; cursor:pointer; letter-spacing:.02em; transition:background .15s; white-space:nowrap; min-width:52px; }
 .send-btn:hover:not(:disabled) { background:var(--petrol-2); }
 .send-btn:disabled { background:var(--panel); color:var(--muted-2); cursor:not-allowed; }
+.send-btn.running { font-size:18px; padding:0 14px; }
+.send-btn.running:disabled { background:var(--panel-2); color:var(--muted); }
 .composer-hint { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); margin-top:7px; letter-spacing:.04em; }
 .cmd-popup { position:absolute; bottom:100%; left:24px; right:24px; margin-bottom:6px; background:var(--panel); border:1px solid var(--line); border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,.45); max-height:240px; overflow-y:auto; z-index:30; }
 .cmd-popup::-webkit-scrollbar { width:8px; }
@@ -493,7 +495,11 @@ body {
 .empty-mini { font-family:"IBM Plex Sans",sans-serif; font-size:13px; color:var(--muted-2); padding:40px 28px; text-align:center; }
 
 .toast { position:fixed; top:16px; right:16px; background:var(--panel); border:1px solid var(--ember); border-left:3px solid var(--ember); color:#e0a89a; padding:10px 16px; border-radius:3px; font-size:13px; font-family:"IBM Plex Sans",sans-serif; z-index:400; max-width:340px; animation:rise .2s ease; }
-.approval-banner { position:fixed; bottom:96px; left:50%; transform:translateX(-50%); background:var(--panel); border:1px solid var(--petrol); border-left:3px solid var(--petrol); border-radius:4px; padding:12px 16px; z-index:400; max-width:560px; box-shadow:0 8px 24px rgba(0,0,0,.4); display:flex; align-items:center; gap:14px; }
+.toast-ok { border-color:var(--petrol); border-left-color:var(--petrol); color:#8fd8cd; top:60px; }
+.perm-mode { background:var(--panel-2); color:var(--muted); border:1px solid var(--line); border-radius:3px; padding:4px 8px; font-family:"IBM Plex Mono",monospace; font-size:11px; cursor:pointer; outline:none; margin-left:12px; }
+.perm-mode:hover { color:var(--paper); border-color:var(--muted); }
+.perm-mode:focus { border-color:var(--petrol); color:var(--petrol); }
+.approval-banner { position:fixed; bottom:96px; left:50%; transform:translateX(-50%); background:var(--panel); border:1px solid var(--petrol); border-left:3px solid var(--petrol); border-radius:4px; padding:12px 16px; z-index:400; max-width:640px; box-shadow:0 8px 24px rgba(0,0,0,.4); display:flex; align-items:flex-start; gap:14px; }
 .approval-banner .ab-text { flex:1; min-width:0; font-family:"IBM Plex Sans",sans-serif; font-size:13px; color:var(--fg); }
 .approval-banner .ab-tool { font-family:"IBM Plex Mono",monospace; color:var(--petrol); font-weight:600; }
 .approval-banner .ab-args { display:block; font-family:"IBM Plex Mono",monospace; font-size:11px; color:var(--muted); margin-top:4px; white-space:pre-wrap; word-break:break-word; max-height:80px; overflow-y:auto; }
@@ -501,6 +507,48 @@ body {
 .approval-banner .ab-approve { background:var(--petrol); color:var(--paper); border:none; border-radius:3px; padding:7px 14px; font-size:12.5px; cursor:pointer; font-family:"IBM Plex Sans",sans-serif; }
 .approval-banner .ab-approve:hover { background:var(--petrol-2); }
 .approval-banner .ab-reject { background:transparent; color:var(--ember); border:1px solid var(--ember); border-radius:3px; padding:7px 14px; font-size:12.5px; cursor:pointer; font-family:"IBM Plex Sans",sans-serif; }
+.approval-banner .ab-always { background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:3px; padding:7px 12px; font-size:12px; cursor:pointer; font-family:"IBM Plex Sans",sans-serif; }
+.approval-banner .ab-always:hover { color:var(--petrol); border-color:var(--petrol); }
+.approval-banner .ab-reject-form { display:flex; align-items:center; gap:8px; flex-shrink:0; }
+.approval-banner .ab-reason { background:var(--ink); border:1px solid var(--line); border-radius:3px; color:var(--paper); padding:6px 10px; font-family:"IBM Plex Sans",sans-serif; font-size:12.5px; width:220px; outline:none; }
+.approval-banner .ab-reason:focus { border-color:var(--ember); }
+.approval-banner .ab-confirm-reject { background:var(--ember); color:var(--paper); border:none; border-radius:3px; padding:7px 14px; font-size:12.5px; cursor:pointer; font-family:"IBM Plex Sans",sans-serif; }
+.approval-banner .ab-confirm-reject:hover { filter:brightness(1.1); }
+.approval-banner .ab-cancel { background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:3px; padding:7px 14px; font-size:12.5px; cursor:pointer; font-family:"IBM Plex Sans",sans-serif; }
+.approval-banner .ab-cancel:hover { color:var(--paper); border-color:var(--muted); }
+.approval-banner .ab-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.approval-banner .ab-countdown { font-family:"IBM Plex Mono",monospace; font-size:10.5px; color:var(--muted-2); padding:2px 7px; border:1px solid var(--line); border-radius:10px; }
+/* Phase 3: rich per-tool approval details */
+.approval-banner .ad { margin-top:6px; max-height:200px; overflow-y:auto; min-width:0; }
+.approval-banner .ad-cmd { font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--paper); background:var(--ink); padding:6px 9px; border-radius:3px; white-space:pre-wrap; word-break:break-word; }
+.approval-banner .ad-meta { font-family:"IBM Plex Mono",monospace; font-size:10.5px; color:var(--muted-2); margin-top:5px; }
+.approval-banner .ad-path { font-family:"IBM Plex Mono",monospace; font-size:11px; color:var(--petrol); margin-bottom:4px; word-break:break-all; }
+.approval-banner .ad-code { font-family:"IBM Plex Mono",monospace; font-size:11px; color:var(--fg); background:var(--ink); padding:7px 9px; border-radius:3px; margin:0; white-space:pre-wrap; word-break:break-word; border:1px solid var(--line); }
+.approval-banner .ad-diff { font-family:"IBM Plex Mono",monospace; font-size:11px; background:var(--ink); border:1px solid var(--line); border-radius:3px; padding:6px 9px; white-space:pre-wrap; word-break:break-word; }
+.approval-banner .ad-del { color:#e0a89a; }
+.approval-banner .ad-add { color:#8fd8cd; }
+.approval-banner .ad-risk { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; color:var(--ember); background:var(--ember-soft); padding:5px 9px; border-radius:3px; margin-top:6px; }
+/* Phase 3: topbar history button */
+.hist-btn { background:var(--panel-2); color:var(--muted); border:1px solid var(--line); border-radius:3px; padding:4px 10px; font-family:"IBM Plex Mono",monospace; font-size:11px; cursor:pointer; margin-left:8px; }
+.hist-btn:hover { color:var(--paper); border-color:var(--muted); }
+/* Phase 3: approval history slide-over */
+.hist-overlay { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:500; display:flex; justify-content:flex-end; }
+.hist-panel { width:380px; max-width:90vw; background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; box-shadow:-8px 0 24px rgba(0,0,0,.4); }
+.hist-head { display:flex; align-items:center; gap:8px; padding:14px 16px; border-bottom:1px solid var(--line); font-family:"IBM Plex Sans",sans-serif; font-size:13px; color:var(--paper); font-weight:500; }
+.hist-head span { flex:1; }
+.hist-refresh, .hist-close { background:none; border:1px solid var(--line); color:var(--muted); cursor:pointer; border-radius:3px; width:26px; height:26px; font-size:13px; }
+.hist-refresh:hover, .hist-close:hover { color:var(--paper); border-color:var(--muted); }
+.hist-list { flex:1; overflow-y:auto; padding:8px; }
+.hist-empty { color:var(--muted-2); font-family:"IBM Plex Sans",sans-serif; font-size:12.5px; text-align:center; padding:32px 12px; }
+.hist-row { padding:10px 12px; border:1px solid var(--line); border-radius:3px; margin-bottom:8px; background:var(--ink); }
+.hist-row-top { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.hist-tool { font-family:"IBM Plex Mono",monospace; font-size:11.5px; color:var(--paper); word-break:break-all; }
+.hist-status { font-family:"IBM Plex Mono",monospace; font-size:9.5px; text-transform:uppercase; letter-spacing:.06em; padding:2px 7px; border-radius:2px; flex-shrink:0; }
+.hist-status.st-approved, .hist-status.st-executed { background:var(--petrol-soft); color:var(--petrol); }
+.hist-status.st-rejected, .hist-status.st-expired { background:var(--ember-soft); color:var(--ember); }
+.hist-status.st-pending { background:var(--panel-2); color:var(--muted); }
+.hist-meta { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); margin-top:4px; }
+.hist-reason { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; color:var(--muted); margin-top:5px; word-break:break-word; }
 
 /* ── Workspace dialog ────────────────────────────────────────────── */
 .ws-dialog { width:460px; }
@@ -671,6 +719,62 @@ function Step({ msg, streaming }) {
 
 function Pending() { return (<div className="step step-pending"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="pending">working<span className="dots"><span>.</span><span>.</span><span>.</span></span></div></div></div>); }
 
+// Truncate text to at most `maxLines` lines, appending an ellipsis if cut.
+function truncateLines(text, maxLines) {
+  if (!text) return "";
+  const lines = String(text).split("\n");
+  if (lines.length <= maxLines) return text;
+  return lines.slice(0, maxLines).join("\n") + `\n… (${lines.length - maxLines} more lines)`;
+}
+
+function fmtTime(iso) {
+  if (!iso) return "";
+  try { const d = new Date(iso); return d.toLocaleString(undefined, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"}); }
+  catch (e) { return iso; }
+}
+
+// Phase 3: rich per-tool rendering of what the approval will do (replaces the
+// raw JSON dump). riskHint comes from the backend (agent.approval.RiskHint).
+function ApprovalDetails({ tool_name, arguments: args, riskHint: hint }) {
+  const a = args || {};
+  if (tool_name === "run_command") {
+    return (<div className="ad">
+      <div className="ad-cmd">{a.command || ""}</div>
+      {a.cwd && <div className="ad-meta">cwd: {a.cwd}</div>}
+      {hint && <div className="ad-risk">⚠ {hint}</div>}
+    </div>);
+  }
+  if (tool_name === "create_file" || tool_name === "overwrite_file") {
+    return (<div className="ad">
+      <div className="ad-path">{tool_name} → {a.path || "?"}</div>
+      <pre className="ad-code">{truncateLines(a.content, 15)}</pre>
+      {hint && <div className="ad-risk">⚠ {hint}</div>}
+    </div>);
+  }
+  if (tool_name === "edit_file") {
+    return (<div className="ad">
+      <div className="ad-path">edit_file → {a.path || "?"}</div>
+      <div className="ad-diff">
+        {a.old_string !== undefined && <div className="ad-del">- {truncateLines(a.old_string, 6)}</div>}
+        {a.new_string !== undefined && <div className="ad-add">+ {truncateLines(a.new_string, 6)}</div>}
+      </div>
+    </div>);
+  }
+  if (tool_name === "copy_attachment_to_workspace") {
+    return (<div className="ad">
+      <div className="ad-meta">attachment: {a.attachment_id || "?"}</div>
+      <div className="ad-path">→ {a.target_path || "?"}</div>
+    </div>);
+  }
+  if (tool_name === "new_shell") {
+    return (<div className="ad"><div className="ad-meta">start a new shell (cwd: {a.cwd || "workspace"})</div></div>);
+  }
+  if (tool_name === "select_skill") {
+    return (<div className="ad"><div className="ad-meta">reason: {a.reason || ""}</div></div>);
+  }
+  return (<div className="ad"><pre className="ad-code">{JSON.stringify(a, null, 2)}</pre></div>);
+}
+
 function Hero({ onPick }) { return (
   <div className="empty">
     <div className="hero-mark">◢◤ SJTUCLAW</div>
@@ -686,11 +790,11 @@ function ModelsTab() {
   const [cfg, setCfg] = useState({default:"", models:{}});
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState("");
-  const [drafts, setDrafts] = useState({});        // key -> {type,base_url,api_key,model} (editable copy)
+  const [drafts, setDrafts] = useState({});        // key -> {type,base_url,api_key,model,max_tokens}
   const [reveal, setReveal] = useState({});         // key -> bool (show API key)
   const [errors, setErrors] = useState({});         // key -> validation message
   const [adding, setAdding] = useState(false);
-  const [nd, setNd] = useState({type:"anthropic", model:"", base_url:"", api_key:""});
+  const [nd, setNd] = useState({type:"anthropic", model:"", base_url:"", api_key:"", max_tokens:8192});
   const [ndErr, setNdErr] = useState("");
   const [ndReveal, setNdReveal] = useState(false);
 
@@ -698,7 +802,7 @@ function ModelsTab() {
     try {
       const c = await fetch(API+"/config/models").then(r=>r.json());
       setCfg(c);
-      const d = {}; for (const [k,m] of Object.entries(c.models||{})) d[k] = {...m};
+      const d = {}; for (const [k,m] of Object.entries(c.models||{})) d[k] = {...m, max_tokens: m.max_tokens!=null ? m.max_tokens : 8192};
       setDrafts(d);
     } catch(e) { setFlash("Couldn't load models."); }
   }, []);
@@ -717,11 +821,11 @@ function ModelsTab() {
     setSaving(false);
   };
 
-  const draftOf = (k) => drafts[k] || {type:"openai", base_url:"", api_key:"", model:k};
+  const draftOf = (k) => drafts[k] || {type:"openai", base_url:"", api_key:"", model:k, max_tokens:8192};
   const isDirty = (k) => {
     const o = cfg.models[k], d = drafts[k];
     if (!o || !d) return false;
-    return o.type!==d.type || o.base_url!==(d.base_url||"") || o.api_key!==(d.api_key||"") || k!==(d.model||"").trim();
+    return o.type!==d.type || o.base_url!==(d.base_url||"") || o.api_key!==(d.api_key||"") || (o.max_tokens||8192)!==(d.max_tokens||8192) || k!==(d.model||"").trim();
   };
   const setField = (k, f, v) => setDrafts(s => ({...s, [k]: {...s[k], [f]: v}}));
 
@@ -733,7 +837,7 @@ function ModelsTab() {
     setErrors(s=>({...s,[k]:""}));
     const newModels = {};
     for (const [ok,om] of Object.entries(cfg.models)) {
-      newModels[ok===k ? name : ok] = ok===k ? {type:d.type, base_url:d.base_url||"", api_key:d.api_key||"", model:name} : om;
+      newModels[ok===k ? name : ok] = ok===k ? {type:d.type, base_url:d.base_url||"", api_key:d.api_key||"", model:name, max_tokens:(d.max_tokens||8192)} : om;
     }
     save({default: cfg.default===k ? name : cfg.default, models:newModels});
   };
@@ -749,15 +853,15 @@ function ModelsTab() {
     if (!name) { setNdErr("Model name is required."); return; }
     if (Object.keys(cfg.models).includes(name)) { setNdErr("A model with this name already exists."); return; }
     setNdErr("");
-    save({...cfg, models:{...cfg.models, [name]: {type:nd.type, base_url:nd.base_url||"", api_key:nd.api_key||"", model:name}}, default: cfg.default || name});
-    setNd({type:"anthropic", model:"", base_url:"", api_key:""}); setAdding(false);
+    save({...cfg, models:{...cfg.models, [name]: {type:nd.type, base_url:nd.base_url||"", api_key:nd.api_key||"", model:name, max_tokens:(nd.max_tokens||8192)}}, default: cfg.default || name});
+    setNd({type:"anthropic", model:"", base_url:"", api_key:"", max_tokens:8192}); setAdding(false);
   };
-  const cancelAdd = () => { setNd({type:"anthropic", model:"", base_url:"", api_key:""}); setNdErr(""); setAdding(false); };
+  const cancelAdd = () => { setNd({type:"anthropic", model:"", base_url:"", api_key:"", max_tokens:8192}); setNdErr(""); setAdding(false); };
 
   const seg = (active, onPick) => (["anthropic","openai"].map(p =>
     <button key={p} className={"mc-seg-btn"+(active===p?" active":"")} onClick={()=>onPick(p)}>{p}</button>));
 
-  const renderFields = (d, k, onName, onType, onUrl, onKey, revealOn, toggleReveal, err) => (
+  const renderFields = (d, k, onName, onType, onUrl, onKey, onMax, revealOn, toggleReveal, err) => (
     <>
       <div className="mc-card-head">
         <span className={"mc-badge "+(d.type||"openai")}><span className="dot"></span>{d.type||"?"}</span>
@@ -776,6 +880,9 @@ function ModelsTab() {
             <input className="mc-input mono" type={revealOn?"text":"password"} value={d.api_key||""} onChange={e=>onKey(e.target.value)} placeholder="sk-..."/>
             <button className="mc-eye" onClick={toggleReveal} title={revealOn?"Hide":"Show"}>{revealOn?"🙈":"👁"}</button>
           </div></div>
+        <div className="mc-field"><label>Max tokens</label>
+          <input className="mc-input mono" type="number" min="256" max="131072" step="256"
+            value={d.max_tokens||8192} onChange={e=>onMax(parseInt(e.target.value,10)||8192)}/></div>
       </div>
       {err && <div className="mc-error">{err}</div>}
     </>
@@ -800,7 +907,7 @@ function ModelsTab() {
         const d = draftOf(key); const dr = isDirty(key); const err = errors[key];
         return (
           <div key={key} className={"mc-card"+(cfg.default===key?" default":"")+(dr?" dirty":"")}>
-            {renderFields(d, key, v=>setField(key,"model",v), p=>setField(key,"type",p), v=>setField(key,"base_url",v), v=>setField(key,"api_key",v), !!reveal[key], ()=>setReveal(s=>({...s,[key]:!s[key]})), err)}
+            {renderFields(d, key, v=>setField(key,"model",v), p=>setField(key,"type",p), v=>setField(key,"base_url",v), v=>setField(key,"api_key",v), v=>setField(key,"max_tokens",v), !!reveal[key], ()=>setReveal(s=>({...s,[key]:!s[key]})), err)}
             {dr && (
               <div className="mc-footer">
                 <button className="mc-icon-btn" onClick={()=>revertCard(key)}>Revert</button>
@@ -813,7 +920,7 @@ function ModelsTab() {
 
       {adding && (
         <div className="mc-card add">
-          {renderFields(nd, null, v=>setNd({...nd,model:v}), p=>setNd({...nd,type:p}), v=>setNd({...nd,base_url:v}), v=>setNd({...nd,api_key:v}), ndReveal, ()=>setNdReveal(v=>!v), ndErr)}
+          {renderFields(nd, null, v=>setNd({...nd,model:v}), p=>setNd({...nd,type:p}), v=>setNd({...nd,base_url:v}), v=>setNd({...nd,api_key:v}), v=>setNd({...nd,max_tokens:v}), ndReveal, ()=>setNdReveal(v=>!v), ndErr)}
           <div className="mc-footer">
             <button className="mc-icon-btn" onClick={cancelAdd}>Cancel</button>
             <button className="dialog-confirm" onClick={addModel} disabled={saving||!(nd.model||"").trim()}>Add model</button>
@@ -1124,6 +1231,14 @@ function App() {
   const [attachments, setAttachments] = useState([]);
   const [toast, setToast] = useState("");
   const [pendingApproval, setPendingApproval] = useState(null); // {approval_id, tool_name, arguments}
+  const [rejecting, setRejecting] = useState(false); // reject form expanded?
+  const [rejectDraft, setRejectDraft] = useState(""); // user's reject reason
+  const [permMode, setPermMode] = useState("ask"); // permission mode (Phase 2)
+  const [notice, setNotice] = useState(""); // positive transient toast (auto-approved, rule added)
+  const [permTimeout, setPermTimeout] = useState(300); // approval timeout (s), from /permissions (Phase 3)
+  const [approvalCountdown, setApprovalCountdown] = useState(0); // live countdown for the pending banner
+  const [showHistory, setShowHistory] = useState(false); // approval history panel (Phase 3)
+  const [history, setHistory] = useState([]); // approvals from GET /approvals
   const [ctxMenu, setCtxMenu] = useState(null); // { sessionId, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -1142,7 +1257,7 @@ function App() {
   const cmdPopupRef = useRef(null);
   const dispatchingRef = useRef(false); // re-entry guard for slash dispatch (across the async boundary)
 
-  useEffect(() => { loadSessions(); }, []);
+  useEffect(() => { loadSessions(); loadPermissions(); }, []);
   // On first load, auto-select the most recently updated session so the
   // previous conversation history is shown (and scrolled to the end).
   useEffect(() => {
@@ -1176,15 +1291,94 @@ function App() {
   }, [ctxMenu]);
 
   const flash = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(""), 4500); }, []);
+  const showNotice = useCallback((msg) => { setNotice(msg); setTimeout(() => setNotice(""), 4500); }, []);
 
-  const resolveApproval = async (decision) => {
+  // Phase 3: live countdown for the pending approval banner. At 0 the server
+  // has expired the request (waitForDecision returns 'expired'), so clear the
+  // stale banner and tell the user - otherwise they'd approve an approval the
+  // runtime already gave up on.
+  useEffect(() => {
+    if (!pendingApproval) { setApprovalCountdown(0); return; }
+    let remaining = permTimeout || 300;
+    setApprovalCountdown(remaining);
+    const id = setInterval(() => {
+      remaining -= 1;
+      setApprovalCountdown(remaining);
+      if (remaining <= 0) {
+        clearInterval(id);
+        setPendingApproval(null);
+        setRejecting(false);
+        setRejectDraft("");
+        showNotice("Approval timed out - claw was told it expired.");
+      }
+    }, 1000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingApproval, permTimeout, showNotice]);
+
+  // Mirror of ApprovalManager._signature: the string an allow/deny rule pattern
+  // is matched against (Phase 2 "always allow" derives an exact-match pattern).
+  const signatureFor = (toolName, args) => {
+    const a = args || {};
+    if (toolName === "run_command") return a.command || "";
+    if (toolName === "create_file" || toolName === "overwrite_file" || toolName === "edit_file") return a.path || "";
+    if (toolName === "copy_attachment_to_workspace") return a.target_path || "";
+    if (toolName === "new_shell") return a.cwd || "";
+    if (toolName === "select_skill") return a.skill_name || "";
+    return "";
+  };
+
+  const loadPermissions = useCallback(async () => {
+    try {
+      const d = await api("/permissions");
+      if (d && d.mode) setPermMode(d.mode);
+      if (d && typeof d.timeout_seconds === "number") setPermTimeout(d.timeout_seconds);
+    } catch (e) { /* permissions optional; ignore */ }
+  }, [api]);
+
+  const openHistory = useCallback(async () => {
+    setShowHistory(true);
+    try { const d = await api("/approvals"); setHistory(Array.isArray(d) ? d : []); }
+    catch (e) { setHistory([]); }
+  }, [api]);
+
+  const changeMode = useCallback(async (mode) => {
+    setPermMode(mode);
+    try {
+      // Dispatch /approval <mode> so the backend command path is the single
+      // source of truth (shared with the slash-command popup).
+      const r = await fetch(API+"/commands/dispatch", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({input:"/approval "+mode})});
+      if (!r.ok) throw new Error("HTTP "+r.status);
+      const outcome = await r.json();
+      if (outcome.kind === "error") { flash(outcome.message || "Couldn't switch mode."); loadPermissions(); }
+    } catch(e) { flash("Couldn't switch permission mode."); loadPermissions(); }
+  }, [flash, loadPermissions]);
+
+  const alwaysAllow = async () => {
+    if (!pendingApproval) return;
+    const {approval_id, tool_name, arguments: args} = pendingApproval;
+    const pattern = signatureFor(tool_name, args);
+    if (!pattern) { resolveApproval("approve"); return; } // nothing to pin a rule to
+    try {
+      await fetch(API+"/approvals/rules", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({kind:"allow", tool:tool_name, pattern, scope:"persistent"}),
+      });
+      showNotice(`Rule added: ${tool_name} "${pattern}" will auto-approve next time.`);
+    } catch (e) { /* still approve below */ }
+    resolveApproval("approve");
+  };
+
+  const resolveApproval = async (decision, reason) => {
     if (!pendingApproval) return;
     const aid = pendingApproval.approval_id;
     setPendingApproval(null);
+    setRejecting(false);
+    setRejectDraft("");
     try {
       await fetch(API+"/approvals/"+aid+"/"+decision, {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify(decision === "reject" ? {reason:"rejected by user"} : {}),
+        body: JSON.stringify(decision === "reject" ? {reason: (reason||"").trim() || "rejected by user"} : {}),
       });
     } catch(e) { flash("Couldn't submit the approval decision."); }
   };
@@ -1447,7 +1641,12 @@ function App() {
         } else if (ev.type === "error") {
           dispatchMsg({type:"add-error", content:ev.detail});
         } else if (ev.type === "approval_required") {
-          setPendingApproval({approval_id: ev.approval_id, tool_name: ev.tool_name, arguments: ev.arguments});
+          setPendingApproval({approval_id: ev.approval_id, tool_name: ev.tool_name, arguments: ev.arguments, risk_hint: ev.risk_hint || ""});
+        } else if (ev.type === "approval_auto_approved") {
+          const label = ev.tool_name === "select_skill"
+            ? `skill '${(ev.arguments||{}).skill_name||"?"}'`
+            : ev.tool_name;
+          showNotice(`✓ Auto-approved ${label} — ${ev.reason||"by rule/mode"}`);
         }
       }
       await loadSessions();
@@ -1564,6 +1763,14 @@ function App() {
             <span className="status-dot"></span>
             {streaming?"streaming":loading?"working":toast?"error":"idle"}
           </div>
+          <select className="perm-mode" value={permMode} onChange={e=>changeMode(e.target.value)}
+                  title="Permission mode: how write/shell tools are approved">
+            <option value="ask">ask</option>
+            <option value="accept_edits">accept edits</option>
+            <option value="plan">plan</option>
+            <option value="full">full</option>
+          </select>
+          <button className="hist-btn" onClick={openHistory} title="Approval history">Approvals</button>
         </div>
         <div className="conversation" ref={convRef}>
           <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; they will be stored in the session</div>
@@ -1598,22 +1805,72 @@ function App() {
               <span>📎</span>
               <input type="file" onChange={onFileInput} disabled={!currentId}/>
             </label>
-            <button className="send-btn" onClick={submitInput}
-                    disabled={loading||!hasText}>Send</button>
+            <button className={"send-btn"+(loading||streaming||pendingApproval?" running":"")}
+                    onClick={submitInput}
+                    disabled={loading||streaming||!!pendingApproval||!hasText}
+                    title={loading||streaming?"Running…":pendingApproval?"Waiting for approval…":"Send message"}>
+              {loading||streaming||pendingApproval ? "■" : "↑"}
+            </button>
           </div>
           <div className="composer-hint">type / for commands · tab to complete · enter to send · shift+enter for a new line</div>
         </div>
       </main>
       {toast && <div className="toast">{toast}</div>}
+      {notice && <div className="toast toast-ok">{notice}</div>}
       {pendingApproval && (
         <div className="approval-banner">
           <div className="ab-text">
-            <span className="ab-tool">🔧 {pendingApproval.tool_name}</span> needs approval
-            <span className="ab-args">{typeof pendingApproval.arguments==="string"?pendingApproval.arguments:JSON.stringify(pendingApproval.arguments||{})}</span>
+            <div className="ab-head">
+              <span className="ab-tool">🔧 {pendingApproval.tool_name === "select_skill"
+                ? `Skill '${(pendingApproval.arguments||{}).skill_name || "?"}'`
+                : pendingApproval.tool_name}</span> needs approval
+              {approvalCountdown > 0 &&
+                <span className="ab-countdown" title="Time left before this request expires">⏱ {approvalCountdown}s</span>}
+            </div>
+            <ApprovalDetails tool_name={pendingApproval.tool_name}
+              arguments={pendingApproval.arguments} riskHint={pendingApproval.risk_hint} />
           </div>
-          <div className="ab-actions">
-            <button className="ab-approve" onClick={()=>resolveApproval("approve")}>Approve</button>
-            <button className="ab-reject" onClick={()=>resolveApproval("reject")}>Reject</button>
+          {rejecting ? (
+            <div className="ab-reject-form">
+              <input className="ab-reason" placeholder="Why reject? (shown to claw)" value={rejectDraft}
+                onChange={(e)=>setRejectDraft(e.target.value)}
+                onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); resolveApproval("reject", rejectDraft);} if(e.key==="Escape"){setRejecting(false); setRejectDraft("");} }}
+                autoFocus />
+              <button className="ab-confirm-reject" onClick={()=>resolveApproval("reject", rejectDraft)}>Confirm</button>
+              <button className="ab-cancel" onClick={()=>{setRejecting(false); setRejectDraft("");}}>Cancel</button>
+            </div>
+          ) : (
+            <div className="ab-actions">
+              {signatureFor(pendingApproval.tool_name, pendingApproval.arguments) &&
+                <button className="ab-always" onClick={alwaysAllow}
+                        title={"Always allow this exact " + pendingApproval.tool_name + " (adds a persistent rule)"}>Always allow</button>}
+              <button className="ab-approve" onClick={()=>resolveApproval("approve")}>Approve</button>
+              <button className="ab-reject" onClick={()=>setRejecting(true)}>Reject</button>
+            </div>
+          )}
+        </div>
+      )}
+      {showHistory && (
+        <div className="hist-overlay" onClick={()=>setShowHistory(false)}>
+          <div className="hist-panel" onClick={e=>e.stopPropagation()}>
+            <div className="hist-head">
+              <span>Approval history</span>
+              <button className="hist-refresh" onClick={openHistory} title="Refresh">↻</button>
+              <button className="hist-close" onClick={()=>setShowHistory(false)}>✕</button>
+            </div>
+            <div className="hist-list">
+              {history.length === 0 && <div className="hist-empty">No approvals yet.</div>}
+              {history.slice().sort((a,b)=>String(b.created_at||"").localeCompare(String(a.created_at||""))).map(h => (
+                <div className={"hist-row st-"+(h.status||"pending")} key={h.approval_id}>
+                  <div className="hist-row-top">
+                    <span className="hist-tool">{h.tool_name === "select_skill" ? `skill '${(h.arguments||{}).skill_name||"?"}'` : h.tool_name}</span>
+                    <span className={"hist-status st-"+(h.status||"pending")}>{h.status}</span>
+                  </div>
+                  <div className="hist-meta">{fmtTime(h.created_at)} · {h.resolved_by || "pending"}</div>
+                  {h.reason && <div className="hist-reason">{h.reason}</div>}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

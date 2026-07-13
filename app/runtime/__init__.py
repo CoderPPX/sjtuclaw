@@ -42,6 +42,7 @@ from agent.tools.SkillTools import SelectSkillTool
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
+from agent.approval.PermissionsConfig import loadPermissionsConfig
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.DownloadRegistry import DownloadRegistry
 from gateway.LocalFileReader import LocalFileReader
@@ -51,6 +52,7 @@ from app.runtime.commands.CompactCommands import buildCompactCommands
 from app.runtime.commands.SkillCommands import buildSkillCommands
 from app.runtime.commands.ExitCommands import buildExitCommand
 from app.runtime.commands.FileCommands import buildFileCommands
+from app.runtime.commands.ApprovalCommands import buildApprovalCommands
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.scheduler.SchedulerManager import SchedulerManager
 
@@ -85,8 +87,14 @@ _command_registry: CommandRegistry | None = None
 _model_name: str = ""
 
 
-def buildRuntime() -> None:
-    """Initialize all runtime components once."""
+def buildRuntime(interactive: bool = False) -> None:
+    """Initialize all runtime components once.
+
+    interactive=True puts the ApprovalManager into CLI mode: write/shell tools
+    and autonomous skill use prompt via input() inline (README §8.6). The
+    default (False) is web/Gateway mode, where approvals block on the
+    /approvals API (README §8.5).
+    """
     global _runtime, _session_manager, _memory_store, _skill_registry
     global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry
     global _approval_manager, _scheduler_manager
@@ -111,10 +119,10 @@ def buildRuntime() -> None:
     _attachment_store = AttachmentStore()
     _attachment_index = AttachmentIndex(_attachment_store)
     _download_registry = DownloadRegistry()
-    _approval_manager = ApprovalManager()
-    # Web/Gateway mode: non-interactive (async pending). Approvals are
-    # recorded (viewable via the /approvals API) and don't block the request.
-    _approval_manager.interactive = False
+    _approval_manager = ApprovalManager(permissions_config=loadPermissionsConfig())
+    # interactive=True (CLI): approvals prompt inline via input().
+    # interactive=False (web/Gateway): approvals block on the /approvals API.
+    _approval_manager.interactive = interactive
 
     _tool_registry = ToolRegistry()
     _tool_registry.register(EchoTool())
@@ -181,6 +189,15 @@ def buildRuntime() -> None:
     _command_registry.registerAll(buildSkillCommands(_skill_registry, _runtime.usageTracker()))
     _command_registry.registerAll(buildExitCommand())
     _command_registry.registerAll(buildFileCommands(file_reader, _attachment_index, file_path_completer))
+    _command_registry.registerAll(buildApprovalCommands())
+
+    # Commands that have UI alternatives in the WebGUI — disabled from the
+    # slash-command popup (still dispatchable via the Gateway API).
+    _HIDDEN_COMMANDS = {"approval", "session new", "session rename", "session delete",
+                         "session switch", "session list"}
+    for cmd in _command_registry._commands:
+        if cmd.name in _HIDDEN_COMMANDS:
+            cmd.hidden = True
 
 
 def getRuntime() -> AgentRuntime:
@@ -284,5 +301,5 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         download_registry=getDownloadRegistry(),
         approval_manager=getApprovalManager(),
         command_registry=getCommandRegistry(),
-        intent_executor=IntentExecutor(session_manager),
+        intent_executor=IntentExecutor(session_manager, approval_manager=getApprovalManager()),
     )

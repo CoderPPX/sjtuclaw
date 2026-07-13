@@ -8,3 +8,4 @@ class ModelConfig(BaseModel):
     base_url: str
     api_key: str
     model: str
+    max_tokens: int = 8192

@@ -52,14 +52,30 @@ class ApprovalRequiredEvent:
 
     The frontend shows an approve/reject prompt; the agent loop blocks until
     the user decides (via /approvals/{id}/approve|reject) or the timeout expires.
+    risk_hint (Phase 3) is a non-empty advisory warning for notable operations
+    (rm -rf, sudo, ...) so the card can flag danger; "" when nothing notable.
     """
 
     approval_id: str
     tool_name: str
     arguments: dict[str, Any]
+    risk_hint: str = ""
+
+
+@dataclass
+class ApprovalAutoApprovedEvent:
+    """A write/shell tool was auto-approved (by mode or allow-rule) and ran
+    without a prompt (Phase 2). Emitted for transparency so the UI can show the
+    decision wasn't a silent bypass - the user still sees what ran and why.
+    """
+
+    approval_id: str
+    tool_name: str
+    arguments: dict[str, Any]
+    reason: str
 
 
 RuntimeEvent = (
     AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent
-    | StatusEvent | ApprovalRequiredEvent
+    | StatusEvent | ApprovalRequiredEvent | ApprovalAutoApprovedEvent
 )

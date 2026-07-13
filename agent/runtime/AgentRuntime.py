@@ -8,19 +8,21 @@ from agent.tools.ToolRegistry import ToolRegistry
 from agent.tools.ToolExecutor import ToolExecutor
 from agent.tools.ToolCall import ToolCall
 from agent.tools.ToolResult import ToolResult
-from agent.tools.ToolDefinition import SAFETY_READ_ONLY
+from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_SHELL
 from agent.approval.ApprovalManager import ApprovalManager
+from agent.approval.RiskHint import riskHint
 from agent.runtime.Messages import (
     BaseMessage, UserMessage, AssistantMessage,
     ToolCallMessage, ToolResultMessage,
 )
 from typing import Any, Callable
 import sys
+import threading
 
 from agent.skills.SkillUsageTracker import SkillUsageRecord, SkillUsageTracker
 from agent.runtime.StreamEvents import (
     AssistantDeltaEvent, AssistantDoneEvent, ToolCallEvent, ToolResultEvent,
-    StatusEvent, ApprovalRequiredEvent, RuntimeEvent,
+    StatusEvent, ApprovalRequiredEvent, ApprovalAutoApprovedEvent, RuntimeEvent,
 )
 
 
@@ -50,6 +52,11 @@ class AgentRuntime:
         self._workspace_manager = workspace_manager
         self._usage_tracker = SkillUsageTracker()
         self._skill_registry = None
+        # Per-session lock: only one thread may mutate a given session at a
+        # time (prevents orphaned tool calls when the user sends a new message
+        # while an approval is pending, or concurrent /chat/stream requests).
+        self._session_locks: dict[str, threading.Lock] = {}
+        self._session_locks_guard = threading.Lock()
 
     def setSkillRegistry(self, registry) -> None:
         self._skill_registry = registry
@@ -71,6 +78,20 @@ class AgentRuntime:
             print(f"Warning: failed to persist session {session_id[:8]}... "
                   f"(history may not survive restart)", file=sys.stderr)
 
+    def _acquireSessionLock(self, session_id: str) -> threading.Lock:
+        """Obtain the per-session mutex, blocking if another thread holds it.
+
+        Only one thread may run an agent loop for a given session at a time.
+        Callers must call release() in a finally block.
+        """
+        with self._session_locks_guard:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_id] = lock
+        lock.acquire()
+        return lock
+
     # ── Public entry points (thin wrappers over the shared loop) ────────────
 
     def run(self, session_id: str, user_message: str, skill_name: str | None = None) -> str:
@@ -79,8 +100,12 @@ class AgentRuntime:
         If skill_name is provided (explicit skill), the skill is loaded and
         injected into the context before the first LLM call.
         """
-        session = self._prepare(session_id, user_message, skill_name)
-        return self._runLoop(session, session_id, session.conversation, None)
+        lock = self._acquireSessionLock(session_id)
+        try:
+            session = self._prepare(session_id, user_message, skill_name)
+            return self._runLoop(session, session_id, session.conversation, None)
+        finally:
+            lock.release()
 
     def runStream(
         self,
@@ -97,8 +122,12 @@ class AgentRuntime:
         StatusEvent("Idle") at the end. Tool calls run between streamed turns;
         the loop continues until a final assistant message with no tool calls.
         """
-        session = self._prepare(session_id, user_message, skill_name)
-        return self._runLoop(session, session_id, session.conversation, on_event)
+        lock = self._acquireSessionLock(session_id)
+        try:
+            session = self._prepare(session_id, user_message, skill_name)
+            return self._runLoop(session, session_id, session.conversation, on_event)
+        finally:
+            lock.release()
 
     # ── Shared internals ────────────────────────────────────────────────────
 
@@ -140,16 +169,17 @@ class AgentRuntime:
         return session
 
     def _callLLM(self, final_messages, tool_defs, on_event):
-        """Call the LLM. Returns (assistant_text, tool_calls).
+        """Call the LLM. Returns (assistant_text, tool_calls, stop_reason).
 
         on_event=None -> non-streaming chat(); otherwise streams deltas.
         """
         if on_event is None:
             response = self._llm_client.chat(final_messages, tool_defs)
-            return response.assistant_message, response.tool_calls
+            return response.assistant_message, response.tool_calls, response.stop_reason
         on_event(StatusEvent(status="Streaming"))
         text_buf: list[str] = []
         tool_calls: list[ToolCall] = []
+        stop_reason: str = "end_turn"
         for delta in self._llm_client.chatStream(final_messages, tool_defs):
             if delta.type == "text":
                 text_buf.append(delta.text)
@@ -160,8 +190,9 @@ class AgentRuntime:
                     tool_name=delta.tool_name,
                     arguments=delta.arguments,
                 ))
-            # "done" ends the stream; tool_calls collected above
-        return "".join(text_buf), tool_calls
+            elif delta.type == "done":
+                stop_reason = delta.stop_reason
+        return "".join(text_buf), tool_calls, stop_reason
 
     def _runLoop(self, session, session_id: str, conversation, on_event) -> str:
         """The single agent loop. on_event=None for run() semantics, else stream.
@@ -178,12 +209,14 @@ class AgentRuntime:
             tool_defs = self._tool_registry.definitions()
 
             try:
-                assistant_text, tool_calls = self._callLLM(final_messages, tool_defs, on_event)
+                assistant_text, tool_calls, stop_reason = self._callLLM(final_messages, tool_defs, on_event)
             except LLMError:
                 raise
 
             if on_event:
                 on_event(AssistantDoneEvent(text=assistant_text))
+
+            truncated = (stop_reason == "max_tokens")
 
             if tool_calls:
                 # README §5.8: cap the per-turn tool batch (default 5).
@@ -195,10 +228,21 @@ class AgentRuntime:
                         tool_name=tc.tool_name,
                         arguments=tc.arguments,
                     ))
-                # select_skill loads skill context (meta-tool, no tool_result)
+                # Persist NOW so that pending tool calls are visible on reload /
+                # in the session API even while the runtime is blocked waiting
+                # for approval. Prevents orphaned tool calls when the user sends
+                # a new message while approval is pending (the new request sees
+                # the pending call in the persisted history and serialises
+                # behind the session lock).
+                self._touchAndPersist(session, session_id)
+                # select_skill: autonomous skill use is gated by approval
+                # (README §9.4) - the model deciding to load a skill is an
+                # action the user must approve before the skill context loads.
+                # Explicit user-invoked skills (skill_name arg on run/runStream)
+                # bypass this gate, having been chosen by the user directly.
                 for tc in batch:
                     if tc.tool_name == "select_skill":
-                        self._handleSelectSkill(session, tc, conversation)
+                        self._gateSkillUse(session, tc, conversation, on_event)
                 # Emit tool-call events to the stream (skip select_skill)
                 if on_event:
                     for tc in batch:
@@ -216,6 +260,18 @@ class AgentRuntime:
                         on_event(StatusEvent(status="Calling Tool"))
                     tc.session_id = session_id  # per-call, not singleton (concurrency-safe)
                     result = self._executeWithApproval(session_id, tc, conversation, on_event)
+                    if truncated and result.is_error:
+                        # The model response was cut off mid-generation; tool
+                        # arguments may be incomplete. Tell the model clearly
+                        # so it can adapt (split large files, use edit_file).
+                        result.result = (
+                            f"Output was truncated by the token limit. "
+                            f"{result.result}. "
+                            f"If you were writing a large file, split it into "
+                            f"smaller pieces (use edit_file to add sections "
+                            f"incrementally instead of one giant create_file). "
+                            f"Please continue from where you left off."
+                        )
                     conversation.addMessage(ToolResultMessage(
                         tool_call_id=result.tool_call_id,
                         tool_name=result.tool_name,
@@ -236,6 +292,18 @@ class AgentRuntime:
             # No tool calls - final
             if assistant_text:
                 conversation.addMessage(AssistantMessage(content=assistant_text))
+            else:
+                # The model returned an empty turn (e.g. context overflow or
+                # API quirk). Add a note so the user sees something and knows
+                # to continue or rephrase, rather than a silent hang.
+                conversation.addMessage(AssistantMessage(
+                    content="(The model returned an empty response — it may "
+                            "have hit the context or token limit. Try sending "
+                            "'continue' or rephrase your request.)"
+                ))
+                if on_event:
+                    on_event(AssistantDeltaEvent(text=conversation.getMessages()[-1].content))
+                    on_event(AssistantDoneEvent(text=""))
             self._touchAndPersist(session, session_id)
             session.selected_skill = None  # Clear skill for next turn
             if on_event:
@@ -284,6 +352,78 @@ class AgentRuntime:
                     )
                 )
 
+    def _gateSkillUse(self, session, tc: ToolCall, conversation, on_event) -> None:
+        """Gate autonomous skill use through approval (README §9.4).
+
+        The model selecting a skill is an autonomous action the user must be
+        told about and approve before the skill context is loaded. Phase 2:
+        decide() applies mode + rules first (auto=approve, plan/deny=reject,
+        allow rule on select_skill=approve); otherwise the same CLI/Web/
+        unattended flow as _executeWithApproval. safety=shell so accept_edits
+        does NOT auto-approve skill use (it's not a file edit). On reject,
+        expiry, or unattended mode the skill is NOT loaded; a tool_result with
+        the reason is appended so the model can continue without the skill.
+        Explicit user-invoked skills (skill_name arg on run/runStream) bypass
+        this gate, having been chosen by the user directly.
+        """
+        am = self._approval_manager
+        approval = am.decide(
+            session_id=session.session_id, tool_call_id=tc.tool_call_id,
+            tool_name="select_skill", arguments=tc.arguments, safety=SAFETY_SHELL,
+        )
+
+        # Auto-approved (mode=full or an allow rule on select_skill): load + emit.
+        if approval.status == "approved" and approval.resolved_by.startswith("auto"):
+            if on_event:
+                on_event(ApprovalAutoApprovedEvent(
+                    approval_id=approval.approval_id,
+                    tool_name="select_skill", arguments=tc.arguments,
+                    reason=approval.reason,
+                ))
+            am.markExecuted(approval.approval_id)
+            self._handleSelectSkill(session, tc, conversation)
+            return
+
+        # Auto-rejected (plan / deny): don't load, tell the model why.
+        if approval.status == "rejected" and approval.resolved_by in ("plan", "deny"):
+            self._skillDenied(tc, conversation, approval.reason)
+            return
+
+        # Pending -> needs user decision (web). CLI already resolved inline.
+        if approval.status == "pending":
+            if not am.interactive:
+                if on_event:
+                    on_event(ApprovalRequiredEvent(
+                        approval_id=approval.approval_id,
+                        tool_name="select_skill", arguments=tc.arguments,
+                        risk_hint=riskHint("select_skill", tc.arguments),
+                    ))
+                    approval = am.waitForDecision(approval.approval_id)
+                else:
+                    # Unattended: no user to notify -> autonomous skill use blocked.
+                    self._skillDenied(tc, conversation, "unattended mode (no user to approve)")
+                    return
+
+        if approval is None or approval.status != "approved":
+            status = approval.status if approval else "missing"
+            reason = approval.reason if approval else ""
+            self._skillDenied(tc, conversation, status + (f": {reason}" if reason else ""))
+            return
+
+        am.markExecuted(approval.approval_id)  # no phantom 'pending' survives
+        self._handleSelectSkill(session, tc, conversation)
+
+    def _skillDenied(self, tc: ToolCall, conversation, reason: str) -> None:
+        """Append a tool_result telling the model the skill was not loaded."""
+        msg = f"Skill use not approved ({reason})."
+        conversation.addMessage(ToolResultMessage(
+            tool_call_id=tc.tool_call_id,
+            tool_name="select_skill",
+            content=msg,
+            result=msg,
+            is_error=True,
+        ))
+
     def _executeWithApproval(self, session_id: str, tc: ToolCall, conversation, on_event) -> ToolResult:
         am = self._approval_manager
         # Approval is driven by ToolDefinition.safety_level (single source of
@@ -293,40 +433,72 @@ class AgentRuntime:
         if not am.requiresApproval(safety):
             return self._tool_executor.execute(tc)
 
-        approval = am.createApproval(
-            session_id=session_id,
-            tool_call_id=tc.tool_call_id,
-            tool_name=tc.tool_name,
-            arguments=tc.arguments,
+        # Phase 2: decide() applies mode + allow/deny rules first; auto-decided
+        # requests come back already resolved (no prompt). Otherwise it falls
+        # through to createApproval (CLI prompts inline; web stays pending).
+        approval = am.decide(
+            session_id=session_id, tool_call_id=tc.tool_call_id,
+            tool_name=tc.tool_name, arguments=tc.arguments, safety=safety,
         )
 
-        # README §8.5: pause tool execution until the user decides.
-        # CLI (interactive): createApproval already set approved/rejected synchronously.
-        # Web streaming (non-interactive + on_event): block until /approvals approve|reject.
-        # Unattended (non-interactive + no on_event, e.g. scheduler/non-stream /chat):
-        #   fail fast - no UI to approve, blocking would deadlock the gateway.
-        if not am.interactive:
+        # Auto-approved (by mode or allow-rule): run + emit a transparency event
+        # so the UI shows it wasn't a silent bypass.
+        if approval.status == "approved" and approval.resolved_by.startswith("auto"):
             if on_event:
-                on_event(ApprovalRequiredEvent(
+                on_event(ApprovalAutoApprovedEvent(
                     approval_id=approval.approval_id,
                     tool_name=tc.tool_name,
                     arguments=tc.arguments,
+                    reason=approval.reason,
                 ))
-                approval = am.waitForDecision(approval.approval_id)
-            else:
-                return ToolResult(
-                    tool_call_id=tc.tool_call_id,
-                    tool_name=tc.tool_name,
-                    result=f"Approval required for {tc.tool_name} but no interactive UI is available (unattended mode).",
-                    is_error=True,
-                )
+            result = self._tool_executor.execute(tc)
+            am.markExecuted(approval.approval_id)
+            return result
 
-        if approval is None or approval.status != "approved":
-            status = approval.status if approval else "missing"
+        # Auto-rejected (plan mode / deny rule): don't run, surface the reason.
+        if approval.status == "rejected" and approval.resolved_by in ("plan", "deny"):
             return ToolResult(
                 tool_call_id=tc.tool_call_id,
                 tool_name=tc.tool_name,
-                result=f"Approval {status} for {tc.tool_name}",
+                result=f"Approval rejected for {tc.tool_name}: {approval.reason}",
+                is_error=True,
+            )
+
+        # Pending -> needs a user decision (web). CLI (interactive) already
+        # resolved it via input() inside decide()/createApproval.
+        # README §8.5: pause tool execution until the user decides.
+        # Unattended (non-interactive + no on_event, e.g. scheduler/non-stream
+        # /chat): fail fast - no UI to approve, blocking would deadlock. (Auto
+        # rules/mode above already let trusted ops through in unattended mode.)
+        if approval.status == "pending":
+            if not am.interactive:
+                if on_event:
+                    on_event(ApprovalRequiredEvent(
+                        approval_id=approval.approval_id,
+                        tool_name=tc.tool_name,
+                        arguments=tc.arguments,
+                        risk_hint=riskHint(tc.tool_name, tc.arguments),
+                    ))
+                    approval = am.waitForDecision(approval.approval_id)
+                else:
+                    return ToolResult(
+                        tool_call_id=tc.tool_call_id,
+                        tool_name=tc.tool_name,
+                        result=f"Approval required for {tc.tool_name} but no interactive UI is available (unattended mode).",
+                        is_error=True,
+                    )
+
+        if approval is None or approval.status != "approved":
+            status = approval.status if approval else "missing"
+            # README §8.5: surface the user's rejection reason so the model can
+            # be guided (e.g. "don't touch prod config") instead of just seeing
+            # a bare "rejected".
+            reason = approval.reason if approval else ""
+            suffix = f": {reason}" if reason else ""
+            return ToolResult(
+                tool_call_id=tc.tool_call_id,
+                tool_name=tc.tool_name,
+                result=f"Approval {status} for {tc.tool_name}{suffix}",
                 is_error=True,
             )
         result = self._tool_executor.execute(tc)

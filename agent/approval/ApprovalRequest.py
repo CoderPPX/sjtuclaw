@@ -16,15 +16,20 @@ class ApprovalRequest:
         status: str = "pending",
         created_at: datetime | None = None,
         reason: str = "",
+        resolved_by: str = "",
     ) -> None:
         self._approval_id: str = approval_id or str(uuid.uuid4())
         self._session_id: str = session_id
         self._tool_call_id: str = tool_call_id
         self._tool_name: str = tool_name
         self._arguments: dict[str, Any] = arguments
-        self._status: str = status  # pending, approved, rejected, expired
+        self._status: str = status  # pending, approved, rejected, expired, executed
         self._created_at: datetime = created_at or datetime.now(timezone.utc)
         self._reason: str = reason
+        # Who resolved this approval (Phase 2 transparency/audit):
+        # "" / "user" (prompted decision), "auto:rule" / "auto:mode" (auto-approve),
+        # "plan" / "deny" (auto-reject), "timeout" (expired).
+        self._resolved_by: str = resolved_by
 
     @property
     def approval_id(self) -> str:
@@ -67,6 +72,15 @@ class ApprovalRequest:
     def reason(self, value: str) -> None:
         self._reason = value
 
+    @property
+    def resolved_by(self) -> str:
+        """Who resolved this approval (user / auto:rule / auto:mode / plan / deny / timeout)."""
+        return self._resolved_by
+
+    @resolved_by.setter
+    def resolved_by(self, value: str) -> None:
+        self._resolved_by = value
+
     def toDict(self) -> dict[str, Any]:
         return {
             "approval_id": self._approval_id,
@@ -77,6 +91,7 @@ class ApprovalRequest:
             "status": self._status,
             "created_at": self._created_at.isoformat(),
             "reason": self._reason,
+            "resolved_by": self._resolved_by,
         }
 
     @classmethod
@@ -90,4 +105,5 @@ class ApprovalRequest:
             status=data.get("status", "pending"),
             created_at=datetime.fromisoformat(data["created_at"]) if "created_at" in data else None,
             reason=data.get("reason", ""),
+            resolved_by=data.get("resolved_by", ""),
         )

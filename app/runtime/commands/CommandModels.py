@@ -105,16 +105,19 @@ class CommandInfo:
         description: str = "",
         params: list[CommandParam] | None = None,
         aliases: list[str] | None = None,
+        hidden: bool = False,
     ) -> None:
         self.name = name
         self.description = description
         self.params = params or []
         self.aliases = aliases or []
+        self.hidden = hidden
 
     def toDict(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "description": self.description,
+            "hidden": self.hidden,
             "params": [
                 {
                     "name": p.name,
@@ -228,6 +231,19 @@ class DeleteSessionIntent(CommandIntent):
 
     def toDict(self) -> dict[str, Any]:
         return {"kind": self.kind, "session_id": self.session_id}
+
+
+class SetPermissionModeIntent(CommandIntent):
+    """``/approval <mode>`` -> switch the permission mode server-side.
+    Mode is one of: ask, accept_edits, plan, full."""
+
+    kind = "set_permission_mode"
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+
+    def toDict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "mode": self.mode}
 
 
 class SkillRunIntent(CommandIntent):

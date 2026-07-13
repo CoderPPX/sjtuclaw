@@ -23,6 +23,7 @@ class SlashCommand:
         params: list[CommandParam] | None = None,
         resolve: ResolveFn | None = None,
         aliases: list[str] | None = None,
+        hidden: bool = False,
     ) -> None:
         # name is the full path without leading "/", e.g. "session new".
         self._name = name
@@ -30,6 +31,7 @@ class SlashCommand:
         self._params = params or []
         self._resolve = resolve
         self._aliases = aliases or []
+        self._hidden = hidden
         # Pre-split for parser matching: ["session", "new"].
         self._tokens = name.split()
 
@@ -50,6 +52,14 @@ class SlashCommand:
         return self._aliases
 
     @property
+    def hidden(self) -> bool:
+        return self._hidden
+
+    @hidden.setter
+    def hidden(self, value: bool) -> None:
+        self._hidden = value
+
+    @property
     def tokens(self) -> list[str]:
         return self._tokens
 
@@ -59,6 +69,7 @@ class SlashCommand:
             description=self._description,
             params=list(self._params),
             aliases=list(self._aliases),
+            hidden=self._hidden,
         )
 
     def resolve(self, parsed: ParsedCommand):
