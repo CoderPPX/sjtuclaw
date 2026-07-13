@@ -48,3 +48,13 @@ class Scheduler(ABC):
     def listTasks(self) -> list[SchedulerTask]:
         """List all scheduled tasks."""
         ...
+
+    @abstractmethod
+    def triggerTask(self, task_id: str) -> None:
+        """Manually trigger a task immediately."""
+        ...
+
+    @abstractmethod
+    def nextRunTime(self, task_id: str):
+        """Return the next scheduled fire time, or None."""
+        ...

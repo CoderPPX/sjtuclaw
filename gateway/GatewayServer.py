@@ -28,6 +28,7 @@ from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.CommandRouter import createCommandRouter
 from gateway.DownloadRouter import createDownloadRouter
 from gateway.GatewaySchemas import ChatRequest, ChatResponse
+from gateway.SchedulerRouter import createSchedulerRouter
 from gateway.SessionRouter import createSessionRouter
 from gateway.WorkspaceRouter import createWorkspaceRouter
 
@@ -87,6 +88,7 @@ def createGatewayApp(
     approval_manager: Any = None,
     command_registry: Any = None,
     intent_executor: Any = None,
+    scheduler_manager: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -196,6 +198,10 @@ def createGatewayApp(
     if approval_manager is not None:
         app.include_router(createApprovalRouter(approval_manager))
         app.include_router(createPermissionsRouter(approval_manager))
+
+    # Scheduler routes (create/list/cancel/trigger/runs) - README §7.5.
+    if scheduler_manager is not None:
+        app.include_router(createSchedulerRouter(scheduler_manager))
 
     # Command routes (slash-command search/complete/dispatch -> Runtime)
     if command_registry is not None:

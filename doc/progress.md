@@ -1342,3 +1342,38 @@ Phase 2 给了模式与规则。Phase 3 补**体验与透明度**三块：丰富
 - 历史面板列**全部**审批（`listAll`，跨 session）；未分页/过滤。大量审批时未来可加分页。
 - diff 预览对 `edit_file` 显示 `old_string`/`new_string` 原文（各截断 6 行），非真正的 hunk diff；足够辨识改动意图。
 - Phase 3 未做 Phase 4 的沙箱。`auto` 模式仍无沙箱，deny 规则仍是安全兜底。
+
+---
+
+## Scheduler 接入 WebServer：Gateway /tasks + 一次性任务 + WebGUI 任务面板（2026-07-13）
+
+### 背景
+Scheduler 核心引擎（`agent/scheduler/`）此前已实现并在 `buildRuntime` 中启动，但**没有对外接口**--`getSchedulerManager()` 定义了却从未被 Gateway 调用，无法通过 HTTP 创建/列表/取消任务，WebGUI 也无任务管理 UI（README §7.5 要求「所有任务管理都通过服务端接口」）。此外 README §7.2 要求**一次性 + 周期性**两类任务，但旧模型只有 `cron_expression`，一次性任务非一等支持。
+
+### 所做工作
+- **一次性任务（§7.2）**：`SchedulerTask` 新增 `run_at: str | None`（ISO-8601 datetime）字段，`cron_expression` 改为可选；`is_one_shot` 属性；`toDict/fromDict` 含 `run_at`/`one_shot`，向后兼容（旧记录 `run_at=None`）。
+- **CronScheduler 双触发器**：`run_at` -> APScheduler `DateTrigger`（一次性，触发后不再重发）；`cron_expression` -> `CronTrigger`（周期性）。新增 `nextRunTime(task_id)` 读 APScheduler `job.next_run_time`。
+- **SchedulerManager**：
+  - `createTask` 接受 `cron_expression` 或 `run_at`（二选一，都缺/都给报 `ValueError`）。
+  - `_handleTrigger`：一次性任务触发后自动 `enabled=False`（DateTrigger 本不重发，标记 inactive）；**保留终态 status**（completed/failed）--修了 `enabled` setter 把 status 重置成 "disabled" 的坑（构造函数原本 `not enabled -> status="disabled"` 会覆盖 reload 时的终态，改为仅在 status=="waiting" 时覆盖）。
+  - 新增 `getTask(task_id)`、`nextRunTime(task_id)`。
+  - `__init__` 新增 `tasks_dir` 参数（测试隔离用临时目录）。
+- **Gateway `/tasks` 路由**（新 `gateway/SchedulerRouter.py`）：`POST /tasks`（创建）、`GET /tasks`（列表，支持 `?session_id=` 过滤）、`GET /tasks/{id}`、`DELETE /tasks/{id}`（取消+删历史）、`POST /tasks/{id}/trigger`（手动触发）、`GET /tasks/{id}/runs`（执行历史）。列表/详情带 `next_run_at`。`createGatewayApp` 新增 `scheduler_manager` 参数并挂载；`buildGatewayApp` 传入 `getSchedulerManager()`。
+- **WebGUI 任务面板**：topbar 增「Tasks」按钮 -> 右侧 slide-over。含创建表单（name/prompt/类型 cron|run_at/计划值，session 默认当前）、任务列表（类型、计划、next_run、status、session、prompt）、操作按钮（Run now / Runs / Cancel）、执行历史展开（每次 run 的 status/时间/reply/error）。复用 `.hist-*` 样式 + 新增 `.task-*`。
+
+### 验证
+- 新增测试 9 个，全过：`tests/test_scheduler_router.py`（创建 cron/one-shot、必填校验、互斥校验、非法 cron、列表+过滤、get/delete/trigger/runs、一次性触发后自动 disable 且保留 completed 状态、toDict 往返）。用临时目录隔离，不污染 `data/tasks/`。
+- `tests/test_scheduler_history.py` 4 个既有测试仍过（含 `test_disabled_task_has_disabled_status`）。
+- `python -m unittest discover tests`：**226 测试全过**（217 + 9），无回归。
+- WebGUI JSX 结构校验：花括号/圆括号平衡 diff=0。
+
+### 修改文件
+- `agent/scheduler/SchedulerTask.py`、`agent/scheduler/CronScheduler.py`、`agent/scheduler/Scheduler.py`、`agent/scheduler/SchedulerManager.py`
+- `gateway/SchedulerRouter.py`（新）、`gateway/GatewayServer.py`、`app/runtime/__init__.py`、`app/webgui/index.html`
+- 新增测试：`tests/test_scheduler_router.py`
+
+### 注意事项
+- **Scheduler 仍由 webserver 进程 host**（`buildRuntime` 里 `SchedulerManager.start()`）。CLI 目前也会启动自己的 scheduler（`buildRuntime(interactive=True)`）--若 CLI 与 webserver 同时运行会双触发，是潜在问题；CLI 应改为通过 Gateway `/tasks` 管理任务、不 host scheduler（后续处理）。
+- 定时任务走 `agent_runtime.run()`（unattended）：写/shell 工具按 approval 语义 fail-fast，需预先配 allow 规则或 `accept_edits`/`full` 模式才能在定时任务里执行写操作（§8.6/§9.4 unattended 语义）。
+- 一次性任务触发后 `enabled=False`、status 保留终态（completed/failed），列表中可见但不再触发。
+- 停机期间错过的触发**不补执行**（下次到点再触发），符合 §7.2 允许的实现者自定边界。

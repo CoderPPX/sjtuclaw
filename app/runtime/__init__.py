@@ -302,4 +302,5 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         approval_manager=getApprovalManager(),
         command_registry=getCommandRegistry(),
         intent_executor=IntentExecutor(session_manager, approval_manager=getApprovalManager()),
+        scheduler_manager=getSchedulerManager(),
     )

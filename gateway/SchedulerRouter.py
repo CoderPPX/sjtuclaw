@@ -1,0 +1,92 @@
+"""Gateway scheduler router - exposes scheduled-task management over HTTP.
+
+All task CRUD + trigger + run-history go through here (README §7.5: every
+frontend manages tasks via server-side interfaces, never executes them locally).
+The router only delegates to SchedulerManager - it contains no scheduling logic.
+
+  POST   /tasks                       create a task (cron or run_at)
+  GET    /tasks                       list tasks (optional ?session_id= filter)
+  GET    /tasks/{task_id}             get one task
+  DELETE /tasks/{task_id}             cancel + delete a task
+  POST   /tasks/{task_id}/trigger     fire a task immediately
+  GET    /tasks/{task_id}/runs        execution history (README §7.3)
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+
+class CreateTaskPayload(BaseModel):
+    session_id: str
+    name: str
+    prompt: str
+    # Recurring (Unix cron) - mutually exclusive with run_at.
+    cron_expression: str | None = None
+    # One-shot (ISO-8601 datetime, e.g. "2026-07-13T15:30:00+08:00").
+    run_at: str | None = None
+
+
+def _enrich(task, scheduler_manager) -> dict[str, Any]:
+    """Task dict + the scheduler's next fire time (for the UI list)."""
+    d = task.toDict()
+    nr = scheduler_manager.nextRunTime(task.task_id)
+    d["next_run_at"] = nr.isoformat() if nr else None
+    return d
+
+
+def createSchedulerRouter(scheduler_manager) -> APIRouter:
+    router = APIRouter(prefix="/tasks", tags=["tasks"])
+
+    @router.get("")
+    async def listTasks(
+        session_id: str | None = Query(None, description="Filter by session"),
+    ) -> list[dict[str, Any]]:
+        tasks = scheduler_manager.listTasks()
+        if session_id:
+            tasks = [t for t in tasks if t.session_id == session_id]
+        return [_enrich(t, scheduler_manager) for t in tasks]
+
+    @router.post("")
+    async def createTask(payload: CreateTaskPayload) -> dict[str, Any]:
+        try:
+            task = scheduler_manager.createTask(
+                session_id=payload.session_id,
+                name=payload.name,
+                prompt=payload.prompt,
+                cron_expression=payload.cron_expression,
+                run_at=payload.run_at,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return _enrich(task, scheduler_manager)
+
+    @router.get("/{task_id}")
+    async def getTask(task_id: str) -> dict[str, Any]:
+        task = scheduler_manager.getTask(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return _enrich(task, scheduler_manager)
+
+    @router.delete("/{task_id}")
+    async def deleteTask(task_id: str) -> dict[str, str]:
+        if not scheduler_manager.deleteTask(task_id):
+            raise HTTPException(status_code=404, detail="Task not found")
+        return {"ok": "deleted"}
+
+    @router.post("/{task_id}/trigger")
+    async def triggerTask(task_id: str) -> dict[str, str]:
+        if not scheduler_manager.triggerTask(task_id):
+            raise HTTPException(status_code=404, detail="Task not found")
+        return {"ok": "triggered"}
+
+    @router.get("/{task_id}/runs")
+    async def listRuns(task_id: str) -> list[dict[str, Any]]:
+        if scheduler_manager.getTask(task_id) is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return scheduler_manager.listRuns(task_id)
+
+    return router

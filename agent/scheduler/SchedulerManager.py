@@ -1,6 +1,7 @@
 import logging
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from agent.scheduler.Scheduler import Scheduler
 from agent.scheduler.SchedulerTask import SchedulerTask
@@ -25,8 +26,9 @@ class SchedulerManager:
         self,
         agent_runtime: AgentRuntime,
         session_manager: SessionManager,
+        tasks_dir: "Path | None" = None,
     ) -> None:
-        self._store: SchedulerStore = SchedulerStore()
+        self._store: SchedulerStore = SchedulerStore(root=tasks_dir)
         self._runs: SchedulerRunStore = SchedulerRunStore()
         self._agent_runtime: AgentRuntime = agent_runtime
         self._session_manager: SessionManager = session_manager
@@ -52,8 +54,6 @@ class SchedulerManager:
         self._store.save(task)  # reflect in-flight state in listTasks
         reply, error = "", ""
         try:
-            # Read-only session check - must not hijack the global current-session
-            # pointer; agent_runtime.run switches itself.
             session = self._session_manager.loadOrGet(task.session_id)
             if session is None:
                 raise RuntimeError(f"session {task.session_id} not found")
@@ -66,6 +66,15 @@ class SchedulerManager:
             task.status = "failed"
             logger.error(f"Task {task.name} failed: {e}")
         finally:
+            # One-shot tasks fire once and are done: disable so the list shows
+            # them as inactive (DateTrigger won't re-fire anyway). Recurring
+            # tasks stay enabled for the next cron tick. Preserve the terminal
+            # status (completed/failed) - the enabled setter resets status to
+            # "disabled", so re-assert it afterwards.
+            if task.is_one_shot:
+                terminal = task.status
+                task.enabled = False
+                task.status = terminal
             # Only re-save if the task still exists (a concurrent session
             # delete could cascade-remove it mid-trigger - don't resurrect it).
             if self._store.load(task.task_id) is not None:
@@ -91,13 +100,24 @@ class SchedulerManager:
         session_id: str,
         name: str,
         prompt: str,
-        cron_expression: str,
+        cron_expression: str | None = None,
+        run_at: str | None = None,
     ) -> SchedulerTask:
+        """Create a scheduled task.
+
+        Either ``cron_expression`` (recurring, Unix cron) or ``run_at`` (one-shot,
+        ISO-8601 datetime) must be provided (README §7.2: both task types).
+        """
+        if not cron_expression and not run_at:
+            raise ValueError("Either cron_expression or run_at must be provided")
+        if cron_expression and run_at:
+            raise ValueError("Provide either cron_expression or run_at, not both")
         task = SchedulerTask(
             session_id=session_id,
             name=name,
             prompt=prompt,
             cron_expression=cron_expression,
+            run_at=run_at,
         )
         self._scheduler.createTask(task)
         self._store.save(task)
@@ -164,6 +184,14 @@ class SchedulerManager:
 
     def listTasks(self) -> list[SchedulerTask]:
         return self._store.list()
+
+    def getTask(self, task_id: str) -> SchedulerTask | None:
+        """Load a single task by id (None if not found)."""
+        return self._store.load(task_id)
+
+    def nextRunTime(self, task_id: str):
+        """Next scheduled fire time for a task, or None (disabled/one-shot fired)."""
+        return self._scheduler.nextRunTime(task_id)
 
     def listRuns(self, task_id: str) -> list[dict]:
         """Return the execution history for a task (README §7.3)."""

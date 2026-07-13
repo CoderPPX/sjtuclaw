@@ -549,6 +549,21 @@ body {
 .hist-status.st-pending { background:var(--panel-2); color:var(--muted); }
 .hist-meta { font-family:"IBM Plex Mono",monospace; font-size:10px; color:var(--muted-2); margin-top:4px; }
 .hist-reason { font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; color:var(--muted); margin-top:5px; word-break:break-word; }
+/* Phase 3 / Scheduler: task panel create form + actions */
+.task-create { padding:10px 12px; border:1px dashed var(--line); border-radius:3px; margin-bottom:10px; display:flex; flex-direction:column; gap:6px; }
+.task-input { background:var(--ink); border:1px solid var(--line); border-radius:3px; color:var(--paper); padding:6px 9px; font-family:"IBM Plex Sans",sans-serif; font-size:12.5px; outline:none; }
+.task-input:focus { border-color:var(--petrol); }
+.task-input.task-sched { font-family:"IBM Plex Mono",monospace; font-size:11.5px; }
+.task-sched-row { display:flex; gap:6px; }
+.task-kind { background:var(--panel-2); color:var(--muted); border:1px solid var(--line); border-radius:3px; padding:4px 6px; font-family:"IBM Plex Mono",monospace; font-size:10.5px; }
+.task-create-btn { background:var(--petrol); color:var(--paper); border:none; border-radius:3px; padding:6px 10px; font-family:"IBM Plex Sans",sans-serif; font-size:12px; cursor:pointer; }
+.task-create-btn:disabled { background:var(--panel); color:var(--muted-2); cursor:not-allowed; }
+.task-actions { display:flex; gap:6px; margin-top:7px; }
+.task-mini { background:none; border:1px solid var(--line); color:var(--muted); border-radius:3px; padding:3px 8px; font-family:"IBM Plex Sans",sans-serif; font-size:11px; cursor:pointer; }
+.task-mini:hover { color:var(--paper); border-color:var(--muted); }
+.task-mini.danger:hover { color:var(--ember); border-color:var(--ember); }
+.task-runs { margin-top:7px; padding-top:7px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:6px; }
+.task-run { font-size:11px; }
 
 /* ── Workspace dialog ────────────────────────────────────────────── */
 .ws-dialog { width:460px; }
@@ -1239,6 +1254,10 @@ function App() {
   const [approvalCountdown, setApprovalCountdown] = useState(0); // live countdown for the pending banner
   const [showHistory, setShowHistory] = useState(false); // approval history panel (Phase 3)
   const [history, setHistory] = useState([]); // approvals from GET /approvals
+  const [showTasks, setShowTasks] = useState(false); // scheduler task panel
+  const [tasks, setTasks] = useState([]);
+  const [taskDraft, setTaskDraft] = useState({name:"", prompt:"", kind:"cron", schedule:""});
+  const [taskRuns, setTaskRuns] = useState({}); // task_id -> runs[] (expanded)
   const [ctxMenu, setCtxMenu] = useState(null); // { sessionId, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -1341,6 +1360,44 @@ function App() {
     try { const d = await api("/approvals"); setHistory(Array.isArray(d) ? d : []); }
     catch (e) { setHistory([]); }
   }, [api]);
+
+  // ── Scheduled tasks (scheduler via Gateway /tasks) ──────────────────────
+  const openTasks = useCallback(async () => {
+    setShowTasks(true);
+    try { const d = await api("/tasks"); setTasks(Array.isArray(d) ? d : []); }
+    catch (e) { setTasks([]); }
+  }, [api]);
+
+  const createTask = useCallback(async () => {
+    if (!currentId) { flash("Create a session first."); return; }
+    const d = taskDraft;
+    if (!d.name.trim() || !d.schedule.trim()) { flash("Name and schedule are required."); return; }
+    const body = {session_id: currentId, name: d.name.trim(), prompt: d.prompt.trim() || d.name.trim()};
+    if (d.kind === "cron") body.cron_expression = d.schedule.trim();
+    else body.run_at = d.schedule.trim();
+    try {
+      const r = await fetch(API+"/tasks", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+      if (!r.ok) { const e = await r.json().catch({}); flash("Create failed: "+(e.detail||r.status)); return; }
+      setTaskDraft({name:"", prompt:"", kind:"cron", schedule:""});
+      const d2 = await api("/tasks"); setTasks(Array.isArray(d2) ? d2 : []);
+    } catch (e) { flash("Couldn't create the task."); }
+  }, [api, currentId, taskDraft, flash]);
+
+  const cancelTask = useCallback(async (tid) => {
+    try { await fetch(API+"/tasks/"+tid, {method:"DELETE"}); const d = await api("/tasks"); setTasks(Array.isArray(d) ? d : []); }
+    catch (e) { flash("Couldn't cancel the task."); }
+  }, [api, flash]);
+
+  const triggerTaskNow = useCallback(async (tid) => {
+    try { await fetch(API+"/tasks/"+tid+"/trigger", {method:"POST"}); showNotice("Task triggered - run will appear in its history shortly."); }
+    catch (e) { flash("Couldn't trigger the task."); }
+  }, [flash, showNotice]);
+
+  const toggleTaskRuns = useCallback(async (tid) => {
+    if (taskRuns[tid]) { setTaskRuns(r => { const n={...r}; delete n[tid]; return n; }); return; }
+    try { const d = await api("/tasks/"+tid+"/runs"); setTaskRuns(r => ({...r, [tid]: Array.isArray(d)?d:[]})); }
+    catch (e) { flash("Couldn't load run history."); }
+  }, [api, taskRuns, flash]);
 
   const changeMode = useCallback(async (mode) => {
     setPermMode(mode);
@@ -1782,6 +1839,7 @@ function App() {
             <option value="full">full</option>
           </select>
           <button className="hist-btn" onClick={openHistory} title="Approval history">Approvals</button>
+          <button className="hist-btn" onClick={openTasks} title="Scheduled tasks">Tasks</button>
         </div>
         <div className="conversation" ref={convRef}>
           <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; they will be stored in the session</div>
@@ -1879,6 +1937,70 @@ function App() {
                   </div>
                   <div className="hist-meta">{fmtTime(h.created_at)} · {h.resolved_by || "pending"}</div>
                   {h.reason && <div className="hist-reason">{h.reason}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {showTasks && (
+        <div className="hist-overlay" onClick={()=>setShowTasks(false)}>
+          <div className="hist-panel" onClick={e=>e.stopPropagation()}>
+            <div className="hist-head">
+              <span>Scheduled tasks</span>
+              <button className="hist-refresh" onClick={openTasks} title="Refresh">↻</button>
+              <button className="hist-close" onClick={()=>setShowTasks(false)}>✕</button>
+            </div>
+            <div className="hist-list">
+              {/* Create form */}
+              <div className="task-create">
+                <input className="task-input" placeholder="Task name" value={taskDraft.name}
+                  onChange={e=>setTaskDraft(d=>({...d, name:e.target.value}))} />
+                <input className="task-input" placeholder="Prompt (what claw should do)" value={taskDraft.prompt}
+                  onChange={e=>setTaskDraft(d=>({...d, prompt:e.target.value}))} />
+                <div className="task-sched-row">
+                  <select className="task-kind" value={taskDraft.kind} onChange={e=>setTaskDraft(d=>({...d, kind:e.target.value}))}>
+                    <option value="cron">cron (recurring)</option>
+                    <option value="once">run_at (one-shot)</option>
+                  </select>
+                  <input className="task-input task-sched" value={taskDraft.schedule}
+                    placeholder={taskDraft.kind==="cron" ? "*/5 * * * *" : "2026-12-25T09:00:00+08:00"}
+                    onChange={e=>setTaskDraft(d=>({...d, schedule:e.target.value}))} />
+                </div>
+                <button className="task-create-btn" onClick={createTask}
+                        disabled={!currentId}>+ Add task{!currentId ? " (need a session)" : ""}</button>
+              </div>
+              {/* Task list */}
+              {tasks.length === 0 && <div className="hist-empty">No scheduled tasks yet.</div>}
+              {tasks.map(t => (
+                <div className={"hist-row st-"+(t.status||"waiting")} key={t.task_id}>
+                  <div className="hist-row-top">
+                    <span className="hist-tool">{t.name}</span>
+                    <span className={"hist-status st-"+(t.status||"waiting")}>{t.status}</span>
+                  </div>
+                  <div className="hist-meta">
+                    {t.one_shot ? "one-shot" : "cron"} · {t.cron_expression || t.run_at}
+                    {t.next_run_at && " · next: "+fmtTime(t.next_run_at)}
+                  </div>
+                  <div className="hist-meta">session: {String(t.session_id||"").slice(0,8)} · {t.prompt}</div>
+                  <div className="task-actions">
+                    <button className="task-mini" onClick={()=>triggerTaskNow(t.task_id)}>Run now</button>
+                    <button className="task-mini" onClick={()=>toggleTaskRuns(t.task_id)}>{taskRuns[t.task_id] ? "Hide runs" : "Runs"}</button>
+                    <button className="task-mini danger" onClick={()=>cancelTask(t.task_id)}>Cancel</button>
+                  </div>
+                  {taskRuns[t.task_id] && (
+                    <div className="task-runs">
+                      {taskRuns[t.task_id].length === 0 && <div className="hist-meta">No runs yet.</div>}
+                      {taskRuns[t.task_id].slice().reverse().map(r => (
+                        <div className="task-run" key={r.run_id}>
+                          <span className={"hist-status st-"+(r.status||"")} style={{display:"inline-block"}}>{r.status}</span>
+                          <span className="hist-meta"> {fmtTime(r.started_at)}</span>
+                          {r.reply && <div className="hist-reason">{String(r.reply).slice(0,200)}</div>}
+                          {r.error && <div className="hist-reason" style={{color:"var(--ember)"}}>{r.error}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
