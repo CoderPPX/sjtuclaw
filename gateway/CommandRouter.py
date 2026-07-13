@@ -31,14 +31,14 @@ def createCommandRouter(command_registry: CommandRegistry, intent_executor=None)
 
     @router.get("/search")
     async def searchCommands(q: str = Query("", description="Fuzzy query")) -> list[dict]:
-        return [ci.toDict() for ci in command_registry.search(q)]
+        return [ci.toDict() for ci in command_registry.search(q) if not ci.hidden]
 
     @router.get("/complete")
     async def completeCommand(
         input: str = Query("", description="Partial command input (starts with /)"),
         cursor: int | None = Query(None, description="Cursor position; defaults to end"),
     ) -> dict:
-        return command_registry.complete(input, cursor).toDict()
+        return command_registry.complete(input, cursor, skip_hidden=True).toDict()
 
     @router.post("/dispatch")
     async def dispatchCommand(req: CommandDispatchRequest) -> dict:

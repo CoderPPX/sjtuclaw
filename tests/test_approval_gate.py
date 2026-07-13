@@ -94,6 +94,24 @@ class BlockingApprovalTest(unittest.TestCase):
         self.assertTrue(result.is_error)
         self.assertFalse(tool.ran)
 
+    def test_reject_reason_surfaces_in_result(self):
+        """README §8.5: the user's rejection reason must reach the model."""
+        rt, am, tool = _makeRuntime()
+        tc = ToolCall(tool_call_id="x", tool_name="fake_write", arguments={}, session_id="s1")
+        events = []
+
+        def rejecter():
+            while not events:
+                time.sleep(0.02)
+            am.reject(events[0].approval_id, "don't touch prod config")
+
+        t = threading.Thread(target=rejecter)
+        t.start()
+        result = rt._executeWithApproval("s1", tc, None, lambda e: events.append(e))
+        t.join()
+        self.assertTrue(result.is_error)
+        self.assertIn("don't touch prod config", result.result)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -83,7 +83,8 @@ class CommandRegistry:
         return cmd.resolve(parsed)
 
     # ── completion ────────────────────────────────────────────────────────
-    def complete(self, input: str, cursor: int | None = None) -> CompletionResult:
+    def complete(self, input: str, cursor: int | None = None,
+                 skip_hidden: bool = False) -> CompletionResult:
         cursor = cursor if cursor is not None else len(input)
         if cursor > len(input):
             cursor = len(input)
@@ -110,7 +111,7 @@ class CommandRegistry:
 
         # ── Branch 1: still completing a command name ─────────────────────
         if matched is None:
-            return self._completeCommandName(complete_tokens, partial, replace_from)
+            return self._completeCommandName(complete_tokens, partial, replace_from, skip_hidden)
 
         # ── Branch 2: command matched - complete flags / values ───────────
         remaining = complete_tokens[len(matched.tokens):]
@@ -151,6 +152,7 @@ class CommandRegistry:
                 c for c in self._commands
                 if len(c.tokens) > len(matched.tokens)
                 and c.tokens[: len(matched.tokens)] == matched.tokens
+                and (not skip_hidden or not c.hidden)
             ]
             if extenders:
                 items = []
@@ -189,7 +191,8 @@ class CommandRegistry:
         return CompletionResult(kind="none", replace_from=replace_from)
 
     def _completeCommandName(
-        self, complete_tokens: list[str], partial: str, replace_from: int
+        self, complete_tokens: list[str], partial: str, replace_from: int,
+        skip_hidden: bool = False,
     ) -> CompletionResult:
         # Commands that extend the typed prefix (or all, if none typed).
         if complete_tokens:
@@ -197,9 +200,10 @@ class CommandRegistry:
                 c for c in self._commands
                 if c.tokens[: len(complete_tokens)] == complete_tokens
                 and len(c.tokens) > len(complete_tokens)
+                and (not skip_hidden or not c.hidden)
             ]
         else:
-            candidates = list(self._commands)
+            candidates = [c for c in self._commands if not skip_hidden or not c.hidden]
 
         items: list[Completion] = []
         for c in candidates:

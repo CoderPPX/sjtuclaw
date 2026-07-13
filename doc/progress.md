@@ -1211,3 +1211,134 @@ web 端忽略 `/exit`（no-op，仅提示）。
 - 未改动 `AttachmentRouter`/`AttachmentStore`/`AttachmentIndex`/`FileCommands`/`LocalFileReader`/`SessionStore`/`read_attachment` 工具——持久化与路由本就正确。
 - `presentNewAttachments` 是从 `build` 抽出的纯重构 + 调用点前移，呈现在对话中的语义不变（仍 once-only、仍参与压缩），仅顺序修正为先于用户消息。
 - 常驻 `[Attachments]` 清单是 ephemeral（每轮重建、不入对话、不持久化），体积有界（每附件一行元数据）。
+
+---
+
+## Approval 完善 Phase 1：README 合规修复（2026-07-11）
+
+### 背景
+对照 Claude Code / Codex 的 approval 模型与 README §8.5/§8.6/§9.4 的硬性要求，审查现有 approval 实现后发现三处不合规与体验缺口。Phase 1 只做**合规修复**（模式/allowlist/diff 预览等留待后续 Phase）。
+
+### 诊断结论（三处必改）
+1. **拒绝原因被丢弃（违反 §8.5）**：WebGUI reject 硬编码 `{reason:"rejected by user"}`；`_executeWithApproval` 返回 `result=f"Approval {status} for {tool}"` 也不含 reason。模型看不到用户拒绝理由，无法被「指导继续回答」。
+2. **CLI 审批是死代码（违反 §8.6）**：`ApprovalManager.interactive` 默认 `True`，但唯一入口 `buildRuntime()` 把它设为 `False`；`createApproval` 里的 `input("Approve? [y/N]")` 分支没有任何入口触发。即「CLI 也能审批」未实现。
+3. **skill 自主使用无 approval（违反 §9.4）**：`select_skill` 被 special-case 直接调用 `_handleSelectSkill` 加载 skill，完全跳过 approval 门。§9.4 要求「模型自主决定使用 skill 之前必须向用户发送一个 approval 信息」。
+
+### 所做工作
+- **拒绝原因端到端（§8.5）**：
+  - `agent/runtime/AgentRuntime.py` `_executeWithApproval`：reject/expired/missing 分支的 `ToolResult.result` 追加 `approval.reason`（如 `Approval rejected for run_command: don't touch prod config`），使理由进入 session 历史、后续 LLM 可见。
+  - `app/webgui/index.html`：Reject 改为两步--点击 Reject 展开内联 `ab-reason` 输入框（占位「Why reject? (shown to claw)」），Enter 确认 / Esc 取消，Confirm 提交真实 reason；空 reason 回退为 `"rejected by user"`。新增 `rejecting`/`rejectDraft` 状态与 `.ab-reject-form`/`.ab-reason`/`.ab-confirm-reject`/`.ab-cancel` 样式。`resolveApproval(decision, reason)` 把 reason 写入 reject body。
+- **CLI 交互审批（§8.6）**：
+  - `app/runtime/__init__.py` `buildRuntime(interactive: bool = False)`：新增参数，`_approval_manager.interactive = interactive`。Web/Gateway 入口不变（默认 False）；CLI 传 True。
+  - `app/cli/`（新包，`__init__.py`/`__main__.py`/`main.py`）：最小 stdlib REPL。`--workspace/-w`（缺失则启动时提示，因 `SessionManager.new` 要求已存在目录）；`/workspace <path>` 切工作区（开新 session）、`/new`、`/exit`；其余行 `runtime.run(session_id, line)`。run() 在 interactive 模式下经 `createApproval` 的 `input()` 同步审批写/shell 工具与自主 skill。
+  - `agent/approval/ApprovalManager.py`：interactive 分支升级--`_approvalPrompt(tool_name, arguments)` 按工具生成可读摘要（`run_command` 显示命令、`select_skill` 显示 skill 名+reason、文件工具显示路径等）；reject 时再 `input("Reason (optional, shown to claw): ")` 收集原因，空则回退 `"rejected by user"`。
+- **自主 skill 使用阻塞审批（§9.4）**：
+  - `agent/runtime/AgentRuntime.py`：新增 `_gateSkillUse(session, tc, conversation, on_event)` + `_skillDenied(tc, conversation, reason)`。agent loop 中 `select_skill` 不再直接 `_handleSelectSkill`，而是先 `createApproval(tool_name="select_skill")`，复用与 `_executeWithApproval` 相同的决策流：CLI 同步 `input()`；Web 发 `ApprovalRequiredEvent` + `waitForDecision` 阻塞；unattended（无 `on_event`，如 scheduler/非流式 run）直接 deny。批准 -> `markExecuted` + `_handleSelectSkill` 加载；拒绝/过期/unattended -> 不加载，追加 `ToolResultMessage(is_error=True)` 含原因。**仅作用于模型自主 `select_skill`**；用户显式 `skill_name`（`_prepare` 中 `source="explicit"`）不经此门（用户已自选）。
+  - `app/webgui/index.html`：approval banner 对 `select_skill` 显示 `Skill '<name>'` + reason，而非裸工具名，使 §9.4 的「让用户知道 claw 使用了 skill」可读。
+
+### 验证
+- 新增测试 10 个，全过：
+  - `tests/test_approval_gate.py` 增 `test_reject_reason_surfaces_in_result`（reason 进入 ToolResult）。
+  - `tests/test_skill_approval.py`（新）：批准加载+markExecuted、拒绝不加载+reason 入 tool_result、unattended 阻断。
+  - `tests/test_cli_approval.py`（新）：interactive 批准、reject 收集 reason、空 reason 回退、prompt 显示命令/skill 名（monkeypatch `builtins.input`）。
+- `python -m unittest discover tests`：**192 测试全过**，无回归。
+- CLI 冒烟：`python -m app.cli --help` 正常；无 workspace 时提示并干净退出。
+- WebGUI JSX 结构校验：花括号/圆括号平衡 diff=0（方括号 -1 为既有，本次偏移 0）。
+
+### 修改文件
+- `agent/runtime/AgentRuntime.py`、`agent/approval/ApprovalManager.py`、`app/runtime/__init__.py`、`app/webgui/index.html`
+- 新增：`app/cli/__init__.py`、`app/cli/__main__.py`、`app/cli/main.py`、`tests/test_skill_approval.py`、`tests/test_cli_approval.py`
+- 新增文档：`doc/architecture-approval-phase1.md`、`doc/api-reference-approval-phase1.md`
+
+### 注意事项
+- Phase 1 只做合规；**未**引入审批模式（ask/accept_edits/plan/auto）、allowlist/"always allow"、diff 预览、沙箱--这些是后续 Phase。
+- scheduler（`SchedulerManager.run` 非流式）属 unattended：写/shell 仍 fail-fast，自主 skill 现也被阻断（无用户可通知，符合 §9.4）。这是预期行为；后续 Phase 的 allowlist/模式可让受信命令在 unattended 下放行。
+- CLI 是最小 REPL，非 `prompts/cli.md` 中的完整 Textual TUI（独立大任务）。
+- `Session.workspace_path` 不可变，故 `/workspace` 通过开新 session 实现，而非原地改工作区。
+
+---
+
+## Approval 完善 Phase 2：审批模式 + allow/deny 规则（2026-07-11）
+
+### 背景
+Phase 1 修了 README 合规缺口。Phase 2 借鉴 Claude Code（default/acceptEdits/plan/bypassPermissions + allow/deny 规则）与 Codex（suggest/auto-edit/full-auto），引入**审批模式**与**allow/deny 规则**，消除「每条 `npm test` 都问」的弹窗疲劳，并让 unattended（scheduler）能凭受信规则放行写操作。
+
+### 所做工作
+- **新增 `agent/approval/PermissionsConfig.py`**：`Rule` / `PermissionsConfig` 数据类 + `loadPermissionsConfig` / `savePermissionsConfig`。`config/permissions.json` **可选**：缺失→默认（mode=ask、空规则、timeout 300）；存在但格式错→抛 `PermissionsConfigError`（CLAUDE.md 配置纪律：存在的文件不静默回退）。提交了示例 `config/permissions.json`（mode=ask、空规则）。
+- **四种模式**（`MODE_ASK/ACCEPT_EDITS/PLAN/AUTO`）：
+  - `ask`（默认）：每个 write/shell 询问。
+  - `accept_edits`：write 自动批准，shell 仍询问。
+  - `plan`：write/shell 一律自动拒绝（只读模式）。
+  - `auto`：全部自动批准（危险，无沙箱）。
+- **allow/deny 规则**：`{tool, pattern, scope}`，`pattern` 为 glob，按工具「签名字符串」匹配（`run_command`→command、文件工具→path、`copy_attachment_to_workspace`→target_path、`new_shell`→cwd、`select_skill`→skill_name）。`scope`：`persistent`（写回 `config/permissions.json`）/`session`（内存，重启清）。`fnmatch.fnmatchcase` 大小写敏感匹配。
+- **`ApprovalManager` 重构**：
+  - `__init__(timeout_seconds=300, permissions_config=None, config_path=...)` 接受配置。
+  - `permission_mode` / `setPermissionMode(mode)`（运行时可改，会话级覆盖、**不持久化**）。
+  - `addAllowRule/addDenyRule`、`matchRule`、`_signature`、`permissionsSnapshot`。
+  - **`decide(session_id, tool_call_id, tool_name, arguments, safety) -> ApprovalRequest`**：Phase 2 新入口。决策顺序（安全优先）：deny 规则 → plan → auto → allow 规则 → accept_edits(write) → 交 `createApproval`（CLI inline 提示 / Web pending）。自动决策的请求直接以 approved/rejected 返回，不弹窗。
+  - `ApprovalRequest` 新增 `resolved_by`（`""`/`user`/`auto:rule`/`auto:mode`/`plan`/`deny`/`timeout`），`toDict/fromDict` 向后兼容。`approve/reject/createApproval/expireDue` 设置对应 `resolved_by`。
+- **`AgentRuntime`**：`_executeWithApproval` 与 `_gateSkillUse` 改用 `decide()`。自动批准→执行 + 发 `ApprovalAutoApprovedEvent`（透明）；自动拒绝（plan/deny）→返回含原因的 `ToolResult`；pending→既有 CLI/Web/unattended 流程。`select_skill` 传 `safety=shell`，故 `accept_edits` **不**自动批准 skill 使用（它不是文件编辑）。
+  - **副作用收益**：scheduler（unattended）现在能凭 allow 规则 / auto 模式放行写操作（Phase 1 的 fail-fast 只作用于 needs-prompt 的 pending 请求）。
+- **Gateway**：`ApprovalRouter` 新增 `POST /approvals/rules`（加 allow/deny 规则）；新 `createPermissionsRouter` 提供 `GET /permissions`（读 mode+规则）、`PUT /permissions/mode`（切模式）。`GatewayServer` 挂载两者 + 序列化 `ApprovalAutoApprovedEvent` 为 SSE `approval_auto_approved`。
+- **`app/runtime/__init__.py`**：`buildRuntime` 调 `loadPermissionsConfig()` 注入 `ApprovalManager`。
+- **WebGUI**：topbar 增模式 `<select>`（ask/accept_edits/plan/auto，`PUT /permissions/mode`）；approval banner 增「Always allow」按钮（按签名加 persistent allow 规则再批准，仅当签名非空时显示）；`approval_auto_approved` SSE 事件→绿色 `toast-ok` 提示（如 `✓ Auto-approved run_command - auto-approved (rule: git status)`）。新增 `signatureFor`/`loadPermissions`/`changeMode`/`alwaysAllow`/`showNotice` 辅助与 `.perm-mode`/`.toast-ok`/`.ab-always` 样式。
+
+### 验证
+- 新增测试 15 个，全过：
+  - `tests/test_permission_modes.py`（8）：ask/accept_edits/plan/auto 各路径、deny 优先于 auto、非法 mode 报错、snapshot。
+  - `tests/test_allow_rules.py`（7）：精确/glob 匹配、deny 胜 allow+auto、按工具签名、persistent 写盘+重载、session 不持久化、非法规则报错、snapshot 含 session 规则。
+- `python -m unittest discover tests`：**207 测试全过**（192 + 15），无回归。
+- Gateway 端点冒烟（TestClient）：`GET /permissions` 返回 mode+规则；`PUT /permissions/mode` 切换 / 非法 mode 400；`POST /approvals/rules` 加规则 / 非法 kind 400；snapshot 反映 session 规则。
+- WebGUI JSX 结构校验：花括号/圆括号平衡 diff=0；新标识符全部接线（23 处引用）。
+
+### 修改文件
+- `agent/approval/PermissionsConfig.py`（新）、`agent/approval/ApprovalRequest.py`、`agent/approval/ApprovalManager.py`、`agent/runtime/StreamEvents.py`、`agent/runtime/AgentRuntime.py`、`gateway/ApprovalRouter.py`、`gateway/GatewayServer.py`、`app/runtime/__init__.py`、`app/webgui/index.html`、`config/permissions.json`（新）
+- 新增测试：`tests/test_permission_modes.py`、`tests/test_allow_rules.py`
+- 新增文档：`doc/architecture-approval-phase2.md`、`doc/api-reference-approval-phase2.md`
+
+### 注意事项
+- **模式为进程级（全局）**，非 per-session：多 session 共享。UI 切换是会话级覆盖、不写回 config（重启回到 config 的 mode）。per-session 模式留作后续细化。
+- **session 规则实为进程级内存**（重启清，不绑特定 session）。「scope=session」语义=运行期内存、不持久化；真正按 session 生命周期清理留作后续。
+- `auto` 模式**无沙箱**（SJTUClaw 未实现 Codex 的 landlock/seatbelt）；Phase 4 才考虑沙箱。当前 `auto` = 自担风险，建议仅配合 workspace 边界使用。
+- 「Always allow」按**精确签名**生成规则（如 `git status` 而非 `git *`）；通配规则需手编 config。Phase 3 的 rich card 可提供规则编辑。
+- deny 规则优先于一切（含 auto 模式），作为安全兜底。
+
+---
+
+## Approval 完善 Phase 3：体验与透明度（2026-07-11）
+
+### 背景
+Phase 2 给了模式与规则。Phase 3 补**体验与透明度**三块：丰富审批卡片（diff/命令预览/风险提示）、审批历史面板、超时倒计时。原方案这三块「纯前端」，本实现把**风险提示逻辑放后端**（`RiskHint`），使其可单测且前后端一致。
+
+### 所做工作
+- **风险提示（后端，可测）**：新增 `agent/approval/RiskHint.py` 的 `riskHint(tool_name, arguments) -> str`。`run_command` 检测 `rm -r*/rm*glob`、`sudo`、`curl|sh`、`mkfs`、`dd of=`、`chmod`、重定向到绝对路径；`overwrite_file` 提示「overwrites an existing file」；其余工具返回 `""`。**仅建议性**，不阻断、不替决策（决策仍归模式+deny 规则）。
+- **事件透传**：`ApprovalRequiredEvent` 增 `risk_hint` 字段；`AgentRuntime._executeWithApproval`/`_gateSkillUse` 在 emit 时计算 `riskHint(...)` 填入；`GatewayServer` SSE 序列化为 `risk_hint`。
+- **快照暴露超时**：`ApprovalManager.permissionsSnapshot()` 增 `timeout_seconds`，供前端倒计时。
+- **丰富审批卡片（前端）**：新增 `ApprovalDetails` 组件替换原 `JSON.stringify(arguments)`：
+  - `run_command`：命令代码块 + cwd + 风险提示（红色 `ad-risk`）。
+  - `create_file`/`overwrite_file`：路径 + 内容 `<pre>`（截断 15 行）。
+  - `edit_file`：路径 + old->new diff（`-` 红 / `+` 绿）。
+  - `copy_attachment_to_workspace`：attachment + target_path。
+  - `new_shell`/`select_skill`：摘要。
+  - 兜底：`JSON.stringify`。
+  - `truncateLines` 辅助。banner 改 `align-items:flex-start`、`max-width:640px` 容纳预览。
+- **审批历史面板（前端）**：topbar 增「Approvals」按钮 -> 右侧 slide-over，列 `GET /approvals` 全部审批（按时间倒序）：tool、status（着色：approved/executed=petrol、rejected/expired=ember、pending=muted）、`fmtTime(created_at)`、`resolved_by`、`reason`。打开时刷新 + ↻ 刷新按钮。
+- **超时倒计时（前端）**：`pendingApproval` 出现时 `useEffect` 从 `permTimeout`（`/permissions` 取）倒数；banner 显示 `⏱ {n}s`；到 0 清 banner + `showNotice("Approval timed out - claw was told it expired.")`。消除 Phase 1/2「过期后 banner 仍悬停」的陈旧态。
+
+### 验证
+- 新增测试 10 个，全过：`tests/test_risk_hint.py`（递归删除/sudo/远程脚本/mkfs/dd/chmod/绝对重定向/安全命令/空/overwrite/非命令工具）。`test_permission_modes.test_permissions_snapshot` 增 `timeout_seconds` 断言。
+- `python -m unittest discover tests`：**217 测试全过**（207 + 10），无回归。
+- 后端冒烟：`riskHint` 各类别返回正确；`permissionsSnapshot()["timeout_seconds"]==300`；`ApprovalRequiredEvent.risk_hint` 可设。
+- WebGUI JSX 结构校验：花括号/圆括号平衡 diff=0；Phase 3 标识符全部接线（ApprovalDetails/truncateLines/fmtTime/permTimeout/approvalCountdown/showHistory/openHistory/risk_hint 等均 ≥2 处引用）。
+
+### 修改文件
+- `agent/approval/RiskHint.py`（新）、`agent/approval/ApprovalManager.py`、`agent/runtime/StreamEvents.py`、`agent/runtime/AgentRuntime.py`、`gateway/GatewayServer.py`、`app/webgui/index.html`
+- 新增测试：`tests/test_risk_hint.py`；改 `tests/test_permission_modes.py`
+- 新增文档：`doc/architecture-approval-phase3.md`、`doc/api-reference-approval-phase3.md`
+
+### 注意事项
+- 风险提示**仅建议性**：不阻断、不自动决策，也不写入 `resolved_by`/历史 reason；仅显示在审批卡片。真正阻断靠 Phase 2 的 deny 规则。
+- 倒计时是**客户端**从 `timeout_seconds` 起 1s 步进；服务端 `expireDue` 按 `created_at` 判定过期，两者起点差一个 SSE 往返（可忽略），到 0 同步清 banner。微小漂移不影响正确性（用户点已过期的 approve/reject 也只是无操作）。
+- 历史面板列**全部**审批（`listAll`，跨 session）；未分页/过滤。大量审批时未来可加分页。
+- diff 预览对 `edit_file` 显示 `old_string`/`new_string` 原文（各截断 6 行），非真正的 hunk diff；足够辨识改动意图。
+- Phase 3 未做 Phase 4 的沙箱。`auto` 模式仍无沙箱，deny 规则仍是安全兜底。

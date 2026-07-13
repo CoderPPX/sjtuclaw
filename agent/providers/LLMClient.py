@@ -136,7 +136,7 @@ class LLMClient:
             elif self._config.type == "anthropic":
                 params = {
                     "model": self._config.model,
-                    "max_tokens": 4096,
+                    "max_tokens": self._config.max_tokens,
                     "messages": request["messages"],
                 }
                 if "system" in request:
@@ -180,7 +180,7 @@ class LLMClient:
             elif self._config.type == "anthropic":
                 params = {
                     "model": self._config.model,
-                    "max_tokens": 4096,
+                    "max_tokens": self._config.max_tokens,
                     "messages": request["messages"],
                 }
                 if "system" in request:

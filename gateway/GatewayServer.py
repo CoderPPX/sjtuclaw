@@ -18,11 +18,11 @@ from starlette.responses import StreamingResponse
 
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.StreamEvents import (
-    ApprovalRequiredEvent, AssistantDeltaEvent, AssistantDoneEvent, StatusEvent,
-    ToolCallEvent, ToolResultEvent,
+    ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AssistantDeltaEvent,
+    AssistantDoneEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
 )
 from agent.sessions.SessionManager import SessionManager
-from gateway.ApprovalRouter import createApprovalRouter
+from gateway.ApprovalRouter import createApprovalRouter, createPermissionsRouter
 from gateway.AttachmentRouter import createAttachmentRouter
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.CommandRouter import createCommandRouter
@@ -61,6 +61,15 @@ def _serializeEvent(ev: Any) -> dict[str, Any]:
             "approval_id": ev.approval_id,
             "tool_name": ev.tool_name,
             "arguments": ev.arguments,
+            "risk_hint": ev.risk_hint,
+        }
+    if isinstance(ev, ApprovalAutoApprovedEvent):
+        return {
+            "type": "approval_auto_approved",
+            "approval_id": ev.approval_id,
+            "tool_name": ev.tool_name,
+            "arguments": ev.arguments,
+            "reason": ev.reason,
         }
     return {"type": "unknown"}
 
@@ -170,9 +179,11 @@ def createGatewayApp(
     if download_registry is not None:
         app.include_router(createDownloadRouter(download_registry))
 
-    # Approval routes (list / approve / reject-with-reason)
+    # Approval routes (list / approve / reject-with-reason / add rule)
+    # + permissions routes (read/switch mode, inspect rules) - Phase 2.
     if approval_manager is not None:
         app.include_router(createApprovalRouter(approval_manager))
+        app.include_router(createPermissionsRouter(approval_manager))
 
     # Command routes (slash-command search/complete/dispatch -> Runtime)
     if command_registry is not None:

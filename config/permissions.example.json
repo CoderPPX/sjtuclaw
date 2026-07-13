@@ -1,0 +1,10 @@
+{
+  "mode": "ask",
+  "allow": [
+    {"tool": "run_command", "pattern": "git status", "scope": "persistent"}
+  ],
+  "deny": [
+    {"tool": "run_command", "pattern": "rm -rf *", "scope": "persistent"}
+  ],
+  "timeout_seconds": 300
+}
