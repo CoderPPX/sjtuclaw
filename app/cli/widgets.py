@@ -13,7 +13,7 @@ from typing import Any
 
 from rich.panel import Panel
 from rich.text import Text
-from textual.containers import Container, Horizontal, VerticalScroll
+from textual.containers import Container, Horizontal, VerticalScroll, Vertical
 from textual.widgets import Input, Static
 
 
@@ -127,7 +127,10 @@ class CommandPalette(Static):
         self._items: list[dict[str, Any]] = []
         self._replace_from: int = 0
         self._selected: int = 0
-        self.styles.display = "none"
+        # Height 0 (not display:none) when idle: the widget stays in the dock
+        # layout so growing it re-positions the input row below it. display:none
+        # would remove it from the layout and cause overlap when re-shown.
+        self.styles.height = 0
 
     def set_items(self, items: list[dict[str, Any]], replace_from: int) -> None:
         self._items = items
@@ -137,7 +140,7 @@ class CommandPalette(Static):
 
     def hide(self) -> None:
         self._items = []
-        self.styles.display = "none"
+        self.styles.height = 0
         self.update("")
 
     def visible(self) -> bool:
@@ -158,9 +161,9 @@ class CommandPalette(Static):
 
     def _refresh(self) -> None:
         if not self._items:
-            self.styles.display = "none"
+            self.styles.height = 0
             return
-        self.styles.display = "block"
+        self.styles.height = "auto"
         lines: list[str] = []
         for i, it in enumerate(self._items):
             mark = "▸" if i == self._selected else " "
@@ -174,3 +177,23 @@ class CommandPalette(Static):
                 line += f"  [{MUTED}]{detail}[/]"
             lines.append(line)
         self.update("\n".join(lines))
+
+
+
+class BottomArea(Vertical):
+    """Bottom stack docked as one unit: completion palette (top, height 0 when
+    idle) above the status|input row. ``height: auto`` is required so the
+    Vertical sizes to its children and docks (without it, a layout container
+    fills the screen and ignores dock)."""
+
+    DEFAULT_CSS = """
+    BottomArea { dock: bottom; height: auto; }
+    """
+
+    def compose(self):
+        yield CommandPalette(id="palette")
+        yield Horizontal(
+            Static("idle", id="status"),
+            InputBar(id="input-bar"),
+            id="bottom-row",
+        )

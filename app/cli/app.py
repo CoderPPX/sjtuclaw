@@ -20,7 +20,7 @@ from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Container, Horizontal
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
@@ -30,7 +30,7 @@ from agent.runtime.StreamEvents import (
     AssistantDoneEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
 )
 from app.cli.widgets import (
-    CommandPalette, ConversationLog, InputBar, EMBER, MUTED, PANEL, PAPER, PETROL,
+    BottomArea, CommandPalette, ConversationLog, InputBar, EMBER, MUTED, PANEL, PAPER, PETROL,
 )
 
 
@@ -151,29 +151,26 @@ class ApprovalModal(ModalScreen):
 
 CSS = f"""
 Screen {{
-    background: #0a0e14;
     color: {PAPER};
 }}
 #header {{
-    background: {PANEL}; height: 1; dock: top;
+    height: 1; dock: top;
     padding: 0 1; color: {PETROL};
 }}
 #header .meta {{ color: {MUTED}; }}
 #conversation {{ padding: 0 1; }}
-#bottom-stack {{
-    dock: bottom; background: {PANEL}; border-top: solid #1f2630;
-}}
 #palette {{
-    background: #0d1219; border-bottom: solid #1f2630;
-    padding: 0 1; height: auto; max-height: 8; display: none;
+    padding: 0 1; height: 0; max-height: 8;
 }}
-#bottom-row {{ height: 3; }}
+#bottom-row {{
+    height: 3; border-top: solid #2a3340;
+}}
 #status {{
     width: 22; padding: 1 1; color: {MUTED};
-    border-right: solid #1f2630;
+    border-right: solid #2a3340;
 }}
 #prompt-glyph {{ width: 2; color: {PETROL}; padding: 1 0 0 0; }}
-#msg-input {{ border: none; background: {PANEL}; }}
+#msg-input {{ border: none; }}
 #msg-input:focus {{ border: none; }}
 #approval-modal {{
     align: center middle; width: 70; height: auto; max-height: 80%;
@@ -222,18 +219,13 @@ class SjtuclawApp(App):
     # ── layout ──────────────────────────────────────────────────────────
 
     def compose(self) -> ComposeResult:
-        # Header (top) · Conversation (fills) · [palette + status|input] (bottom)
+        # Header (dock top) · Conversation (fills) · BottomArea (dock bottom).
+        # BottomArea is a Vertical with dock:bottom; height:auto so it sizes to
+        # its children instead of filling the screen.  It holds the palette
+        # (height 0 idle, auto when visible) above the status|input row.
         yield Static(self._header_text(), id="header")
         yield ConversationLog(id="conversation")
-        yield Vertical(
-            CommandPalette(id="palette"),
-            Horizontal(
-                Static("idle", id="status"),
-                InputBar(id="input-bar"),
-                id="bottom-row",
-            ),
-            id="bottom-stack",
-        )
+        yield BottomArea()
 
     def on_mount(self) -> None:
         self._refresh_header()
