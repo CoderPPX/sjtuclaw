@@ -19,8 +19,6 @@ app/webgui/*.map
 
 data/
 logs/*
-!logs/README.md
-!logs/*report*.md
 
 config/*
 !config/.gitkeep
