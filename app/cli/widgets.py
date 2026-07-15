@@ -13,7 +13,7 @@ from typing import Any
 
 from rich.panel import Panel
 from rich.text import Text
-from textual.containers import Container, Horizontal, VerticalScroll
+from textual.containers import Container, Horizontal, VerticalScroll, Vertical
 from textual.widgets import Input, Static
 
 
@@ -119,15 +119,18 @@ class InputBar(Horizontal):
 
 
 class CommandPalette(Static):
-    """A filtered completion list. Always visible (a dim hint when idle) to
-    avoid display-toggle rendering issues. The App drives up/down/tab via
-    priority bindings while the Input keeps focus."""
+    """A filtered completion list. Hidden when idle, shown while typing ``/``.
+    The App drives up/down/tab via priority bindings while the Input keeps focus."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(" ", *args, **kwargs)
+        super().__init__("", *args, **kwargs)
         self._items: list[dict[str, Any]] = []
         self._replace_from: int = 0
         self._selected: int = 0
+        # Height 0 (not display:none) when idle: the widget stays in the dock
+        # layout so growing it re-positions the input row below it. display:none
+        # would remove it from the layout and cause overlap when re-shown.
+        self.styles.height = 0
 
     def set_items(self, items: list[dict[str, Any]], replace_from: int) -> None:
         self._items = items
@@ -137,7 +140,8 @@ class CommandPalette(Static):
 
     def hide(self) -> None:
         self._items = []
-        self.update(Text("  type / for commands · Tab to complete", style="#3a4754"))
+        self.styles.height = 0
+        self.update("")
 
     def visible(self) -> bool:
         return bool(self._items)
@@ -157,11 +161,9 @@ class CommandPalette(Static):
 
     def _refresh(self) -> None:
         if not self._items:
-            self.update(" ")
+            self.styles.height = 0
             return
-        # Plain markup string (robust against None-visual render issues that
-        # Text.assemble triggered during reactive updates). The ▸ marks the
-        # selected row; colour via Textual markup.
+        self.styles.height = "auto"
         lines: list[str] = []
         for i, it in enumerate(self._items):
             mark = "▸" if i == self._selected else " "
@@ -175,3 +177,23 @@ class CommandPalette(Static):
                 line += f"  [{MUTED}]{detail}[/]"
             lines.append(line)
         self.update("\n".join(lines))
+
+
+
+class BottomArea(Vertical):
+    """Bottom stack docked as one unit: completion palette (top, height 0 when
+    idle) above the status|input row. ``height: auto`` is required so the
+    Vertical sizes to its children and docks (without it, a layout container
+    fills the screen and ignores dock)."""
+
+    DEFAULT_CSS = """
+    BottomArea { dock: bottom; height: auto; }
+    """
+
+    def compose(self):
+        yield CommandPalette(id="palette")
+        yield Horizontal(
+            Static("idle", id="status"),
+            InputBar(id="input-bar"),
+            id="bottom-row",
+        )
