@@ -11,7 +11,9 @@ build/
 *.db
 
 data/
-logs/
+logs/*
+!logs/README.md
+!logs/*report*.md
 
 config/*
 !config/.gitkeep

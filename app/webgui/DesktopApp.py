@@ -1,18 +1,32 @@
-"""SJTUClaw Desktop — PyQt6 + QWebEngineView + React frontend.
+"""SJTUClaw Desktop - a thin launcher around the WebServer.
 
-Launches the Gateway server in a background thread and embeds the
-React frontend in a QWebEngineView.
+Starts the shared WebServer (app.webserver) on localhost:8000 and embeds
+the WebGUI in a PyQt6 QWebEngineView. Before starting, it checks whether
+port 8000 is already in use; if so, it warns the user via a Qt dialog and
+exits (so two desktop instances never fight over the same port).
+
+The desktop app reuses the same shared Runtime (AgentRuntime,
+SessionManager, tools, skills, scheduler, ...) as the WebServer - it
+implements no business logic of its own.
 """
 
 import os
+import socket
 import sys
 import threading
+import time
+
 import uvicorn
-from pathlib import Path
+
+# Allow `python app/webgui/DesktopApp.py` (script mode) to resolve the
+# `app` / `agent` packages the same way `python -m app.webgui` would.
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
 # ── IME bootstrap (must run BEFORE QApplication is created) ──────────
 # The pip PyQt6-Qt6 wheel bundles Qt 6.11.x whose platforminputcontexts
-# dir ships only libcompose + libibus — NO fcitx plugin. The system
+# dir ships only libcompose + libibus - NO fcitx plugin. The system
 # fcitx5 plugin (built for the system Qt) is ABI-incompatible and won't
 # load. So with QT_IM_MODULE=fcitx, Qt silently falls back to the X11
 # dead-key compose context and Chinese (fcitx5) input is impossible.
@@ -40,39 +54,44 @@ def _ensureImeContext() -> None:
 
 _ensureImeContext()
 
-from PyQt6.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QVBoxLayout, QWidget
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QCloseEvent
-from fastapi.responses import FileResponse
 
-from agent.providers.ModelLoader import loadModel
-from agent.providers.LLMClient import LLMClient
-from agent.sessions.SessionManager import SessionManager
-from agent.context.ContextBuilder import ContextBuilder
-from agent.context.RuntimeConfig import RuntimeConfig
-from agent.context.TokenEstimator import TokenEstimator
-from agent.context.Summarizer import Summarizer
-from agent.context.CompactionManager import CompactionManager
-from agent.tools.ToolRegistry import ToolRegistry
-from agent.tools.ToolExecutor import ToolExecutor
 from agent.runtime.AgentRuntime import AgentRuntime
+from agent.sessions.SessionManager import SessionManager
+
+HOST = "127.0.0.1"
+PORT = 8000
 
 
-GATEWAY_HOST = "127.0.0.1"
-GATEWAY_PORT = 8765
-FRONTEND_PATH = Path(__file__).parent / "index.html"
+def isPortInUse(host: str, port: int, timeout: float = 0.5) -> bool:
+    """Return True if a process is already listening on host:port."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        # connect_ex returns 0 on a successful connect -> something is there.
+        return sock.connect_ex((host, port)) == 0
+    finally:
+        sock.close()
 
 
-def buildAgentRuntime() -> tuple[AgentRuntime, SessionManager]:
-    """Build the AgentRuntime via the shared runtime bridge (app.runtime).
+def waitForServer(host: str, port: int, timeout: float = 10.0) -> bool:
+    """Block until something answers on host:port, or timeout elapses."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if isPortInUse(host, port, timeout=0.2):
+            return True
+        time.sleep(0.1)
+    return False
 
-    The desktop app reuses the same singletons as the webserver so tools,
-    approval manager, download registry, scheduler, etc. are shared.
-    """
-    from app.runtime import buildRuntime, getRuntime, getSessionManager
-    buildRuntime()
-    return getRuntime(), getSessionManager()
+
+def serveWebServer(agent_runtime: AgentRuntime, session_manager: SessionManager) -> None:
+    """Build the shared WebServer app and run uvicorn (blocking; call in a thread)."""
+    from app.webserver.server import createWebServerApp
+    app = createWebServerApp(session_manager, agent_runtime, dev=False)
+    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
 
 
 class DesktopApp(QMainWindow):
@@ -88,9 +107,7 @@ class DesktopApp(QMainWindow):
         # (composition) events to widgets that accept focus strongly.
         self._webview.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, True)
         self._webview.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-        url = f"http://{GATEWAY_HOST}:{GATEWAY_PORT}/ui"
-        self._webview.setUrl(QUrl(url))
+        self._webview.setUrl(QUrl(f"http://{HOST}:{PORT}/"))
 
         layout: QVBoxLayout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
@@ -105,32 +122,52 @@ class DesktopApp(QMainWindow):
         event.accept()
 
 
-def serveGateway(
-    agent_runtime: AgentRuntime,
-    session_manager: SessionManager,
-) -> None:
-    """Run the Gateway in a background thread."""
-    from app.runtime import buildGatewayApp
-    app = buildGatewayApp(session_manager, agent_runtime)
-
-    @app.get("/ui")
-    async def ui() -> FileResponse:
-        return FileResponse(str(FRONTEND_PATH), media_type="text/html")
-
-    uvicorn.run(app, host=GATEWAY_HOST, port=GATEWAY_PORT, log_level="warning")
-
-
 def main() -> None:
-    agent_runtime, session_manager = buildAgentRuntime()
+    qt_app: QApplication = QApplication(sys.argv)
 
-    gw_thread: threading.Thread = threading.Thread(
-        target=serveGateway,
+    # 1. Port occupancy check - refuse to stomp on a running WebServer.
+    if isPortInUse(HOST, PORT):
+        QMessageBox.warning(
+            None,
+            "SJTUClaw Desktop",
+            f"端口 {PORT} 已被占用。\n可能已有 WebServer 在运行，请先关闭占用该端口的进程后重试。",
+        )
+        sys.exit(1)
+
+    # 2. Build the shared Runtime. Config/init errors surface as a dialog
+    #    instead of a raw traceback.
+    from app.runtime import buildRuntime, getRuntime, getSessionManager
+    try:
+        buildRuntime()
+    except Exception as exc:
+        QMessageBox.critical(
+            None,
+            "SJTUClaw Desktop 启动失败",
+            f"初始化 Runtime 失败：\n{exc}",
+        )
+        sys.exit(1)
+
+    agent_runtime: AgentRuntime = getRuntime()
+    session_manager: SessionManager = getSessionManager()
+
+    # 3. Start the WebServer in a background daemon thread.
+    server_thread: threading.Thread = threading.Thread(
+        target=serveWebServer,
         args=(agent_runtime, session_manager),
         daemon=True,
     )
-    gw_thread.start()
+    server_thread.start()
 
-    qt_app: QApplication = QApplication(sys.argv)
+    # 4. Wait until the server is accepting connections before loading the page.
+    if not waitForServer(HOST, PORT, timeout=10.0):
+        QMessageBox.warning(
+            None,
+            "SJTUClaw Desktop",
+            f"WebServer 未能在端口 {PORT} 上启动，请检查日志后重试。",
+        )
+        sys.exit(1)
+
+    # 5. Show the WebGUI.
     window: DesktopApp = DesktopApp(session_manager)
     window.show()
     sys.exit(qt_app.exec())
