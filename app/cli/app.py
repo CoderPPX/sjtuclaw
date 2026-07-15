@@ -7,7 +7,7 @@ commands via the Runtime CommandRegistry; approvals via ApprovalManager
 (interactive=False, so approvals arrive as events the TUI renders).
 
 Layout (Claude Code / Codex style - single column):
-  Header  · Conversation · CommandPalette (popup) · Input · Footer
+  Header (brand · provider · session) · Conversation · [palette] · Status | Input
 """
 
 from __future__ import annotations
@@ -20,10 +20,10 @@ from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Horizontal
+from textual.containers import Container, Horizontal, Vertical
 from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Header, Input, Static
+from textual.widgets import Button, Input, Static
 
 from agent.runtime.StreamEvents import (
     ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AssistantDeltaEvent,
@@ -32,6 +32,7 @@ from agent.runtime.StreamEvents import (
 from app.cli.widgets import (
     CommandPalette, ConversationLog, InputBar, EMBER, MUTED, PANEL, PAPER, PETROL,
 )
+
 
 
 # ── Runtime → UI messages (posted from the runStream worker thread) ─────────
@@ -159,16 +160,20 @@ Screen {{
 }}
 #header .meta {{ color: {MUTED}; }}
 #conversation {{ padding: 0 1; }}
-#palette {{
-    dock: bottom; background: {PANEL}; border-top: solid {PETROL};
-    padding: 0 1; height: 5;
+#bottom-stack {{
+    dock: bottom; background: {PANEL}; border-top: solid #1f2630;
 }}
-#input-bar {{
-    dock: bottom; background: {PANEL}; height: 3; padding: 0 1;
-    border-top: solid #1f2630;
+#palette {{
+    background: #0d1219; border-bottom: solid #1f2630;
+    padding: 0 1; height: auto; max-height: 8; display: none;
+}}
+#bottom-row {{ height: 3; }}
+#status {{
+    width: 22; padding: 1 1; color: {MUTED};
+    border-right: solid #1f2630;
 }}
 #prompt-glyph {{ width: 2; color: {PETROL}; padding: 1 0 0 0; }}
-#msg-input {{ border: none; background: #0a0e14; }}
+#msg-input {{ border: none; background: {PANEL}; }}
 #msg-input:focus {{ border: none; }}
 #approval-modal {{
     align: center middle; width: 70; height: auto; max-height: 80%;
@@ -217,15 +222,22 @@ class SjtuclawApp(App):
     # ── layout ──────────────────────────────────────────────────────────
 
     def compose(self) -> ComposeResult:
+        # Header (top) · Conversation (fills) · [palette + status|input] (bottom)
         yield Static(self._header_text(), id="header")
         yield ConversationLog(id="conversation")
-        yield CommandPalette(id="palette")
-        yield InputBar(id="input-bar")
-        yield Footer()
+        yield Vertical(
+            CommandPalette(id="palette"),
+            Horizontal(
+                Static("idle", id="status"),
+                InputBar(id="input-bar"),
+                id="bottom-row",
+            ),
+            id="bottom-stack",
+        )
 
     def on_mount(self) -> None:
         self._refresh_header()
-        self.palette.hide()  # show the idle hint
+        self._refresh_status()
         self.query_one("#msg-input", Input).focus()
         self.conversation.add_system(
             f"SJTUClaw CLI ready. workspace={self.workspace}  model={self.model_name}\n"
@@ -245,15 +257,25 @@ class SjtuclawApp(App):
     def input_bar(self) -> InputBar:
         return self.query_one("#input-bar", InputBar)
 
+    def _session_title(self) -> str:
+        if not self.session_id:
+            return "-"
+        session = self.session_manager.loadOrGet(self.session_id)
+        return session.title if session else "-"
+
     def _header_text(self) -> str:
-        mode = self.approval_manager.permission_mode
-        sid = self.session_id[:8] if self.session_id else "-"
-        return (f"🦞 SJTUClaw  {self.model_name}  "
-                f"session:{sid}  [{mode}]  {self._status}")
+        return (f"🦞 SJTUClaw   Provider: {self.model_name}   "
+                f"Session: {self._session_title()}")
 
     def _refresh_header(self) -> None:
         try:
             self.query_one("#header", Static).update(self._header_text())
+        except Exception:
+            pass
+
+    def _refresh_status(self) -> None:
+        try:
+            self.query_one("#status", Static).update(self._status)
         except Exception:
             pass
 
@@ -264,7 +286,7 @@ class SjtuclawApp(App):
             return
         self._chat_running = True
         self._status = "streaming"
-        self._refresh_header()
+        self._refresh_status()
         try:
             self.query_one("#msg-input", Input).disabled = True
         except Exception:
@@ -318,14 +340,14 @@ class SjtuclawApp(App):
 
     def on_status_msg(self, msg: StatusMsg) -> None:
         self._status = msg.status.lower()
-        self._refresh_header()
+        self._refresh_status()
 
     def on_auto_approved_msg(self, msg: AutoApprovedMsg) -> None:
         self.conversation.add_system(f"✓ auto-approved {msg.tool_name}: {msg.reason}")
 
     def on_approval_required_msg(self, msg: ApprovalRequiredMsg) -> None:
         self._status = "approval"
-        self._refresh_header()
+        self._refresh_status()
         self.push_screen(ApprovalModal(
             msg.approval_id, msg.tool_name, msg.arguments, msg.risk_hint,
             self._resolve_approval,
@@ -342,7 +364,7 @@ class SjtuclawApp(App):
     def on_chat_finished_msg(self, msg: ChatFinishedMsg) -> None:
         self._chat_running = False
         self._status = "idle"
-        self._refresh_header()
+        self._refresh_status()
         try:
             self.query_one("#msg-input", Input).disabled = False
             self.query_one("#msg-input", Input).focus()

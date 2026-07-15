@@ -119,15 +119,15 @@ class InputBar(Horizontal):
 
 
 class CommandPalette(Static):
-    """A filtered completion list. Always visible (a dim hint when idle) to
-    avoid display-toggle rendering issues. The App drives up/down/tab via
-    priority bindings while the Input keeps focus."""
+    """A filtered completion list. Hidden when idle, shown while typing ``/``.
+    The App drives up/down/tab via priority bindings while the Input keeps focus."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(" ", *args, **kwargs)
+        super().__init__("", *args, **kwargs)
         self._items: list[dict[str, Any]] = []
         self._replace_from: int = 0
         self._selected: int = 0
+        self.styles.display = "none"
 
     def set_items(self, items: list[dict[str, Any]], replace_from: int) -> None:
         self._items = items
@@ -137,7 +137,8 @@ class CommandPalette(Static):
 
     def hide(self) -> None:
         self._items = []
-        self.update(Text("  type / for commands · Tab to complete", style="#3a4754"))
+        self.styles.display = "none"
+        self.update("")
 
     def visible(self) -> bool:
         return bool(self._items)
@@ -157,11 +158,9 @@ class CommandPalette(Static):
 
     def _refresh(self) -> None:
         if not self._items:
-            self.update(" ")
+            self.styles.display = "none"
             return
-        # Plain markup string (robust against None-visual render issues that
-        # Text.assemble triggered during reactive updates). The ▸ marks the
-        # selected row; colour via Textual markup.
+        self.styles.display = "block"
         lines: list[str] = []
         for i, it in enumerate(self._items):
             mark = "▸" if i == self._selected else " "
