@@ -225,16 +225,17 @@ class ExitCommandTest(unittest.TestCase):
         self.reg = CommandRegistry()
         self.reg.registerAll(buildExitCommand())
 
-    def test_exit_returns_result(self):
+    def test_exit_returns_intent(self):
+        # /exit emits an ExitIntent for the frontend to fulfill (CLI quits;
+        # web shows a close message). It is NOT a server-side result.
         o = self.reg.dispatch("/exit")
-        self.assertEqual(o.kind, "result")
-        self.assertEqual(o.result["title"], "Exit")
-        self.assertTrue(o.result["lines"])
+        self.assertEqual(o.kind, "intent")
+        self.assertEqual(o.intent.kind, "exit")
 
     def test_exit_no_side_effect(self):
-        # /exit must not raise or produce an intent; it's a no-op result.
+        # /exit must not raise; it only emits an intent (no server action).
         o = self.reg.dispatch("/exit")
-        self.assertNotEqual(o.kind, "intent")
+        self.assertEqual(o.kind, "intent")
 
 
 # ── Subcommand completion ────────────────────────────────────────────────────
@@ -301,7 +302,8 @@ class CommandRouterFamiliesTest(unittest.TestCase):
 
     def test_exit_via_router(self):
         r = self.client.post("/commands/dispatch", json={"input": "/exit"})
-        self.assertEqual(r.json()["kind"], "result")
+        self.assertEqual(r.json()["kind"], "intent")
+        self.assertEqual(r.json()["intent"]["kind"], "exit")
 
 
 if __name__ == "__main__":

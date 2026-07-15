@@ -197,15 +197,17 @@ class ListSessionsIntent(CommandIntent):
 
 
 class SwitchSessionIntent(CommandIntent):
-    """``/session switch <sessionId>`` -> frontend loads that session."""
+    """``/session switch <name>`` -> resolve the name (or id) to a session and
+    switch to it. Resolution happens server-side in IntentExecutor (it has the
+    SessionManager); the fulfilled result carries the resolved session_id."""
 
     kind = "switch_session"
 
-    def __init__(self, session_id: str) -> None:
-        self.session_id = session_id
+    def __init__(self, selector: str) -> None:
+        self.selector = selector
 
     def toDict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "session_id": self.session_id}
+        return {"kind": self.kind, "selector": self.selector}
 
 
 class RenameSessionIntent(CommandIntent):
@@ -244,6 +246,16 @@ class SetPermissionModeIntent(CommandIntent):
 
     def toDict(self) -> dict[str, Any]:
         return {"kind": self.kind, "mode": self.mode}
+
+
+class ExitIntent(CommandIntent):
+    """``/exit`` -> the frontend exits. CLI quits the app; web shows a
+    'close the tab' message (a web tab cannot/should not exit the server)."""
+
+    kind = "exit"
+
+    def toDict(self) -> dict[str, Any]:
+        return {"kind": self.kind}
 
 
 class SkillRunIntent(CommandIntent):

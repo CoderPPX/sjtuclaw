@@ -31,6 +31,24 @@ class IntentExecutor:
     def canFulfill(self, intent_kind: str) -> bool:
         return intent_kind in self._FULFILLABLE
 
+    def _resolveSession(self, selector: str):
+        """Resolve a session selector (id or title) to a Session, or None.
+
+        Tries exact id match first, then exact title match. If multiple
+        sessions share the title, returns the most recently updated one.
+        """
+        try:
+            sessions = self._sm.list()
+        except Exception:
+            return None
+        for s in sessions:
+            if s.session_id == selector:
+                return s
+        matches = [s for s in sessions if s.title == selector]
+        if matches:
+            return sorted(matches, key=lambda s: s.updated_at, reverse=True)[0]
+        return None
+
     def fulfill(self, intent: CommandIntent) -> CommandOutcome:
         k = intent.kind
         if k == "list_sessions":
@@ -39,12 +57,16 @@ class IntentExecutor:
                 "intent_kind": k, "title": "Sessions", "lines": ["Session list refreshed."],
             })
         if k == "switch_session":
-            session = self._sm.loadOrGet(intent.session_id)
+            session = self._resolveSession(intent.selector)
             if session is None:
-                return CommandOutcome(kind="error", message=f"Session not found: {intent.session_id}")
+                return CommandOutcome(
+                    kind="error",
+                    message=f"No session matching '{intent.selector}'. "
+                    f"Use /session list to see names.",
+                )
             return CommandOutcome(kind="result", result={
                 "intent_kind": k, "session_id": session.session_id,
-                "title": "Switched session", "lines": [session.session_id],
+                "title": "Switched session", "lines": [session.title, session.session_id],
             })
         if k == "rename_session":
             if not self._sm.rename(intent.session_id, intent.title):

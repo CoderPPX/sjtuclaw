@@ -1581,6 +1581,12 @@ function App() {
           send(it.task, it.skill_name);
           return;  // textarea already cleared; send owns the stream
         }
+        if (it.kind === "exit") {
+          // A web tab can't/shouldn't exit the server; tell the user to close it.
+          flash("/exit is a CLI command. Close this tab to leave.");
+          restore();
+          return;
+        }
         try {
           if (it.kind === "create_session") {
             if (it.workspace) { await createSession(it.workspace, it.name); }
