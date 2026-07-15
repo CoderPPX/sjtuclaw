@@ -136,10 +136,12 @@ class CommandRegistryTest(unittest.TestCase):
     def test_dispatch_session_switch(self):
         o = self.reg.dispatch("/session switch abc123")
         self.assertEqual(o.intent.kind, "switch_session")
-        self.assertEqual(o.intent.session_id, "abc123")
+        self.assertEqual(o.intent.selector, "abc123")
 
     def test_dispatch_session_rename_quoted(self):
-        o = self.reg.dispatch('/session rename abc123 "My Title"')
+        # /session rename <new-name> renames the CURRENT session (session_id
+        # comes from the caller, not a positional arg).
+        o = self.reg.dispatch('/session rename "My Title"', session_id="abc123")
         self.assertEqual(o.intent.kind, "rename_session")
         self.assertEqual(o.intent.session_id, "abc123")
         self.assertEqual(o.intent.title, "My Title")

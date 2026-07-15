@@ -7,8 +7,8 @@ endpoints (no duplicate session-creation logic):
 
   /session new [--workspace P] [--name T]   -> CreateSessionIntent
   /session list                             -> ListSessionsIntent
-  /session switch <sessionId>               -> SwitchSessionIntent
-  /session rename <sessionId> <title>       -> RenameSessionIntent
+  /session switch <name>                    -> SwitchSessionIntent (name or id)
+  /session rename <new-name>                -> RenameSessionIntent (current)
   /session delete <sessionId>               -> DeleteSessionIntent
 """
 
@@ -38,16 +38,19 @@ def _resolveList(parsed) -> CommandOutcome:
 
 def _resolveSwitch(parsed) -> CommandOutcome:
     if not parsed.positional:
-        return CommandOutcome(kind="error", message="Usage: /session switch <sessionId>")
+        return CommandOutcome(kind="error", message="Usage: /session switch <session-name>")
+    # The selector is resolved (name -> id) server-side by IntentExecutor.
     return CommandOutcome(kind="intent", intent=SwitchSessionIntent(parsed.positional[0]))
 
 
 def _resolveRename(parsed) -> CommandOutcome:
-    if len(parsed.positional) < 2:
-        return CommandOutcome(kind="error", message="Usage: /session rename <sessionId> <title>")
+    if not parsed.positional:
+        return CommandOutcome(kind="error", message="Usage: /session rename <new-name>")
+    # parsed.session_id is the caller's current session (set by dispatch) -
+    # /session rename renames the CURRENT session, not an arbitrary id.
     return CommandOutcome(
         kind="intent",
-        intent=RenameSessionIntent(parsed.positional[0], parsed.positional[1]),
+        intent=RenameSessionIntent(parsed.session_id, parsed.positional[0]),
     )
 
 
@@ -57,8 +60,15 @@ def _resolveDelete(parsed) -> CommandOutcome:
     return CommandOutcome(kind="intent", intent=DeleteSessionIntent(parsed.positional[0]))
 
 
-def buildSessionCommands(path_completer: PathCompleter) -> list[SlashCommand]:
-    """Build the five /session commands. ``path_completer`` backs --workspace."""
+def buildSessionCommands(
+    path_completer: PathCompleter,
+    session_completer=None,
+) -> list[SlashCommand]:
+    """Build the five /session commands.
+
+    ``path_completer`` backs ``--workspace``; ``session_completer`` backs
+    ``/session switch <name>`` (lists session titles).
+    """
     return [
         SlashCommand(
             name="session new",
@@ -84,16 +94,19 @@ def buildSessionCommands(path_completer: PathCompleter) -> list[SlashCommand]:
         ),
         SlashCommand(
             name="session switch",
-            description="Switch to a session by its id.",
-            params=[CommandParam(name="sessionId", flag="", type="string", description="Session id.")],
+            description="Switch to a session by its name (or id).",
+            params=[CommandParam(
+                name="name", flag="", type="string",
+                description="Session name (or id) to switch to.",
+                completer=session_completer,
+            )],
             resolve=_resolveSwitch,
         ),
         SlashCommand(
             name="session rename",
-            description="Rename a session.",
+            description="Rename the current session.",
             params=[
-                CommandParam(name="sessionId", flag="", type="string", description="Session id."),
-                CommandParam(name="title", flag="", type="string", description="New title (quote if it has spaces)."),
+                CommandParam(name="new_name", flag="", type="string", description="New session title (quote if it has spaces)."),
             ],
             resolve=_resolveRename,
         ),

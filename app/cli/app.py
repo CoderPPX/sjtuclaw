@@ -442,6 +442,11 @@ class SjtuclawApp(App):
     def _fulfill_intent(self, intent) -> None:
         k = intent.kind
 
+        if k == "exit":
+            # /exit in the CLI quits the app (in the web UI it's a no-op message).
+            self.exit()
+            return
+
         if k == "create_session":
             ws = getattr(intent, "workspace", None) or os.getcwd()
             name = getattr(intent, "name", None) or "CLI"

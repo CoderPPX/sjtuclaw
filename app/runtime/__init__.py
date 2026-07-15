@@ -183,7 +183,9 @@ def buildRuntime(interactive: bool = False) -> None:
     # Let ContextBuilder list + inline the session's attachments (AttachmentService).
     cb.setAttachmentService(_attachment_index)
     _command_registry = CommandRegistry()
-    _command_registry.registerAll(buildSessionCommands(path_completer))
+    from app.runtime.commands.Completer import SessionNameCompleter
+    session_completer = SessionNameCompleter(_session_manager)
+    _command_registry.registerAll(buildSessionCommands(path_completer, session_completer))
     _command_registry.registerAll(buildMemoryCommands(_memory_store))
     _command_registry.registerAll(buildCompactCommands(_session_manager, cm))
     _command_registry.registerAll(buildSkillCommands(_skill_registry, _runtime.usageTracker()))

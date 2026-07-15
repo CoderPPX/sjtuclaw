@@ -48,6 +48,12 @@ class IntentExecutorTest(unittest.TestCase):
         self.assertEqual(o.result["intent_kind"], "switch_session")
         self.assertEqual(o.result["session_id"], self.sid)
 
+    def test_fulfill_switch_by_name(self):
+        # /session switch <name> resolves the title to a session id.
+        o = self.exe.fulfill(SwitchSessionIntent("T"))  # "T" is the session title
+        self.assertEqual(o.kind, "result")
+        self.assertEqual(o.result["session_id"], self.sid)
+
     def test_fulfill_switch_unknown(self):
         self.assertEqual(self.exe.fulfill(SwitchSessionIntent("nope")).kind, "error")
 

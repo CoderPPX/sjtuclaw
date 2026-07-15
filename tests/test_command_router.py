@@ -78,7 +78,7 @@ class CommandRouterTest(unittest.TestCase):
         r = self.client.post("/commands/dispatch", json={"input": "/session switch abc"})
         body = r.json()
         self.assertEqual(body["intent"]["kind"], "switch_session")
-        self.assertEqual(body["intent"]["session_id"], "abc")
+        self.assertEqual(body["intent"]["selector"], "abc")
 
     def test_dispatch_error_unknown(self):
         r = self.client.post("/commands/dispatch", json={"input": "/foobar"})
