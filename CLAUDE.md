@@ -44,3 +44,13 @@
 - 如果某个 Step 与之前的模块接口有冲突，请按照 `roadmap.md` 中给出的修正方案处理（如果提供了该文件）。
 - 每次执行命令前先确认当前工作目录是项目根目录。
 - 你拥有创建文件和执行 `pip install` 等命令的权限，但不要做多余的事情。
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+Rules:
+- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
