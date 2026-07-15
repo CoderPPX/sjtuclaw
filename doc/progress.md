@@ -1377,3 +1377,38 @@ Scheduler 核心引擎（`agent/scheduler/`）此前已实现并在 `buildRuntim
 - 定时任务走 `agent_runtime.run()`（unattended）：写/shell 工具按 approval 语义 fail-fast，需预先配 allow 规则或 `accept_edits`/`full` 模式才能在定时任务里执行写操作（§8.6/§9.4 unattended 语义）。
 - 一次性任务触发后 `enabled=False`、status 保留终态（completed/failed），列表中可见但不再触发。
 - 停机期间错过的触发**不补执行**（下次到点再触发），符合 §7.2 允许的实现者自定边界。
+
+---
+
+## Textual CLI 重写（app/cli，仿 Claude Code / Codex CLI）（2026-07-15）
+
+### 背景
+原 `app/cli/main.py` 是 stdlib 最小 REPL（Phase 1 审批工作的产物）。本次用 **Textual** 重写为完整 TUI，界面模仿 Claude Code / Codex CLI（单列对话 + 命令补全 + 内联工具卡片 + 审批弹窗），并支持**所有 slash command（含补全）**。设计沿用 frontend-design skill：调色板与 WebGUI 同源（petrol/ember/ink）、IBM Plex Mono、签名元素为「带 petrol 左边线的工具调用卡片」。
+
+### 所做工作
+- **`app/cli/widgets.py`**：`ConversationLog`（VerticalScroll，每条消息一个 Static：user/assistant 流式/ToolCall 卡片/ToolResult 卡片/system/error）、`AssistantBubble`（逐 delta 累积流式渲染）、`InputBar`（Input + 提示符）、`CommandPalette`（Static，实时过滤补全列表，App 用 priority binding 驱动 up/down/tab）。
+- **`app/cli/app.py`**：`SjtuclawApp(App)`，内联 CSS（设计 token），compose = Header / Conversation / CommandPalette / InputBar / Footer。`runStream` 跑在 `@work(thread=True)`，事件经自定义 Message 投递到 UI 线程渲染。`on_input_changed` 经 `call_after_refresh` 刷新补全（避免 reactive 回调内重入布局）。审批经 `ApprovalModal(ModalScreen)`（y 批准 / n·Esc 拒绝），调 `ApprovalManager.approve/reject`。命令经 `CommandRegistry.dispatch` + `IntentExecutor`；`create_session`（默认 cwd）/`skill_run`（作为带 skill 的 chat）由 TUI 兜底。快捷键 Ctrl+N/L/C、F1。
+- **`app/cli/__main__.py`**：`--workspace`（默认 cwd）、`buildRuntime(interactive=False)`（审批走事件而非 input()）、创建 session、运行 app。
+- **设计取舍**：单列布局（仿 Claude/Codex，非 prompts/cli.md 的侧栏式）；`interactive=False` 让审批作为事件由 TUI 渲染（而非阻塞 input()）。
+
+### 调试中踩的坑（记录）
+- `CommandPalette._render` 方法名与 Textual `Widget._render` 冲突，覆盖后返回 None 导致 `'NoneType' object has no attribute 'render_strips'` -> 重命名为 `_refresh`。
+- `self._running` 与 Textual `App._running`（app 运行标志）冲突，启动即 True 导致 `on_input_submitted` 被跳过 -> 重命名为 `self._chat_running`。
+- 在 Input reactive 回调内直接 `update()` 补全面板触发 None-visual 重入 -> 用 `call_after_refresh` 延迟。
+- 给补全面板固定 `height: 5`（非 auto），避免内容变化引发整屏重排。
+
+### 验证
+- Headless `run_test` 冒烟（Textual 测试框架）：挂载；`/` 列出全部 16 命令；`/ses`、`/session `、`/memory ` 子命令补全正确；Tab 接受补全（`/mem` -> `/memory add `）；`/memory list` dispatch 落地（对话新增结果）；`/approval full` 切 mode 成功；F1 帮助；未知命令不崩溃。
+- `python -m app.cli --help` 正常。
+- `python -m unittest discover tests`：**226 测试全过**，无回归。
+
+### 修改文件
+- 新增：`app/cli/app.py`、`app/cli/widgets.py`、`app/cli/__main__.py`（重写）；`app/cli/__init__.py`（空）。
+- 删除：旧 `app/cli/main.py`（stdlib REPL，被取代）。
+- `doc/progress.md`。
+
+### 注意事项
+- CLI 仍 `buildRuntime(interactive=False)` 启动 scheduler；若与 webserver 同时运行会双 host（pre-existing，见 scheduler 接入说明）。CLI 独立运行时自含 scheduler。
+- 审批 reject 目前用固定原因 `"rejected by user"`（WebGUI 有原因输入框，CLI v1 简化）。
+- assistant 消息按纯文本流式渲染（未做 Markdown 解析）；工具卡片用 Rich Panel。
+- 无 `/scheduler` 命令（scheduler 管理仍走 webserver `/tasks` 或 Python API）。
