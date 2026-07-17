@@ -1,0 +1,13 @@
+{
+  "name": "sjtuclaw",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SJTUClaw - a minimal AI Agent Runtime (course project).",
+  "scripts": {
+    "build:webgui": "bash scripts/build-webgui.sh",
+    "watch:webgui": "bash scripts/build-webgui.sh --watch"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1"
+  }
+}

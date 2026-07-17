@@ -1412,3 +1412,47 @@ Scheduler 核心引擎（`agent/scheduler/`）此前已实现并在 `buildRuntim
 - 审批 reject 目前用固定原因 `"rejected by user"`（WebGUI 有原因输入框，CLI v1 简化）。
 - assistant 消息按纯文本流式渲染（未做 Markdown 解析）；工具卡片用 Rich Panel。
 - 无 `/scheduler` 命令（scheduler 管理仍走 webserver `/tasks` 或 Python API）。
+
+## WebGUI 构建迁移：移除运行时 Babel，改用 esbuild + 本地字体
+
+### 背景
+WebGUI (`app/webgui/index.html`) 此前用 `@babel/standalone` 在浏览器里**运行时转译**整段 JSX（约 130KB），首屏需先下载 Babel 编译器（~400KB）再编译，白屏明显；同时 Google Fonts CDN (`fonts.googleapis.com`/`fonts.gstatic.com`) 在部分网络下不可达，字体加载阻塞渲染。
+
+### 改动
+- **JSX 改为构建时编译**：抽出 `<script type="text/babel">` 内容为 `app/webgui/app.jsx`（1394 行，无 import，仍使用全局 `React`/`ReactDOM`/`marked`）。新增 `scripts/build-webgui.sh`，用本地 `esbuild`（devDependency）以 classic JSX transform 编译为 `app/webgui/app.js`（minify + sourcemap，52KB）。`index.html` 改为 `<script src="/static/app.js">`。
+  - 一次性构建耗时 ~12ms（对比运行时 Babel 每次打开页面都编译）。
+  - 支持 `--watch`：`./scripts/build-webgui.sh --watch` 修改即重编。
+- **字体本地化**：新增 `scripts/fetch-fonts.py`，从 jsDelivr 的 `@fontsource` 包下载 IBM Plex Sans/Mono/Serif 的 latin 子集 woff2（11 个文件，236KB）到 `app/webgui/fonts/`，生成 `app/webgui/fonts.css`。`index.html` 用 `<link rel="stylesheet" href="/static/fonts.css">` 替换 Google Fonts 三行 link。CJK/符号字形仍走 CSS 字体栈回退到系统字体。
+  - 注：`fonts.gstatic.com` 在本机被拒连（Connection refused），故改用可达的 jsDelivr 源。
+- **package.json**：新增，仅 `esbuild` 一个 devDependency；提供 `npm run build:webgui` / `watch:webgui`。`npm prune` 清理了 `npm init` 残留的无关依赖。
+- `.gitignore`：新增 `app/webgui/*.map`（sourcemap 产物）；`app.js` 提交入库以支持克隆即运行。
+
+### 验证
+- `node --check app/webgui/app.js` 通过；输出含 356 个 `React.createElement`、0 个 `jsx-runtime`、0 处残留 JSX。
+- 启动 `python -m app.webserver --port 8799`：`/health` 200；`/static/app.js` 200 (51996b, text/javascript)；`/static/fonts.css` 200 (2043b, text/css)；`/static/fonts/ibm-plex-sans-latin-400-normal.woff2` 200 (22588b, font/woff2)；首页引用 `/static/app.js`、`/static/fonts.css`，无 babel、无 Google Fonts。
+- `index.html` 由 2023 行降至 625 行。
+
+### 修改文件
+- 新增：`app/webgui/app.jsx`、`app/webgui/app.js`、`app/webgui/fonts.css`、`app/webgui/fonts/`、`scripts/build-webgui.sh`、`scripts/fetch-fonts.py`、`package.json`、`package-lock.json`。
+- 修改：`app/webgui/index.html`（移除 babel 与 Google Fonts，改引用本地 app.js/fonts.css）、`.gitignore`、`doc/progress.md`。
+
+### 注意事项
+- 修改 `app/webgui/app.jsx` 后需运行 `./scripts/build-webgui.sh`（或 `--watch`）重新生成 `app.js`；`app.js` 为提交产物，esbuild 输出确定性，无源码改动时重编不产生 diff。
+- 首次开发需 `npm install` 安装 esbuild；仅运行（不改 JSX）无需 npm。
+
+## 修复：esbuild 暴露的 TDZ（`Cannot access 'S' before initialization`）
+
+### 现象
+切到 esbuild 构建后，WebGUI 首屏报 `ReferenceError: Cannot access 'S' before initialization`（`S` 是 minify 后的变量名），App 不渲染。
+
+### 根因
+`App` 中 `loadPermissions`/`openHistory`/`openTasks`/`createTask`/`cancelTask`/`toggleTaskRuns` 等 `useCallback` 的依赖数组里有 `[api]`，而 `const api = useCallback(...)` 定义在它们**之后**。`const` 有 TDZ，首次渲染求值 `[api]` 时 `api` 尚未初始化 -> 报错。
+此前 `@babel/standalone` 把 `const` 降级为 `var`（hoisted、无 TDZ），掩盖了这个前向引用；esbuild 保留 `const`，问题暴露。
+
+### 修复
+将 `const api = useCallback(...)`（无依赖，可安全上移）提到 `loadPermissions` 之前。`app/webgui/app.jsx`。
+写脚本对全部 `useCallback` 依赖数组做了静态审计（括号配平解析，处理单行/多行），确认无其它前向引用；`useEffect` 依赖亦无前向引用。
+
+### 验证
+- `node --check app.js` 通过；依赖审计输出 `OK`。
+- Headless Chrome（`--headless=new --dump-dom`）加载页面：`#root` 渲染长度 1197，含 `sidebar`/`Start a Session`/`hero-mark`，chrome 日志无 `ReferenceError`。
