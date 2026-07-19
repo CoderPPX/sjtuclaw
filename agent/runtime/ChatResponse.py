@@ -6,12 +6,21 @@ from agent.tools.ToolCall import ToolCall
 
 
 @dataclass
+class GeneratedImage:
+    """A model-generated image (M3). Either raw bytes or a URL."""
+    mime_type: str = "image/png"
+    data: bytes | None = None
+    url: str | None = None
+
+
+@dataclass
 class ChatResponse:
     """Provider-agnostic response from an LLM call."""
 
     assistant_message: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     stop_reason: str = "end_turn"  # end_turn, stop, max_tokens, tool_use
+    images: list[GeneratedImage] = field(default_factory=list)
 
 
 @dataclass
@@ -32,3 +41,4 @@ class StreamDelta:
     tool_name: str = ""
     arguments: dict[str, Any] = field(default_factory=dict)
     stop_reason: str = "end_turn"
+    image: GeneratedImage | None = None

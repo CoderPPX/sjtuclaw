@@ -198,6 +198,53 @@ class LLMClient:
         except Exception as e:
             raise LLMError(f"LLM stream failed: {e}")
 
+    def visionMarkdown(
+        self,
+        image: bytes,
+        prompt: str,
+        mime: str,
+        max_tokens: int | None = None,
+    ) -> str:
+        """OCR/understand an image via the configured vision model (plan §4.5/4.6).
+
+        Anthropic uses messages.stream() and aggregates text_stream (streaming
+        avoids the SDK's 10-minute non-stream check). OpenAI-compatible uses an
+        image_url data URL. Returns the full Markdown string.
+        """
+        import base64 as _b64
+        b64 = _b64.b64encode(image).decode("ascii")
+        try:
+            if self._config.type == "anthropic":
+                mt = max_tokens or self._config.max_tokens
+                with self._client.messages.stream(
+                    model=self._config.model,
+                    max_tokens=mt,
+                    messages=[{"role": "user", "content": [
+                        {"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}},
+                        {"type": "text", "text": prompt},
+                    ]}],
+                ) as stream:
+                    parts: list[str] = []
+                    for text in stream.text_stream:
+                        if text:
+                            parts.append(text)
+                    return "".join(parts)
+            elif self._config.type == "openai":
+                resp = self._client.chat.completions.create(
+                    model=self._config.model,
+                    messages=[{"role": "user", "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                    ]}],
+                )
+                return resp.choices[0].message.content or ""
+            else:
+                raise LLMError(f"Unsupported provider type: {self._config.type}")
+        except LLMError:
+            raise
+        except Exception as e:
+            raise LLMError(f"visionMarkdown failed: {e}") from e
+
     # Backward compatibility: old chat() that takes list[dict]
     def chatDict(self, messages: list[dict[str, Any]]) -> str:
         """Legacy method: accepts dict messages, returns text.

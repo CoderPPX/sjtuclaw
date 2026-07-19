@@ -1,13 +1,44 @@
+import base64
 import json
 from typing import Any, Iterator
 
 from openai.types.chat import ChatCompletion
 
 from agent.providers.ProviderAdapter import ProviderAdapter
-from agent.runtime.Messages import BaseMessage, ToolCallMessage, ToolResultMessage
-from agent.runtime.ChatResponse import ChatResponse, StreamDelta
+from agent.runtime.Messages import BaseMessage, ToolCallMessage, ToolResultMessage, UserMessage
+from agent.runtime.ChatResponse import ChatResponse, GeneratedImage, StreamDelta
 from agent.tools.ToolDefinition import ToolDefinition
 from agent.tools.ToolCall import ToolCall
+
+
+def _imgField(img: Any, name: str) -> Any:
+    if isinstance(img, dict):
+        return img.get(name)
+    return getattr(img, name, None)
+
+
+def _extractImages(raw: Any) -> list[GeneratedImage]:
+    """Extract generated images from an OpenAI-compatible response field.
+
+    Handles ``message.images`` (list of {b64_json,url,mime_type}) as emitted by
+    some image-generation chat models. Markdown image refs in ``content`` are
+    rendered directly by the frontend (M1) and need no extraction here.
+    """
+    images: list[GeneratedImage] = []
+    if not raw:
+        return images
+    for img in raw:
+        b64 = _imgField(img, "b64_json")
+        url = _imgField(img, "url")
+        mime = _imgField(img, "mime_type") or _imgField(img, "mime") or "image/png"
+        if b64:
+            try:
+                images.append(GeneratedImage(mime_type=mime, data=base64.b64decode(b64)))
+            except Exception:
+                continue
+        elif url:
+            images.append(GeneratedImage(mime_type=mime, url=url))
+    return images
 
 
 class OpenAIAdapter(ProviderAdapter):
@@ -39,6 +70,15 @@ class OpenAIAdapter(ProviderAdapter):
                     "tool_call_id": msg.tool_call_id,
                     "content": msg.result,
                 })
+            elif isinstance(msg, UserMessage) and msg.images:
+                content: list[dict] = []
+                if msg.content:
+                    content.append({"type": "text", "text": msg.content})
+                for img in msg.images:
+                    data_url = ("data:" + img.mime_type + ";base64,"
+                                + base64.b64encode(img.data).decode("ascii"))
+                    content.append({"type": "image_url", "image_url": {"url": data_url}})
+                provider_messages.append({"role": msg.role, "content": content})
             else:
                 provider_messages.append({"role": msg.role, "content": msg.content})
 
@@ -83,10 +123,13 @@ class OpenAIAdapter(ProviderAdapter):
         elif choice.finish_reason == "length":
             stop_reason = "max_tokens"
 
+        images = _extractImages(getattr(message, "images", None))
+
         return ChatResponse(
             assistant_message=message.content or "",
             tool_calls=tool_calls,
             stop_reason=stop_reason,
+            images=images,
         )
 
     def parseStream(self, stream: Any) -> Iterator[StreamDelta]:

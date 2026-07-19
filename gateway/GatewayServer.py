@@ -19,11 +19,12 @@ from starlette.responses import StreamingResponse
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.StreamEvents import (
     ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AssistantDeltaEvent,
-    AssistantDoneEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
+    AssistantDoneEvent, ImageEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
 )
 from agent.sessions.SessionManager import SessionManager
 from gateway.ApprovalRouter import createApprovalRouter, createPermissionsRouter
 from gateway.AttachmentRouter import createAttachmentRouter
+from gateway.PreviewRouter import createPreviewRouter
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.CommandRouter import createCommandRouter
 from gateway.DownloadRouter import createDownloadRouter
@@ -72,6 +73,13 @@ def _serializeEvent(ev: Any) -> dict[str, Any]:
             "arguments": ev.arguments,
             "reason": ev.reason,
         }
+    if isinstance(ev, ImageEvent):
+        return {
+            "type": "image",
+            "attachment_id": ev.attachment_id,
+            "filename": ev.filename,
+            "mime_type": ev.mime_type,
+        }
     return {"type": "unknown"}
 
 
@@ -89,6 +97,7 @@ def createGatewayApp(
     command_registry: Any = None,
     intent_executor: Any = None,
     scheduler_manager: Any = None,
+    preview_service: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -188,6 +197,10 @@ def createGatewayApp(
         app.include_router(
             createAttachmentRouter(attachment_store, attachment_index)
         )
+
+    # Attachment preview routes (paged parsed preview: manifest/pages/tables)
+    if preview_service is not None:
+        app.include_router(createPreviewRouter(preview_service))
 
     # Download routes (serve files registered by the create_download tool)
     if download_registry is not None:

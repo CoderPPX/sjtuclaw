@@ -1,9 +1,10 @@
+import base64
 from typing import Any, Iterator
 
 from anthropic.types import Message
 
 from agent.providers.ProviderAdapter import ProviderAdapter
-from agent.runtime.Messages import BaseMessage, SystemMessage, ToolCallMessage, ToolResultMessage
+from agent.runtime.Messages import BaseMessage, SystemMessage, ToolCallMessage, ToolResultMessage, UserMessage
 from agent.runtime.ChatResponse import ChatResponse, StreamDelta
 from agent.tools.ToolDefinition import ToolDefinition
 from agent.tools.ToolCall import ToolCall
@@ -46,6 +47,20 @@ class AnthropicAdapter(ProviderAdapter):
                         "content": msg.result,
                     }],
                 })
+            elif isinstance(msg, UserMessage) and msg.images:
+                blocks: list[dict] = []
+                for img in msg.images:
+                    blocks.append({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.mime_type,
+                            "data": base64.b64encode(img.data).decode("ascii"),
+                        },
+                    })
+                if msg.content:
+                    blocks.append({"type": "text", "text": msg.content})
+                provider_messages.append({"role": "user", "content": blocks})
             else:
                 provider_messages.append({"role": msg.role, "content": msg.content})
 

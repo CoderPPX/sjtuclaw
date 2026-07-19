@@ -10,6 +10,7 @@ rich
 
 fastapi
 uvicorn
+websockets>=12
 
 SQLAlchemy
 
@@ -19,3 +20,11 @@ APScheduler
 
 PyQt6
 PyQt6-WebEngine
+
+# Multimodal input + document parsing (master)
+Pillow
+pdfplumber
+pypdfium2
+python-docx
+openpyxl
+reportlab  # test-only: generates sample PDFs for document-parser tests

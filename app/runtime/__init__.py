@@ -7,6 +7,11 @@ then use the getters.
 
 from __future__ import annotations
 
+from agent.documents.DocumentConfig import loadDocumentConfig
+from agent.documents.DocumentParser import DocumentParser
+from agent.documents.DocumentPreviewService import DocumentPreviewService
+from agent.documents.MultimodalDocumentBackend import LLMMultimodalDocumentBackend
+from pathlib import Path
 from agent.providers.ModelLoader import loadModel
 from agent.providers.LLMClient import LLMClient
 from agent.sessions.SessionManager import SessionManager
@@ -78,6 +83,7 @@ _shell_manager: ShellManager | None = None
 _attachment_store: AttachmentStore | None = None
 _attachment_index: AttachmentIndex | None = None
 _download_registry: DownloadRegistry | None = None
+_preview_service: DocumentPreviewService | None = None
 _approval_manager: ApprovalManager | None = None
 _scheduler_manager: SchedulerManager | None = None
 _context_builder: ContextBuilder | None = None
@@ -96,7 +102,7 @@ def buildRuntime(interactive: bool = False) -> None:
     /approvals API (README §8.5).
     """
     global _runtime, _session_manager, _memory_store, _skill_registry
-    global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry
+    global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry, _preview_service
     global _approval_manager, _scheduler_manager
     global _tool_registry, _model_name, _context_builder, _runtime_config, _command_registry
 
@@ -105,9 +111,11 @@ def buildRuntime(interactive: bool = False) -> None:
 
     config = loadModel()
     _model_name = f"{config.type}:{config.model}"
+    doc_config = loadDocumentConfig()
     client = LLMClient(config)
     rc = RuntimeConfig()
     cb = ContextBuilder(rc)
+    cb.setImageConfig(doc_config.image)
     _runtime_config = rc
     _context_builder = cb
     te = TokenEstimator()
@@ -118,6 +126,14 @@ def buildRuntime(interactive: bool = False) -> None:
     _shell_manager = ShellManager()
     _attachment_store = AttachmentStore()
     _attachment_index = AttachmentIndex(_attachment_store)
+    _multimodal_backend = LLMMultimodalDocumentBackend(
+        client, max_tokens=doc_config.vision.max_tokens,
+    )
+    _document_parser = DocumentParser(doc_config.parse, _multimodal_backend)
+    _preview_service = DocumentPreviewService(
+        _attachment_index, _document_parser, doc_config.parse,
+        Path(doc_config.preview.cache_dir), doc_config.preview.max_workers,
+    )
     _download_registry = DownloadRegistry()
     _approval_manager = ApprovalManager(permissions_config=loadPermissionsConfig())
     # interactive=True (CLI): approvals prompt inline via input().
@@ -238,6 +254,10 @@ def getDownloadRegistry() -> DownloadRegistry:
     assert _download_registry is not None
     return _download_registry
 
+def getPreviewService() -> DocumentPreviewService:
+    assert _preview_service is not None
+    return _preview_service
+
 def getApprovalManager() -> ApprovalManager:
     assert _approval_manager is not None
     return _approval_manager
@@ -305,4 +325,5 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         command_registry=getCommandRegistry(),
         intent_executor=IntentExecutor(session_manager, approval_manager=getApprovalManager()),
         scheduler_manager=getSchedulerManager(),
+        preview_service=getPreviewService(),
     )

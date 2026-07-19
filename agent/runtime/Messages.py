@@ -1,6 +1,19 @@
 from __future__ import annotations
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+
+@dataclass
+class ImageContent:
+    """A single image carried in a UserMessage for multimodal requests.
+
+    ``data`` is raw image bytes; it is NEVER persisted to session JSON (only
+    ``attachment_ids`` is). ContextBuilder hydrates this transiently per request
+    from the AttachmentStore; Adapters serialize it to provider-native blocks.
+    """
+    mime_type: str
+    data: bytes
 
 
 class BaseMessage:
@@ -38,7 +51,11 @@ class BaseMessage:
         _type = data.get("_type", "")
         ts = datetime.fromisoformat(data["timestamp"]) if "timestamp" in data else datetime.now(timezone.utc)
         if _type == "user":
-            return UserMessage(content=data.get("content", ""), timestamp=ts)
+            return UserMessage(
+                content=data.get("content", ""),
+                attachment_ids=data.get("attachment_ids") or [],
+                timestamp=ts,
+            )
         elif _type == "assistant":
             return AssistantMessage(content=data.get("content", ""), timestamp=ts)
         elif _type == "system":
@@ -74,8 +91,35 @@ class SystemMessage(BaseMessage):
 class UserMessage(BaseMessage):
     _type: str = "user"
 
-    def __init__(self, content: str = "", timestamp: datetime | None = None) -> None:
+    def __init__(
+        self,
+        content: str = "",
+        attachment_ids: list[str] | None = None,
+        images: list[ImageContent] | None = None,
+        timestamp: datetime | None = None,
+    ) -> None:
         super().__init__("user", content, timestamp)
+        # attachment_ids: persisted. Image attachments bound to this user turn.
+        self._attachment_ids: list[str] = list(attachment_ids) if attachment_ids else []
+        # images: transient, hydrated per-request by ContextBuilder. NEVER persisted.
+        self._images: list[ImageContent] = list(images) if images else []
+
+    @property
+    def attachment_ids(self) -> list[str]:
+        return self._attachment_ids
+
+    @property
+    def images(self) -> list[ImageContent]:
+        return self._images
+
+    def setImages(self, images: list[ImageContent]) -> None:
+        """Set transient image payload (hydrated per-request; never persisted)."""
+        self._images = list(images)
+
+    def toDict(self) -> dict[str, Any]:
+        d = super().toDict()
+        d["attachment_ids"] = self._attachment_ids
+        return d
 
 
 class AssistantMessage(BaseMessage):
