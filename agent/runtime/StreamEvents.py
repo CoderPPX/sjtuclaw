@@ -75,7 +75,15 @@ class ApprovalAutoApprovedEvent:
     reason: str
 
 
+@dataclass
+class ImageEvent:
+    """A model-generated image was persisted as a session attachment (M3)."""
+    attachment_id: str
+    filename: str
+    mime_type: str
+
+
 RuntimeEvent = (
     AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent
-    | StatusEvent | ApprovalRequiredEvent | ApprovalAutoApprovedEvent
+    | StatusEvent | ApprovalRequiredEvent | ApprovalAutoApprovedEvent | ImageEvent
 )

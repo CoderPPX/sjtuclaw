@@ -57,6 +57,7 @@ function msgReducer(msgs, action) {
       return next;
     }
     case "add-result": return [...msgs, { type:"tool_result", tool_name:action.tool_name, result:action.result, is_error:!!action.is_error }];
+    case "add-image": return [...msgs, { type:"image", attachment_id:action.attachment_id, filename:action.filename, mime_type:action.mime_type }];
     case "add-error": return [...msgs, { type:"error", content:action.content }];
     case "add-cmd": return [...msgs, { type:"cmd", result:action.result }];
     case "add-uploaded": return [...msgs, { type:"uploaded", filename:action.filename }];
@@ -65,7 +66,7 @@ function msgReducer(msgs, action) {
 }
 
 /* ── Step component ──────────────────────────────────────────────── */
-function Step({ msg, streaming }) {
+function Step({ msg, streaming, sessionId, onPreviewImage }) {
   const t = msg.type;
   if (t === "user") return (
     <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="user-prompt">{msg.content}</div></div></div>);
@@ -83,6 +84,10 @@ function Step({ msg, streaming }) {
     <div className="step step-tool_call"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="tool-chip"><span className="tool-tag">use</span><span className="tool-name">{msg.tool_name}</span><span className="tool-args">{args}</span></div></div></div>);}
   if (t === "tool_result") return (
     <div className="step step-tool_result"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="observation-label">{msg.is_error?"tool error":"observation"}</div><div className={"observation"+(msg.is_error?" error":"")}>{msg.result}</div></div></div>);
+  if (t === "image") {
+    const url = API+"/attachments/"+msg.attachment_id+"?session_id="+encodeURIComponent(sessionId||"");
+    return (<div className="step step-image"><div className="gutter"><span className="node"></span></div><div className="step-body"><img src={url} alt={msg.filename||"generated"} style={{maxWidth:"100%", maxHeight:"320px", cursor:"pointer", borderRadius:"6px"}} onClick={()=>onPreviewImage && onPreviewImage({attachment_id:msg.attachment_id, filename:msg.filename||"generated", mime_type:msg.mime_type||"image/png"})}/></div></div>);
+  }
   if (t === "error") return (
     <div className="step step-error"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="error-card"><span className="err-label">Something went wrong</span>{msg.content}</div></div></div>);
   if (t === "cmd") { const r = msg.result||{}; const lines = Array.isArray(r.lines)?r.lines:[]; return (
@@ -411,6 +416,102 @@ function UITab({theme, setTheme}) {
 }
 
 /* ── Settings dialog (4 tabs) ─────────────────────────────────────── */
+/* ── Attachment preview (image / PDF native + parsed paged preview) ─────── */
+function ParsedPreview({ att, sessionId }) {
+  const [manifest, setManifest] = useState(null);
+  const [page, setPage] = useState(1);
+  const [pageData, setPageData] = useState(null);
+  const [error, setError] = useState("");
+  const base = API + "/attachments/" + att.attachment_id;
+  const q = "session_id=" + encodeURIComponent(sessionId);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError(""); setManifest(null); setPageData(null); setPage(1);
+    (async () => {
+      try {
+        let m = await fetch(base + "/preview?" + q).then(r => r.json());
+        if (m.status === "pending") {
+          await fetch(base + "/preview/prepare?" + q, {method: "POST"}).then(r => r.json());
+        }
+        let tries = 0;
+        while (m.status === "pending" || m.status === "parsing") {
+          if (cancelled) return;
+          await new Promise(r => setTimeout(r, 700));
+          m = await fetch(base + "/preview?" + q).then(r => r.json());
+          if (++tries > 60) { setError("解析超时"); return; }
+        }
+        if (cancelled) return;
+        if (m.status === "error") { setError(m.error || "解析失败"); return; }
+        setManifest(m);
+      } catch (e) { setError("加载预览失败: " + e); }
+    })();
+    return () => { cancelled = true; };
+  }, [att.attachment_id, sessionId]);
+
+  useEffect(() => {
+    if (!manifest || page < 1 || page > (manifest.page_count || 0)) { setPageData(null); return; }
+    fetch(base + "/preview/pages/" + page + "?" + q).then(r => r.json())
+      .then(d => setPageData(d)).catch(() => setPageData(null));
+  }, [manifest, page, att.attachment_id, sessionId]);
+
+  if (error) return <div style={{color:"#d44", padding:"16px"}}>{error}</div>;
+  if (!manifest) return <div style={{padding:"24px", color:"#888"}}>解析中…（扫描件多模态 OCR 可能需要一些时间）</div>;
+  return (
+    <div style={{textAlign:"left"}}>
+      {manifest.warnings && manifest.warnings.length > 0 && (
+        <div style={{background:"rgba(255,180,0,.12)", padding:"6px 10px", fontSize:"12px", marginBottom:"8px", borderRadius:"4px"}}>
+          {manifest.warnings.map((w,i) => <div key={i}>⚠ {w}</div>)}
+        </div>
+      )}
+      {(manifest.page_count || 0) > 1 && (
+        <div style={{display:"flex", alignItems:"center", gap:"12px", justifyContent:"center", marginBottom:"8px"}}>
+          <button onClick={() => setPage(Math.max(1, page-1))} disabled={page<=1} style={{cursor:"pointer"}}>‹</button>
+          <span>{page} / {manifest.page_count}</span>
+          <button onClick={() => setPage(Math.min(manifest.page_count, page+1))} disabled={page>=manifest.page_count} style={{cursor:"pointer"}}>›</button>
+        </div>
+      )}
+      <div className="paper-body" style={{maxHeight:"70vh", overflow:"auto"}} dangerouslySetInnerHTML={{__html: marked.parse((pageData && pageData.markdown) || "(空)")}}/>
+    </div>
+  );
+}
+
+function PreviewModal({ att, sessionId, onClose }) {
+  const rawUrl = API + "/attachments/" + att.attachment_id + "?session_id=" + encodeURIComponent(sessionId);
+  const mime = att.mime_type || "";
+  const isImg = mime.startsWith("image/");
+  const isPdf = mime.includes("pdf");
+  const hasParsed = /\.(pdf|docx|xlsx|txt|md|csv|json|xml|html)$/i.test(att.filename) || mime.startsWith("text/");
+  const [tab, setTab] = useState("raw");
+  const showTabs = isPdf && hasParsed;
+  return (
+    <div className="overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="dialog" style={{maxWidth:"92vw", width:"auto", padding:0, overflow:"hidden"}}>
+        <div className="dialog-title" style={{display:"flex", justifyContent:"space-between", alignItems:"center", paddingRight:"14px"}}>
+          <span>{att.filename}</span>
+          <button onClick={onClose} style={{background:"none", border:"none", fontSize:"20px", cursor:"pointer", color:"inherit"}}>×</button>
+        </div>
+        {showTabs && (
+          <div style={{display:"flex", gap:"4px", padding:"0 10px", borderBottom:"1px solid var(--border,#ddd)"}}>
+            <button onClick={()=>setTab("raw")} style={{padding:"6px 12px", cursor:"pointer", border:"none", background:"none", borderBottom: tab==="raw"?"2px solid #4a8":"none"}}>原文件</button>
+            <button onClick={()=>setTab("parsed")} style={{padding:"6px 12px", cursor:"pointer", border:"none", background:"none", borderBottom: tab==="parsed"?"2px solid #4a8":"none"}}>解析</button>
+          </div>
+        )}
+        <div style={{padding:"10px", maxHeight:"80vh", overflow:"auto", textAlign: isImg ? "center" : "left"}}>
+          {isImg
+            ? <img src={rawUrl} alt={att.filename} style={{maxWidth:"100%", maxHeight:"74vh", display:"inline-block"}}/>
+            : isPdf
+              ? (showTabs && tab === "parsed" ? <ParsedPreview att={att} sessionId={sessionId}/>
+                 : <iframe src={rawUrl} title={att.filename} style={{width:"82vw", height:"74vh", border:"none"}}></iframe>)
+            : hasParsed
+              ? <ParsedPreview att={att} sessionId={sessionId}/>
+              : <a href={rawUrl} target="_blank" rel="noreferrer">Download {att.filename}</a>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SettingsDialog({ onClose, theme, setTheme }) {
   const [tab, setTab] = useState("models");
   const tabs = [
@@ -636,6 +737,7 @@ function App() {
   const [renameTarget, setRenameTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showWorkspace, setShowWorkspace] = useState(false);
+  const [previewAtt, setPreviewAtt] = useState(null);
   const [pendingSkill, setPendingSkill] = useState(null);
   const [theme, setThemeState] = useState(() => localStorage.getItem("sjtuclaw-theme") || "dark");
   const [dropActive, setDropActive] = useState(false);
@@ -1090,6 +1192,9 @@ function App() {
           dispatchMsg({type:"add-result", tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
         } else if (ev.type === "done") {
           /* streaming complete */
+        } else if (ev.type === "image") {
+          dispatchMsg({type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
+          setAttachments(a => [...a, {attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type, size:0}]);
         } else if (ev.type === "error") {
           dispatchMsg({type:"add-error", content:ev.detail});
         } else if (ev.type === "approval_required") {
@@ -1199,6 +1304,7 @@ function App() {
           <button className="ctx-item danger" onClick={()=>deleteSession(ctxMenu.sessionId)}>Delete</button>
         </div>
       )}
+      {previewAtt && <PreviewModal att={previewAtt} sessionId={currentId} onClose={()=>setPreviewAtt(null)}/>}
       {renameTarget && <RenameDialog session={renameTarget} onRename={renameSession} onClose={()=>setRenameTarget(null)}/>}
       {showSettings && <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}/>}
       {showWorkspace && <WorkspaceDialog
@@ -1232,7 +1338,7 @@ function App() {
               {messages.filter(m => m && m.type).map((m,i) => {
                 const isLast = i===messages.length-1;
                 const s = streaming && isLast && m.type==="assistant";
-                return <Step key={i} msg={m} streaming={s}/>;
+                return <Step key={i} msg={m} streaming={s} sessionId={currentId} onPreviewImage={setPreviewAtt}/>;
               })}
               {loading && !streaming && <Pending/>}
             </>
@@ -1244,7 +1350,15 @@ function App() {
           )}
           {attachments.length>0 && (
             <div className="attachments">
-              {attachments.map(a => (<span key={a.attachment_id} className="attach-tag" title={a.filename}><span className="at-name">{a.filename}</span><span className="at-size">{fmtSize(a.size)}</span></span>))}
+              {attachments.map(a => {
+                const isImg = (a.mime_type||"").startsWith("image/");
+                const url = API+"/attachments/"+a.attachment_id+"?session_id="+encodeURIComponent(currentId);
+                return (<span key={a.attachment_id} className="attach-tag" title={a.filename} onClick={()=>setPreviewAtt(a)} style={{cursor:"pointer"}}>
+                  {isImg && <img src={url} alt="" style={{width:"20px", height:"20px", objectFit:"cover", borderRadius:"3px", verticalAlign:"middle", marginRight:"6px"}}/>}
+                  <span className="at-name">{a.filename}</span>
+                  <span className="at-size">{fmtSize(a.size)}</span>
+                </span>);
+              })}
             </div>
           )}
           {uploading>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{width:uploading+"%"}}></div></div>}

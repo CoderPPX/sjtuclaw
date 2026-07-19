@@ -15,6 +15,7 @@ from agent.runtime.Messages import (
     BaseMessage, UserMessage, AssistantMessage,
     ToolCallMessage, ToolResultMessage,
 )
+from agent.runtime.ChatResponse import GeneratedImage
 from typing import Any, Callable
 import sys
 import threading
@@ -22,7 +23,7 @@ import threading
 from agent.skills.SkillUsageTracker import SkillUsageRecord, SkillUsageTracker
 from agent.runtime.StreamEvents import (
     AssistantDeltaEvent, AssistantDoneEvent, ToolCallEvent, ToolResultEvent,
-    StatusEvent, ApprovalRequiredEvent, ApprovalAutoApprovedEvent, RuntimeEvent,
+    StatusEvent, ApprovalRequiredEvent, ApprovalAutoApprovedEvent, ImageEvent, RuntimeEvent,
 )
 
 
@@ -246,9 +247,34 @@ class AgentRuntime:
         # (ContextBuilder.presentNewAttachments is once-only, persisted on the
         # session). Done here (shared by run/runStream) so both paths see it.
         self._context_builder.presentNewAttachments(session)
-        session.conversation.addMessage(UserMessage(content=user_message))
+        # Bind not-yet-bound image attachments to this user turn so the model
+        # sees them as native multimodal blocks (plan §4.3, §4.8). Non-image
+        # attachments stay in the always-on manifest; only images bind here.
+        image_ids = self._unboundImageAttachmentIds(session)
+        session.conversation.addMessage(
+            UserMessage(content=user_message, attachment_ids=image_ids)
+        )
         self._touchAndPersist(session, session_id)
         return session
+
+    def _unboundImageAttachmentIds(self, session) -> list[str]:
+        """Image attachment ids not yet bound to any UserMessage (plan §4.3).
+
+        Bound once to the next user turn; the binding persists via
+        UserMessage.attachment_ids so it is not re-migrated on later turns.
+        """
+        service = self._context_builder.attachmentService()
+        if service is None:
+            return []
+        bound: set[str] = set()
+        for msg in session.conversation.getMessages():
+            if isinstance(msg, UserMessage):
+                bound.update(msg.attachment_ids)
+        ids: list[str] = []
+        for att in service.list(session.session_id):
+            if att.mime_type.startswith("image/") and att.attachment_id not in bound:
+                ids.append(att.attachment_id)
+        return ids
 
     def _callLLM(self, final_messages, tool_defs, on_event):
         """Call the LLM. Returns (assistant_text, tool_calls, stop_reason).
@@ -257,11 +283,13 @@ class AgentRuntime:
         """
         if on_event is None:
             response = self._llm_client.chat(final_messages, tool_defs)
-            return response.assistant_message, response.tool_calls, response.stop_reason
+            return (response.assistant_message, response.tool_calls,
+                    response.stop_reason, response.images)
         on_event(StatusEvent(status="Streaming"))
         text_buf: list[str] = []
         tool_calls: list[ToolCall] = []
         stop_reason: str = "end_turn"
+        images: list[GeneratedImage] = []
         for delta in self._llm_client.chatStream(final_messages, tool_defs):
             if delta.type == "text":
                 text_buf.append(delta.text)
@@ -272,9 +300,37 @@ class AgentRuntime:
                     tool_name=delta.tool_name,
                     arguments=delta.arguments,
                 ))
+            elif delta.type == "image":
+                if delta.image is not None:
+                    images.append(delta.image)
             elif delta.type == "done":
                 stop_reason = delta.stop_reason
-        return "".join(text_buf), tool_calls, stop_reason
+        return "".join(text_buf), tool_calls, stop_reason, images
+
+    def _persistGeneratedImages(self, session_id: str, images: list[GeneratedImage], on_event) -> None:
+        """Persist model-generated images as session attachments (M3)."""
+        service = self._context_builder.attachmentService()
+        if service is None:
+            return
+        for idx, img in enumerate(images, 1):
+            data = img.data
+            if not data:
+                # URL-only images: rendered via markdown (M1); skip persistence.
+                continue
+            ext = (img.mime_type.split("/")[-1].split("+")[0] or "png").lower()
+            filename = f"generated_{idx}.{ext}"
+            try:
+                att = service.createAttachment(
+                    session_id=session_id, content=data, filename=filename,
+                    mime_type=img.mime_type, source="model_generated",
+                )
+            except Exception:
+                continue
+            if on_event:
+                on_event(ImageEvent(
+                    attachment_id=att.attachment_id, filename=filename,
+                    mime_type=img.mime_type,
+                ))
 
     def _runLoop(self, session, session_id: str, conversation, on_event) -> str:
         """The single agent loop. on_event=None for run() semantics, else stream.
@@ -300,12 +356,16 @@ class AgentRuntime:
             tool_defs = self._tool_registry.definitions()
 
             try:
-                assistant_text, tool_calls, stop_reason = self._callLLM(final_messages, tool_defs, on_event)
+                assistant_text, tool_calls, stop_reason, images = self._callLLM(final_messages, tool_defs, on_event)
             except LLMError:
                 raise
 
             if on_event:
                 on_event(AssistantDoneEvent(text=assistant_text))
+
+            # M3: persist model-generated images as session attachments + emit events.
+            if images:
+                self._persistGeneratedImages(session_id, images, on_event)
 
             # ── Checkpoint 2: after LLM returns (stream completed or aborted) ─
             if self._checkAbort(session_id, session, conversation, on_event):

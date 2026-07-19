@@ -1456,3 +1456,42 @@ WebGUI (`app/webgui/index.html`) 此前用 `@babel/standalone` 在浏览器里**
 ### 验证
 - `node --check app.js` 通过；依赖审计输出 `OK`。
 - Headless Chrome（`--headless=new --dump-dom`）加载页面：`#root` 渲染长度 1197，含 `sidebar`/`Start a Session`/`hero-mark`，chrome 日志无 `ReferenceError`。
+
+## 多模态接入（M1/M2/M3，master 分支）
+
+### 目标
+在 Runtime 上新增多模态能力：图片输入、PDF 解析与分页预览、模型生成图片。方案 `plans/multimodal-master.md`，需求 `prompts/multimodal.md`。复用现有 Runtime，不重写。
+
+### M1 图片输入
+- `UserMessage` 加 `attachment_ids`（持久化）+ `images`（临时 ImageContent，不进 session JSON）。
+- `AgentRuntime._prepare` 把未绑图片附件绑到当前 UserMessage（含历史迁移）。
+- `ContextBuilder._hydrateImages` 按 attachment_ids 临时加载字节 + `ImageValidator`（MIME/大小/magic-byte）。
+- `AnthropicAdapter`/`OpenAIAdapter` 生成原生图片 block。
+- 前端 `PreviewModal`（img/iframe）+ 可点附件标签 + marked 渲染 `![](url)`。
+
+### M2 PDF OCR + 解析分页预览
+- `agent/documents/DocumentParser`：PDF 文本层质量判定 -> pdfplumber 本地 or pypdfium2 渲染 + 多模态 OCR fallback；DOCX/XLSX/文本。
+- `LLMClient.visionMarkdown`：Anthropic `messages.stream()` 聚合（避 10 分钟限制）/ OpenAI image_url。
+- `DocumentPreviewService` + `gateway/PreviewRouter`（`/attachments/{id}/preview*`）：后台解析 + digest 缓存。
+- 前端 `ParsedPreview` 分页查看器 + PreviewModal 原文件/解析页签。
+
+### M3 模型生成图片
+- `GeneratedImage` + `ChatResponse.images` + `ImageEvent`。
+- `OpenAIAdapter._extractImages` 提取 `message.images`（b64/url）。
+- `AgentRuntime._persistGeneratedImages` 存为附件（source=model_generated）+ 发 ImageEvent。
+- 前端 SSE `image` 事件 -> Step 内联 `<img>` + 入附件列表。
+
+### 配置
+`config/documents.json`（parse/vision/preview/image）+ `loadDocumentConfig`；补 master 缺失的 `config/system_prompt.md`/`soul.md` + `.gitignore` 例外。
+
+### 验证
+- 262 测试全过（227 基线 + 15 M1 + 12 M2 + 8 M3）。
+- Headless Chrome：webserver HTTP 200，#root 正常渲染；`/attachments/x/preview` 不存在附件返 404。
+- 依赖：OCR/图像生成需 `config/models.json` 配置支持视觉/图像生成的模型；本地文本 PDF 解析不依赖模型。
+
+### 修改/新增文件
+- 新增：`agent/documents/`（DocumentConfig/DocumentParser/MultimodalDocumentBackend/DocumentPreviewService）、`agent/attachments/ImageValidator.py`、`gateway/PreviewRouter.py`、`tests/test_multimodal_m1.py`、`tests/test_document_preview_m2.py`、`tests/test_generated_images_m3.py`、`doc/architecture-multimodal.md`、`doc/api-reference-multimodal.md`、`config/documents.example.json`、`config/system_prompt.md`、`config/soul.md`。
+- 修改：`Messages.py`、`ChatResponse.py`、`StreamEvents.py`、`AgentRuntime.py`、`ContextBuilder.py`、两个 Adapter、`LLMClient.py`、`Attachment.py`、`GatewayServer.py`、`app/runtime/__init__.py`、`app/webgui/app.jsx+app.js`、`.gitignore`、`requirements.txt`。
+
+### 提交
+`ff3cb81`（M1）/ `8741898`（M2）/ `9f307ed`（M3）。

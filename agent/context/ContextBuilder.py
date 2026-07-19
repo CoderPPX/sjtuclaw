@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING
 from agent.sessions.Session import Session
 from agent.memory.MemoryStore import MemoryStore
 from agent.context.RuntimeConfig import RuntimeConfig
-from agent.runtime.Messages import BaseMessage, SystemMessage
+from agent.attachments.ImageValidator import ImageValidationError, isImageMime, validateImage
+from agent.documents.DocumentConfig import ImageConfig
+from agent.runtime.Messages import BaseMessage, ImageContent, SystemMessage, UserMessage
 
 if TYPE_CHECKING:
     from agent.skills.SkillRegistry import SkillRegistry
@@ -39,6 +41,7 @@ class ContextBuilder:
         self._runtime_config = runtime_config
         self._skill_registry = None  # Set by main
         self._attachment_service: "AttachmentService | None" = None  # Set by bridge
+        self._image_config: ImageConfig = ImageConfig()  # Multimodal image limits
 
     def _loadFile(self, path: Path, name: str) -> str:
         if not path.exists():
@@ -54,6 +57,14 @@ class ContextBuilder:
     def setAttachmentService(self, service: "AttachmentService") -> None:
         """Inject the AttachmentService (for listing + inlining attachments)."""
         self._attachment_service = service
+
+    def attachmentService(self) -> "AttachmentService | None":
+        """Expose the AttachmentService (AgentRuntime uses it for image binding)."""
+        return self._attachment_service
+
+    def setImageConfig(self, config: ImageConfig) -> None:
+        """Inject image-input limits (MIME allow-list, size cap) for multimodal."""
+        self._image_config = config
 
     def reload(self) -> None:
         """Re-read system_prompt.md and soul.md from disk (used by Settings)."""
@@ -175,4 +186,31 @@ class ContextBuilder:
         recent = uncompacted[-recent_msg_count:] if len(uncompacted) > recent_msg_count else uncompacted
         messages.extend(recent)
 
+        # Multimodal: hydrate image bytes onto UserMessages that have image
+        # attachment_ids (transient, never persisted). Non-images stay as the
+        # always-on manifest above. (plan §2.1, §4.8)
+        self._hydrateImages(messages, session.session_id)
+
         return messages
+
+    def _hydrateImages(self, messages: list[BaseMessage], session_id: str) -> None:
+        """Load image bytes for each UserMessage's image attachment_ids."""
+        if self._attachment_service is None:
+            return
+        for msg in messages:
+            if not isinstance(msg, UserMessage) or not msg.attachment_ids:
+                continue
+            images: list[ImageContent] = []
+            for aid in msg.attachment_ids:
+                att = self._attachment_service.get(session_id, aid)
+                if att is None or not isImageMime(att.mime_type, self._image_config):
+                    continue
+                content = self._attachment_service.loadContent(session_id, aid)
+                if content is None:
+                    continue
+                try:
+                    validateImage(content, att.mime_type, self._image_config)
+                except ImageValidationError:
+                    continue
+                images.append(ImageContent(mime_type=att.mime_type, data=content))
+            msg.setImages(images)
