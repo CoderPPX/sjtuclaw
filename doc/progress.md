@@ -1495,3 +1495,20 @@ WebGUI (`app/webgui/index.html`) 此前用 `@babel/standalone` 在浏览器里**
 
 ### 提交
 `ff3cb81`（M1）/ `8741898`（M2）/ `9f307ed`（M3）。
+
+## 飞书机器人入口（app.feishu）
+
+### 目标
+新增第四入口「飞书机器人」，复用 AgentRuntime.runStream。方案 `plans/feishu-adapter.md`，调研见飞书/QQ/微信总结。
+
+### 实现
+- `app/feishu/`：`lark.ws.Client` WebSocket 长连接收消息（免公网）；`FeishuSessionStore` chat_id->session_id 持久化；`FeishuSender` 发/patch 互动卡片、发图、下载图；`FeishuBot` onMessage -> 图片下载+附件(M1 多模态) + runStream + on_event 卡片 patch 流式(0.8s 节流) + ImageEvent 生成图回发。
+- `__main__`：buildRuntime + loadFeishuConfig + 审批 full(auto, unattended) + bot.run。
+- 配置 `config/feishu.json`(gitignore)+`.example.json`（带字段注释）；requirements 加 `lark-oapi`。
+
+### 验证
+- 14 离线测试（config 抛错、session 映射、card JSON、on_event 节流/flush/图），共 276 全过。
+- 在线验收需用户填 app_id/app_secret（见 `doc/feishu-adapter.md`）；我无飞书账号无法在线测。
+
+### 提交
+`01a6729`（adapter）+ 后续 docs 提交。
