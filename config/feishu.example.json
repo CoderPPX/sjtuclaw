@@ -1,0 +1,8 @@
+{
+  "_comment_app_id": "飞书自建应用 App ID。open.feishu.cn -> 凭证与基础信息。必填。",
+  "app_id": "",
+  "_comment_app_secret": "App Secret，与 app_id 配对。config/feishu.json 已 gitignore，勿提交。",
+  "app_secret": "",
+  "_comment_workspace_dir": "每个飞书聊天在此目录下建一个子目录作为 agent workspace（文件工具沙箱）。",
+  "workspace_dir": "data/feishu_workspaces"
+}

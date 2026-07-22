@@ -28,3 +28,6 @@ pypdfium2
 python-docx
 openpyxl
 reportlab  # test-only: generates sample PDFs for document-parser tests
+
+# Feishu bot entry point (app.feishu)
+lark-oapi
