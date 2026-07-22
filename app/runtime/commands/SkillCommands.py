@@ -23,7 +23,10 @@ def buildSkillCommands(skill_registry, usage_tracker) -> list[SlashCommand]:
         idx = skill_registry.index()
         if not idx:
             return CommandOutcome(kind="result", result={"title": "Skills (0)", "lines": ["(no skills)"]})
-        lines = [f"{s['name']} - {s['description']}" for s in idx]
+        lines = [
+            f"{s['name']} - {s['display_name'] or s['name']}: {s['short_description'] or s['description']}"
+            for s in idx
+        ]
         return CommandOutcome(kind="result", result={"title": f"Skills ({len(idx)})", "lines": lines})
 
     def _show(parsed) -> CommandOutcome:
@@ -33,12 +36,22 @@ def buildSkillCommands(skill_registry, usage_tracker) -> list[SlashCommand]:
         skill = skill_registry.get(name)
         if skill is None:
             return CommandOutcome(kind="error", message=f"Unknown skill: {name}")
-        lines = [f"name: {skill.name}", f"description: {skill.description}"]
+        lines = [
+            f"name: {skill.display_name or skill.name}",
+            f"id: {skill.name}",
+            f"description: {skill.short_description or skill.description}",
+        ]
         if skill.instructions:
             ins = skill.instructions if len(skill.instructions) <= 300 else skill.instructions[:300] + "..."
             lines.append("instructions: " + ins)
         if skill.resources:
             lines.append(f"resources: {len(skill.resources)}")
+        if skill.scripts:
+            lines.append(f"scripts: {len(skill.scripts)}")
+        if skill.references:
+            lines.append(f"references: {len(skill.references)}")
+        if skill.assets:
+            lines.append(f"assets: {len(skill.assets)}")
         if skill.checklists:
             lines.append(f"checklists: {len(skill.checklists)}")
         return CommandOutcome(kind="result", result={"title": f"Skill: {name}", "lines": lines})

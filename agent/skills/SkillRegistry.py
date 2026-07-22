@@ -1,13 +1,13 @@
+from __future__ import annotations
+
+from pathlib import Path
+
 from agent.skills.Skill import Skill
 from agent.skills.SkillLoader import SkillLoader, SkillLoadError
 
 
 class SkillRegistry:
-    """Registry of all available skills.
-
-    Scans the skills/ directory and loads skill metadata.
-    Does NOT load full skill content until explicitly requested.
-    """
+    """Keep a lightweight skill index and load full content on selection."""
 
     def __init__(self, skill_loader: SkillLoader | None = None) -> None:
         self._loader: SkillLoader = skill_loader or SkillLoader()
@@ -16,40 +16,42 @@ class SkillRegistry:
         self._scan()
 
     def _scan(self) -> None:
-        """Scan skills/ directory and build lightweight index."""
-        from agent.skills.SkillLoader import SKILLS_ROOT
-        if not SKILLS_ROOT.is_dir():
-            return
-        for d in sorted(SKILLS_ROOT.iterdir()):
-            if d.is_dir() and (d / "SKILL.md").exists():
-                try:
-                    skill = self._loader.load(d.name)
-                    self._skills[d.name] = skill
-                except SkillLoadError:
-                    pass
+        for name in self._loader.skillNames():
+            try:
+                self._skills[name] = self._loader.loadMetadata(name)
+            except SkillLoadError:
+                continue
 
     def get(self, name: str) -> Skill | None:
-        """Get a skill by name (loads full content)."""
-        # Return cached full load if available
-        if name in self._loaded:
-            return self._loaded[name]
-
-        # Load full content
-        if name in self._skills:
-            return self._skills[name]
-
-        # Try loading fresh
+        loaded = self._loaded.get(name)
+        if loaded is not None:
+            return loaded
+        if name not in self._skills:
+            return None
         try:
-            skill = self._loader.load(name)
-            self._skills[name] = skill
-            return skill
+            loaded = self._loader.load(name)
         except SkillLoadError:
             return None
+        self._loaded[name] = loaded
+        return loaded
 
     def listAll(self) -> list[Skill]:
-        """List all skills (full content)."""
-        return list(self._skills.values())
+        return [skill for name in self._skills if (skill := self.get(name)) is not None]
 
     def index(self) -> list[dict[str, str]]:
-        """Return lightweight index: name + description only."""
-        return [s.toIndexEntry() for s in self._skills.values()]
+        return [skill.toIndexEntry() for skill in self._skills.values()]
+
+    def resolveResource(
+        self,
+        skill_name: str,
+        resource_path: str,
+        kind: str | None = None,
+    ) -> Path:
+        if skill_name not in self._skills:
+            raise SkillLoadError(f"Skill not found: {skill_name}")
+        return self._loader.resolveResource(skill_name, resource_path, kind)
+
+    def skillDirectory(self, skill_name: str) -> Path:
+        if skill_name not in self._skills:
+            raise SkillLoadError(f"Skill not found: {skill_name}")
+        return self._loader.skillDirectory(skill_name)

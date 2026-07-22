@@ -25,6 +25,7 @@ from agent.sessions.SessionManager import SessionManager
 from gateway.ApprovalRouter import createApprovalRouter, createPermissionsRouter
 from gateway.AttachmentRouter import createAttachmentRouter
 from gateway.PreviewRouter import createPreviewRouter
+from gateway.SkillRouter import createSkillRouter
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.CommandRouter import createCommandRouter
 from gateway.DownloadRouter import createDownloadRouter
@@ -98,6 +99,7 @@ def createGatewayApp(
     intent_executor: Any = None,
     scheduler_manager: Any = None,
     preview_service: Any = None,
+    skill_registry: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -219,6 +221,10 @@ def createGatewayApp(
     # Command routes (slash-command search/complete/dispatch -> Runtime)
     if command_registry is not None:
         app.include_router(createCommandRouter(command_registry, intent_executor))
+
+    # Skills routes (skill index for frontends)
+    if skill_registry is not None:
+        app.include_router(createSkillRouter(skill_registry))
 
     # Config routes (Settings UI: models/runtime/personalize)
     from gateway.ConfigRouter import ConfigRouter

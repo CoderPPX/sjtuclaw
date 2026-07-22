@@ -44,6 +44,7 @@ from agent.tools.WorkspaceTools import (
     ShellManager,
 )
 from agent.tools.SkillTools import SelectSkillTool
+from agent.tools.SkillResourceTools import ReadSkillResourceTool, RunSkillScriptTool
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
@@ -159,6 +160,8 @@ def buildRuntime(interactive: bool = False) -> None:
     _skill_registry = SkillRegistry()
     cb.setSkillRegistry(_skill_registry)
     _tool_registry.register(SelectSkillTool(_skill_registry))
+    _tool_registry.register(ReadSkillResourceTool(_skill_registry))
+    _tool_registry.register(RunSkillScriptTool(_skill_registry))
 
     executor = ToolExecutor(_tool_registry)
     _session_manager = SessionManager()
@@ -326,4 +329,5 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         intent_executor=IntentExecutor(session_manager, approval_manager=getApprovalManager()),
         scheduler_manager=getSchedulerManager(),
         preview_service=getPreviewService(),
+        skill_registry=getSkillRegistry(),
     )
