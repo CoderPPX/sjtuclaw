@@ -12,6 +12,12 @@ const SKILLS = [
 
 function fmtSize(n) { if(n<1024)return n+" B"; if(n<1048576)return (n/1024).toFixed(1)+" KB"; return (n/1048576).toFixed(1)+" MB"; }
 function short(id) { return id ? id.slice(0,8) : ""; }
+function isNativePreview(att) {
+  if (!att) return false;
+  const mime = (att.mime_type || "").toLowerCase();
+  const name = (att.filename || "").toLowerCase();
+  return mime.startsWith("image/") || mime.includes("pdf") || name.endsWith(".pdf");
+}
 
 /* ── Streaming SSE parser ────────────────────────────────────────── */
 async function* parseSSE(reader) {
@@ -60,53 +66,156 @@ function msgReducer(msgs, action) {
     case "add-image": return [...msgs, { type:"image", attachment_id:action.attachment_id, filename:action.filename, mime_type:action.mime_type }];
     case "add-error": return [...msgs, { type:"error", content:action.content }];
     case "add-cmd": return [...msgs, { type:"cmd", result:action.result }];
-    case "add-uploaded": return [...msgs, { type:"uploaded", filename:action.filename }];
+    case "add-uploaded": return [...msgs, {
+      type:"uploaded",
+      filename:action.filename || (action.attachment && action.attachment.filename) || "",
+      attachment:action.attachment || null,
+    }];
     default: return msgs;
   }
+}
+
+function asCopyText(value) {
+  if (typeof value === "string") return value;
+  try { return JSON.stringify(value == null ? "" : value, null, 2); }
+  catch (e) { return String(value == null ? "" : value); }
+}
+
+function isLongToolText(text, threshold=320, lineThreshold=7) {
+  const value = asCopyText(text);
+  return value.length > threshold || value.split("\n").length > lineThreshold;
+}
+
+function CopyButton({ text }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    const value = asCopyText(text);
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch (e) {
+      const el = document.createElement("textarea");
+      el.value = value; el.style.position = "fixed"; el.style.opacity = "0";
+      document.body.appendChild(el); el.select(); document.execCommand("copy"); el.remove();
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  };
+  return <button type="button" className={"copy-btn"+(copied?" copied":"")} onClick={copy}
+    title="Copy this message">{copied ? "Copied" : "Copy"}</button>;
+}
+
+function StepFrame({ kind, copyText, children, streaming=false }) {
+  return (
+    <div className={"step step-"+kind+(streaming?" step-streaming":"")}>
+      <div className="gutter"><span className="node"></span></div>
+      <div className="step-body">
+        {children}
+        <div className="message-actions"><CopyButton text={copyText}/></div>
+      </div>
+    </div>
+  );
+}
+
+function ToolDisclosure({ kind, toolName, text, isError=false }) {
+  const value = asCopyText(text);
+  const isCall = kind === "call";
+  const long = isLongToolText(value, isCall ? 140 : 300, isCall ? 4 : 7);
+  if (!long) {
+    return isCall
+      ? <div className="tool-chip"><span className="tool-tag">use</span><span className="tool-name">{toolName}</span><span className="tool-args">{value}</span></div>
+      : <><div className="observation-label">{isError?"tool error":"observation"}</div><div className={"observation"+(isError?" error":"")}>{value}</div></>;
+  }
+  const lines = value.split("\n").length;
+  const summary = value.split("\n").find(line => line.trim()) || "No content";
+  return (
+    <details className={"tool-disclosure "+(isCall?"call":"result")+(isError?" error":"")}>
+      <summary>
+        <span className="tool-disclosure-kind">{isCall ? "USE" : isError ? "TOOL ERROR" : "OBSERVATION"}</span>
+        {toolName && <span className="tool-disclosure-name">{toolName}</span>}
+        <span className="tool-disclosure-preview">{summary}</span>
+        <span className="tool-disclosure-size">{lines > 1 ? `${lines} lines` : `${value.length} chars`}</span>
+        <span className="tool-disclosure-arrow">⌄</span>
+      </summary>
+      <pre>{value}</pre>
+    </details>
+  );
+}
+
+function ConversationAttachment({ att, meta, sessionId, onPreview }) {
+  const canPreview = att && att.attachment_id && isNativePreview(att);
+  const downloadUrl = att && att.attachment_id
+    ? API+"/attachments/"+att.attachment_id+"?session_id="+encodeURIComponent(sessionId||"")
+    : "";
+  return (
+    <div className={"attach-record"+(canPreview?" previewable":"")}>
+      <button type="button" className="attach-record-main" disabled={!canPreview}
+        onClick={()=>canPreview && onPreview && onPreview(att)}>
+        <span className="attach-record-name">📎 {att.filename}</span>
+        {meta && <span className="attach-record-meta">{meta}</span>}
+      </button>
+      <div className="attach-record-actions">
+        {canPreview && <button type="button" className="attach-record-open" onClick={()=>onPreview && onPreview(att)}>Preview ↗</button>}
+        {downloadUrl && <a className="attach-download" href={downloadUrl} download={att.filename} title={"Download "+att.filename} aria-label={"Download "+att.filename}>↓</a>}
+      </div>
+    </div>
+  );
 }
 
 /* ── Step component ──────────────────────────────────────────────── */
 function Step({ msg, streaming, sessionId, onPreviewImage }) {
   const t = msg.type;
-  if (t === "user") return (
-    <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="user-prompt">{msg.content}</div></div></div>);
+  if (t === "user") return <StepFrame kind="user" copyText={msg.content}><div className="user-prompt">{msg.content}</div></StepFrame>;
   if (t === "assistant") return (
-    <div className={"step " + (streaming ? "step-streaming" : "step-assistant")}>
-      <div className="gutter"><span className="node"></span></div>
-      <div className="step-body">
-        <div className="paper">
-          <div className="paper-meta">SJTUClaw · reply{streaming ? " · streaming" : ""}</div>
-          <div className="paper-body" dangerouslySetInnerHTML={{__html: marked.parse(msg.content||"")+(streaming?"<span class='streaming-cursor'></span>":"")}}/>
-        </div>
+    <StepFrame kind="assistant" streaming={streaming} copyText={msg.content||""}>
+      <div className="paper">
+        <div className="paper-meta">SJTUClaw · reply{streaming ? " · streaming" : ""}</div>
+        <div className="paper-body" dangerouslySetInnerHTML={{__html: marked.parse(msg.content||"")+(streaming?"<span class='streaming-cursor'></span>":"")}}/>
       </div>
-    </div>);
-  if (t === "tool_call") { const args = typeof msg.arguments==="string"?msg.arguments:JSON.stringify(msg.arguments||{}); return (
-    <div className="step step-tool_call"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="tool-chip"><span className="tool-tag">use</span><span className="tool-name">{msg.tool_name}</span><span className="tool-args">{args}</span></div></div></div>);}
-  if (t === "tool_result") return (
-    <div className="step step-tool_result"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="observation-label">{msg.is_error?"tool error":"observation"}</div><div className={"observation"+(msg.is_error?" error":"")}>{msg.result}</div></div></div>);
-  if (t === "image") {
-    const url = API+"/attachments/"+msg.attachment_id+"?session_id="+encodeURIComponent(sessionId||"");
-    return (<div className="step step-image"><div className="gutter"><span className="node"></span></div><div className="step-body"><img src={url} alt={msg.filename||"generated"} style={{maxWidth:"100%", maxHeight:"320px", cursor:"pointer", borderRadius:"6px"}} onClick={()=>onPreviewImage && onPreviewImage({attachment_id:msg.attachment_id, filename:msg.filename||"generated", mime_type:msg.mime_type||"image/png"})}/></div></div>);
+    </StepFrame>);
+  if (t === "tool_call") {
+    const args = asCopyText(msg.arguments||{});
+    return <StepFrame kind="tool_call" copyText={args}><ToolDisclosure kind="call" toolName={msg.tool_name} text={args}/></StepFrame>;
   }
-  if (t === "error") return (
-    <div className="step step-error"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="error-card"><span className="err-label">Something went wrong</span>{msg.content}</div></div></div>);
-  if (t === "cmd") { const r = msg.result||{}; const lines = Array.isArray(r.lines)?r.lines:[]; return (
-    <div className="step step-cmd"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="cmd-result"><div className="cmd-result-title">{r.title||"Command result"}</div>{lines.map((l,i)=><div key={i} className="cmd-result-line">{l}</div>)}</div></div></div>);}
-  if (t === "uploaded") return (
-    <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="uploaded">{msg.filename}</div></div></div>);
+  if (t === "tool_result") {
+    const result = asCopyText(msg.result);
+    return <StepFrame kind="tool_result" copyText={result}><ToolDisclosure kind="result" toolName={msg.tool_name} text={result} isError={msg.is_error}/></StepFrame>;
+  }
+  if (t === "image") {
+    const att = {attachment_id:msg.attachment_id, filename:msg.filename||"generated", mime_type:msg.mime_type||"image/png"};
+    const inlineUrl = API+"/attachments/"+msg.attachment_id+"?session_id="+encodeURIComponent(sessionId||"")+"&inline=true";
+    const downloadUrl = API+"/attachments/"+msg.attachment_id+"?session_id="+encodeURIComponent(sessionId||"");
+    return (
+      <StepFrame kind="image" copyText={att.filename}>
+        <div className="conversation-image">
+          <button type="button" className="conversation-image-preview" onClick={()=>onPreviewImage && onPreviewImage(att)} title="Preview image">
+            <img src={inlineUrl} alt={att.filename}/>
+          </button>
+          <a className="conversation-image-download" href={downloadUrl} download={att.filename} title={"Download "+att.filename}>↓</a>
+        </div>
+      </StepFrame>);
+  }
+  if (t === "error") return <StepFrame kind="error" copyText={msg.content}><div className="error-card"><span className="err-label">Something went wrong</span>{msg.content}</div></StepFrame>;
+  if (t === "cmd") {
+    const r = msg.result||{}; const lines = Array.isArray(r.lines)?r.lines:[];
+    const text = [r.title||"Command result", ...lines].join("\n");
+    return <StepFrame kind="cmd" copyText={text}><div className="cmd-result"><div className="cmd-result-title">{r.title||"Command result"}</div>{lines.map((l,i)=><div key={i} className="cmd-result-line">{l}</div>)}</div></StepFrame>;
+  }
+  if (t === "uploaded") {
+    const att = msg.attachment || {filename:msg.filename};
+    return <StepFrame kind="user" copyText={msg.filename}>{att.attachment_id
+      ? <ConversationAttachment att={att} sessionId={sessionId} onPreview={onPreviewImage}/>
+      : <div className="uploaded">{msg.filename}</div>}</StepFrame>;
+  }
   if (t === "system") {
-    // The only system messages persisted to the conversation are attachment
-    // presentations (ContextBuilder.presentNewAttachments). Render them as a
-    // durable attachment record so they survive reload; ignore any other system
-    // message. Header: [Attachment id=<id>] <filename> (<size> bytes, <mime>, source=...)
     const c = msg.content || "";
     if (!c.startsWith("[Attachment id=")) return null;
     const firstLine = c.split("\n")[0];
+    const idMatch = firstLine.match(/^\[Attachment id=([^\]]+)\]/);
     const m = firstLine.match(/^\[Attachment id=[^\]]*\]\s+(.+?)\s+\((\d+)\s*bytes,\s*([^,]+),\s*(.+)\)$/);
     const filename = m ? m[1] : firstLine.replace(/^\[Attachment id=[^\]]*\]\s*/, "");
     const meta = m ? (m[2] + " bytes · " + m[3] + " · " + m[4]) : "";
-    return (
-      <div className="step step-user"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="attach-record"><span className="attach-record-name">📎 {filename}</span>{meta && <span className="attach-record-meta">{meta}</span>}</div></div></div>);
+    const att = {attachment_id:idMatch ? idMatch[1] : "", filename, mime_type:m ? m[3] : ""};
+    return <StepFrame kind="user" copyText={filename}><ConversationAttachment att={att} meta={meta} sessionId={sessionId} onPreview={onPreviewImage}/></StepFrame>;
   }
   return null;
 }
@@ -171,12 +280,32 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint }) {
 
 function Hero({ onPick }) { return (
   <div className="empty">
-    <div className="hero-mark">◢◤ SJTUCLAW</div>
-    <div className="hero-thesis">An autonomous agent you <em>work with</em>, not just talk to.</div>
-    <div className="hero-sub">It calls tools, writes files in a workspace, remembers across sessions, and runs on a schedule. Start a session, then describe what you need done.</div>
-    <div className="hero-skills">
-      {SKILLS.map(s => (<button key={s.name} className="skill-card" onClick={() => onPick(s.name)}><div className="sk-name">{s.name}</div><div className="sk-desc">{s.desc}</div></button>))}
-    </div>
+    <section className="hero-copy">
+      <div className="hero-mark"><span className="hero-mark-dot"></span>AGENT WORKSPACE · 01</div>
+      <h1 className="hero-thesis">A quieter place for <em>ambitious work.</em></h1>
+      <p className="hero-sub">Give your agent a workspace and an outcome. It can reason across sessions, use tools, shape files, and return with work you can inspect.</p>
+      <div className="hero-proof" aria-label="Core capabilities">
+        <span>Persistent memory</span>
+        <span>Tool orchestration</span>
+        <span>Scheduled work</span>
+      </div>
+    </section>
+    <section className="hero-skills" aria-label="Starter skills">
+      <div className="hero-skills-head">
+        <span>Start from a playbook</span>
+        <small>Choose a direction. Refine it in conversation.</small>
+      </div>
+      {SKILLS.map((s, i) => (
+        <button key={s.name} className="skill-card" onClick={() => onPick(s.name)}>
+          <span className="sk-index">0{i + 1}</span>
+          <span className="sk-copy">
+            <strong className="sk-name">{s.name}</strong>
+            <span className="sk-desc">{s.desc}</span>
+          </span>
+          <span className="sk-arrow" aria-hidden="true">↗</span>
+        </button>
+      ))}
+    </section>
   </div>);}
 
 /* ── Settings: Models tab ─────────────────────────────────────────── */
@@ -385,32 +514,44 @@ function PersonalizeTab() {
 
 /* ── Settings: UI tab (themes) ────────────────────────────────────── */
 const THEMES = [
-  {id:"dark", name:"Workbench", desc:"Tinted instrument console. Dark, warm paper cards.", swatches:["#0e1518","#131c20","#2f8f86","#f3ece0"]},
-  {id:"light", name:"Atelier", desc:"Warm drafting-paper console. Light, petrol accent.", swatches:["#f4f1ea","#ffffff","#1f7a72","#1b2426"]},
-  {id:"dark-plus", name:"Dark+", desc:"VS Code's default dark. Neutral graphite, true-blue accent.", swatches:["#1e1e1e","#252526","#007acc","#d4d4d4"]},
-  {id:"monokai", name:"Monokai", desc:"The classic. Olive-black stage, neon green and hot pink.", swatches:["#272822","#3e3d32","#a6e22e","#f8f8f2"]},
-  {id:"one-dark", name:"One Dark", desc:"Atom's cool blue-grey console, soft sky-blue accent.", swatches:["#282c34","#2c313a","#61afef","#abb2bf"]},
-  {id:"dracula", name:"Dracula", desc:"Moody slate with a lavender glow and candy accents.", swatches:["#282a36","#343746","#bd93f9","#f8f8f2"]},
-  {id:"tokyo-night", name:"Tokyo Night", desc:"A quiet neon city. Indigo night, muted blue-violet.", swatches:["#1a1b26","#1f2335","#7aa2f7","#c0caf5"]},
-  {id:"github-dark", name:"GitHub Dark", desc:"GitHub's dim canvas. Near-black, cool blue, signal green.", swatches:["#0d1117","#161b22","#2f81f7","#e6edf3"]},
-  {id:"nord", name:"Nord", desc:"Arctic polar-night greys with frost-cyan highlights.", swatches:["#2e3440","#3b4252","#88c0d0","#d8dee9"]},
-  {id:"solarized-dark", name:"Solarized Dark", desc:"Deep teal with cyan and mustard. Ethan Schoonover's palette.", swatches:["#002b36","#073642","#2aa198","#93a1a1"]},
-  {id:"catppuccin", name:"Catppuccin", desc:"The Mocha palette. Warm dark base, pastel lavender.", swatches:["#1e1e2e","#313244","#cba6f7","#cdd6f4"]},
+  {id:"linen", tone:"light", name:"Linen", desc:"Warm editorial paper with oxblood accents.", swatches:["#f2ede3","#fffdf8","#9c4b35","#20211e"]},
+  {id:"gallery", tone:"light", name:"Gallery", desc:"Museum white, mineral grey, and quiet forest.", swatches:["#f3f4ef","#ffffff","#3f6558","#1c2420"]},
+  {id:"frost", tone:"light", name:"Frost", desc:"Cool daylight with precise cobalt details.", swatches:["#edf2f6","#fbfdff","#315f91","#172431"]},
+  {id:"nocturne", tone:"dark", name:"Nocturne", desc:"Deep ink, porcelain type, and mint signal.", swatches:["#090c0c","#121716","#a4e8cb","#ecf3ef"]},
+  {id:"aubergine", tone:"dark", name:"Aubergine", desc:"Plum-black atmosphere with orchid light.", swatches:["#130e16","#1d1621","#d7a9ea","#f4ecf5"]},
+  {id:"graphite", tone:"dark", name:"Graphite", desc:"Warm carbon with amber instrument light.", swatches:["#11110f","#1b1a17","#e8aa69","#f0ece4"]},
 ];
+
+const LEGACY_THEME_MAP = {
+  dark:"nocturne", light:"linen", "dark-plus":"graphite", monokai:"graphite",
+  "one-dark":"nocturne", dracula:"aubergine", "tokyo-night":"aubergine",
+  "github-dark":"nocturne", nord:"nocturne", "solarized-dark":"nocturne",
+  catppuccin:"aubergine",
+};
+function normalizeTheme(value) {
+  const mapped = LEGACY_THEME_MAP[value] || value;
+  return THEMES.some(t => t.id === mapped) ? mapped : "nocturne";
+}
+
 function UITab({theme, setTheme}) {
   return (
     <div>
-      <div className="settings-section-label">Interface Theme</div>
-      <div style={{display:"flex", flexWrap:"wrap", gap:"12px"}}>
-        {THEMES.map(t => (
-          <div key={t.id} className={"theme-card" + (theme===t.id?" active":"")} onClick={()=>setTheme(t.id)}>
-            <div className="theme-swatch">{t.swatches.map((c,i)=><span key={i} style={{background:c}}></span>)}</div>
-            <div className="tname">{t.name}</div>
-            <div className="tdesc">{t.desc}</div>
+      {["light", "dark"].map(tone => (
+        <section className="theme-group" key={tone}>
+          <div className="settings-section-label">{tone === "light" ? "Light studios" : "Dark studios"}</div>
+          <div className="theme-grid">
+            {THEMES.filter(t => t.tone === tone).map(t => (
+              <button key={t.id} type="button" aria-pressed={theme===t.id}
+                className={"theme-card" + (theme===t.id?" active":"")} onClick={()=>setTheme(t.id)}>
+                <span className="theme-swatch">{t.swatches.map((c,i)=><i key={i} style={{background:c}}></i>)}</span>
+                <span className="tname">{t.name}<small>{theme===t.id ? "Selected" : tone}</small></span>
+                <span className="tdesc">{t.desc}</span>
+              </button>
+            ))}
           </div>
-        ))}
-      </div>
-      <div className="settings-note" style={{marginTop:"14px"}}>Theme is stored in your browser (localStorage) and applies instantly.</div>
+        </section>
+      ))}
+      <div className="settings-note theme-note">Your selection is stored in this browser and applied instantly.</div>
     </div>
   );
 }
@@ -476,39 +617,52 @@ function ParsedPreview({ att, sessionId }) {
   );
 }
 
-function PreviewModal({ att, sessionId, onClose }) {
-  const rawUrl = API + "/attachments/" + att.attachment_id + "?session_id=" + encodeURIComponent(sessionId);
+function AttachmentPreviewPanel({ att, attachments, sessionId, onSelect, onClose }) {
+  const rawUrl = API + "/attachments/" + att.attachment_id + "?session_id=" + encodeURIComponent(sessionId) + "&inline=true";
+  const downloadUrl = API + "/attachments/" + att.attachment_id + "?session_id=" + encodeURIComponent(sessionId);
   const mime = att.mime_type || "";
   const isImg = mime.startsWith("image/");
-  const isPdf = mime.includes("pdf");
+  const isPdf = mime.includes("pdf") || /\.pdf$/i.test(att.filename || "");
   const hasParsed = /\.(pdf|docx|xlsx|txt|md|csv|json|xml|html)$/i.test(att.filename) || mime.startsWith("text/");
   const [tab, setTab] = useState("raw");
   const showTabs = isPdf && hasParsed;
+  const previewable = attachments.filter(isNativePreview);
+  useEffect(() => { setTab("raw"); }, [att.attachment_id]);
   return (
-    <div className="overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="dialog" style={{maxWidth:"92vw", width:"auto", padding:0, overflow:"hidden"}}>
-        <div className="dialog-title" style={{display:"flex", justifyContent:"space-between", alignItems:"center", paddingRight:"14px"}}>
-          <span>{att.filename}</span>
-          <button onClick={onClose} style={{background:"none", border:"none", fontSize:"20px", cursor:"pointer", color:"inherit"}}>×</button>
+    <aside className="preview-panel" aria-label="Attachment preview">
+      <header className="preview-head">
+        <div className="preview-heading">
+          <span className="preview-eyebrow">{isImg ? "IMAGE PREVIEW" : "PDF PREVIEW"}</span>
+          <select className="preview-file-select" value={att.attachment_id}
+            onChange={e => onSelect(previewable.find(a => a.attachment_id === e.target.value) || att)}
+            title="Choose a file to preview">
+            {previewable.map(a => <option value={a.attachment_id} key={a.attachment_id}>{a.filename}</option>)}
+          </select>
         </div>
-        {showTabs && (
-          <div style={{display:"flex", gap:"4px", padding:"0 10px", borderBottom:"1px solid var(--border,#ddd)"}}>
-            <button onClick={()=>setTab("raw")} style={{padding:"6px 12px", cursor:"pointer", border:"none", background:"none", borderBottom: tab==="raw"?"2px solid #4a8":"none"}}>原文件</button>
-            <button onClick={()=>setTab("parsed")} style={{padding:"6px 12px", cursor:"pointer", border:"none", background:"none", borderBottom: tab==="parsed"?"2px solid #4a8":"none"}}>解析</button>
-          </div>
-        )}
-        <div style={{padding:"10px", maxHeight:"80vh", overflow:"auto", textAlign: isImg ? "center" : "left"}}>
-          {isImg
-            ? <img src={rawUrl} alt={att.filename} style={{maxWidth:"100%", maxHeight:"74vh", display:"inline-block"}}/>
-            : isPdf
-              ? (showTabs && tab === "parsed" ? <ParsedPreview att={att} sessionId={sessionId}/>
-                 : <iframe src={rawUrl} title={att.filename} style={{width:"82vw", height:"74vh", border:"none"}}></iframe>)
+        <div className="preview-actions">
+          <a className="preview-action" href={rawUrl} target="_blank" rel="noreferrer" title="Open in a new tab">↗</a>
+          <a className="preview-action preview-download" href={downloadUrl} download={att.filename}
+            title={"Download "+att.filename} aria-label={"Download "+att.filename}>↓</a>
+          <button className="preview-action" type="button" onClick={onClose} title="Close preview">×</button>
+        </div>
+      </header>
+      {showTabs && (
+        <nav className="preview-tabs" aria-label="PDF preview mode">
+          <button type="button" className={tab==="raw"?"active":""} onClick={()=>setTab("raw")}>原文件</button>
+          <button type="button" className={tab==="parsed"?"active":""} onClick={()=>setTab("parsed")}>解析文本</button>
+        </nav>
+      )}
+      <div className={"preview-body"+(isImg?" image":"")}>
+        {isImg
+          ? <img src={rawUrl} alt={att.filename}/>
+          : isPdf
+            ? (showTabs && tab === "parsed" ? <ParsedPreview att={att} sessionId={sessionId}/>
+               : <iframe src={rawUrl+"#toolbar=1&navpanes=0"} title={att.filename}></iframe>)
             : hasParsed
               ? <ParsedPreview att={att} sessionId={sessionId}/>
               : <a href={rawUrl} target="_blank" rel="noreferrer">Download {att.filename}</a>}
-        </div>
       </div>
-    </div>
+    </aside>
   );
 }
 
@@ -739,7 +893,7 @@ function App() {
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [previewAtt, setPreviewAtt] = useState(null);
   const [pendingSkill, setPendingSkill] = useState(null);
-  const [theme, setThemeState] = useState(() => localStorage.getItem("sjtuclaw-theme") || "dark");
+  const [theme, setThemeState] = useState(() => normalizeTheme(localStorage.getItem("sjtuclaw-theme")));
   const [dropActive, setDropActive] = useState(false);
   const [uploading, setUploading] = useState(0); // 0=done, 0-100=percent
   const convRef = useRef(null);
@@ -765,11 +919,15 @@ function App() {
   }, [sessions, currentId]);
   // Apply theme on mount + persist to localStorage
   const setTheme = useCallback((t) => {
-    setThemeState(t);
-    localStorage.setItem("sjtuclaw-theme", t);
-    document.documentElement.setAttribute("data-theme", t);
+    const next = normalizeTheme(t);
+    setThemeState(next);
+    localStorage.setItem("sjtuclaw-theme", next);
+    document.documentElement.setAttribute("data-theme", next);
   }, []);
-  useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, []);
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.style.colorScheme = THEMES.find(t => t.id === theme)?.tone || "dark";
+  }, [theme]);
   useEffect(() => {
     const el = convRef.current;
     if (!el) return;
@@ -955,6 +1113,7 @@ function App() {
     // must leave the UI on the previous session, not a phantom one.
     try {
       const s = await api("/sessions/"+id);
+      setPreviewAtt(null);
       setCurrentId(id);
       dispatchMsg({type:"set", msgs:Array.isArray(s.messages)?s.messages:[]});
       loadAttachments(id);
@@ -975,7 +1134,12 @@ function App() {
     try {
       await api("/sessions/"+sid, { method:"DELETE" });
       setSessions(p => p.filter(s => s.session_id!==sid));
-      if (currentId===sid) { setCurrentId(""); dispatchMsg({type:"set", msgs:[]}); }
+      if (currentId===sid) {
+        setCurrentId("");
+        setPreviewAtt(null);
+        setAttachments([]);
+        dispatchMsg({type:"set", msgs:[]});
+      }
     } catch(e) { flash("Couldn't delete that session."); }
   };
 
@@ -1047,7 +1211,12 @@ function App() {
           await loadSessions();
         } else if (ik === "delete_session") {
           await loadSessions();
-          if (r.session_id === currentId) { setCurrentId(""); dispatchMsg({type:"set", msgs:[]}); }
+          if (r.session_id === currentId) {
+            setCurrentId("");
+            setPreviewAtt(null);
+            setAttachments([]);
+            dispatchMsg({type:"set", msgs:[]});
+          }
         } else {
           if (currentId) loadAttachments(currentId);  // /file etc. -> refresh chips
         }
@@ -1107,8 +1276,14 @@ function App() {
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) setUploading(Math.round(100*e.loaded/e.lengthComputable)); };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        try { const a=JSON.parse(xhr.responseText); setAttachments(p => [...p, a]); } catch(e){}
-        dispatchMsg({type:"add-uploaded", filename:file.name});
+        try {
+          const a=JSON.parse(xhr.responseText);
+          setAttachments(p => [...p, a]);
+          if (isNativePreview(a)) setPreviewAtt(a);
+          dispatchMsg({type:"add-uploaded", attachment:a});
+        } catch(e) {
+          dispatchMsg({type:"add-uploaded", filename:file.name});
+        }
         setUploading(0);
       } else { flash("Upload failed."); setUploading(0); }
     };
@@ -1268,12 +1443,20 @@ function App() {
 
   const cur = sessions.find(s => s.session_id===currentId) || null;
   const empty = messages.length===0 && !loading;
+  const previewableAttachments = attachments.filter(isNativePreview);
   const isComposing = (e) => { if (e.type==="compositionstart") composingRef.current=true; else if (e.type==="compositionend") composingRef.current=false; };
 
   return (
     <>
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark"><svg viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="lobster-gradient" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stopColor="#ff4d4d"/><stop offset="100%" stopColor="#991b1b"/></linearGradient></defs><path d="M60 10 C30 10 15 35 15 55 C15 75 30 95 45 100 L45 110 L55 110 L55 100 C55 100 60 102 65 100 L65 110 L75 110 L75 100 C90 95 105 75 105 55 C105 35 90 10 60 10Z" fill="url(#lobster-gradient)"/><path d="M20 45 C5 40 0 50 5 60 C10 70 20 65 25 55 C28 48 25 45 20 45Z" fill="url(#lobster-gradient)"/><path d="M100 45 C115 40 120 50 115 60 C110 70 100 65 95 55 C92 48 95 45 100 45Z" fill="url(#lobster-gradient)"/><path d="M45 15 Q35 5 30 8" stroke="#ff4d4d" strokeWidth="3" strokeLinecap="round"/><path d="M75 15 Q85 5 90 8" stroke="#ff4d4d" strokeWidth="3" strokeLinecap="round"/><circle cx="45" cy="35" r="6" fill="#050810"/><circle cx="75" cy="35" r="6" fill="#050810"/><circle cx="46" cy="34" r="2.5" fill="#00e5cc"/><circle cx="76" cy="34" r="2.5" fill="#00e5cc"/></svg>SJTUClaw</span></div>
+        <div className="brand">
+          <span className="brand-mark">
+            <span className="brand-symbol" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none"><path d="M8 8.5 15.5 16 8 23.5M24 8.5 16.5 16l7.5 7.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/><circle cx="16" cy="16" r="2.6" fill="currentColor"/></svg>
+            </span>
+            <span className="brand-copy"><strong>SJTUClaw</strong><small>Agent workspace</small></span>
+          </span>
+        </div>
         <div className="side-top">
           <button className="side-btn settings" onClick={() => setShowSettings(true)}>Settings</button>
           <button className="side-btn new-sess" onClick={startSession}>Start a Session</button>
@@ -1304,7 +1487,6 @@ function App() {
           <button className="ctx-item danger" onClick={()=>deleteSession(ctxMenu.sessionId)}>Delete</button>
         </div>
       )}
-      {previewAtt && <PreviewModal att={previewAtt} sessionId={currentId} onClose={()=>setPreviewAtt(null)}/>}
       {renameTarget && <RenameDialog session={renameTarget} onRename={renameSession} onClose={()=>setRenameTarget(null)}/>}
       {showSettings && <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}/>}
       {showWorkspace && <WorkspaceDialog
@@ -1317,6 +1499,22 @@ function App() {
         <div className="topbar">
           <div className="topbar-title">{cur ? cur.title : <span className="muted">No session selected</span>}</div>
           {cur && cur.workspace && <div className="topbar-ws" title={cur.workspace}><span className="ws-glyph">📁</span><span className="ws-path">{cur.workspace}</span></div>}
+          {previewableAttachments.length > 0 && (
+            <button className={"files-btn"+(previewAtt?" active":"")} type="button"
+              onClick={()=>setPreviewAtt(previewAtt ? null : previewableAttachments[previewableAttachments.length-1])}
+              title={previewAtt ? "Close attachment preview" : "Preview PDF and images"}>
+              <span className="files-btn-mark">⌑</span>
+              <span>Files</span>
+              <small>{previewableAttachments.length}</small>
+            </button>
+          )}
+          <button className="theme-quick" onClick={() => {
+            const current = THEMES.findIndex(t => t.id === theme);
+            setTheme(THEMES[(current + 1) % THEMES.length].id);
+          }} title="Switch studio theme">
+            <span className="theme-quick-orbit" aria-hidden="true"><i></i><i></i></span>
+            <span>{THEMES.find(t => t.id === theme)?.name || "Theme"}</span>
+          </button>
           <div className={"status"+(loading?" working":"")+(toast?" error":"")}>
             <span className="status-dot"></span>
             {streaming?"streaming":loading?"working":toast?"error":"idle"}
@@ -1331,37 +1529,28 @@ function App() {
           <button className="hist-btn" onClick={openHistory} title="Approval history">Approvals</button>
           <button className="hist-btn" onClick={openTasks} title="Scheduled tasks">Tasks</button>
         </div>
-        <div className="conversation" ref={convRef}>
-          <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; they will be stored in the session</div>
-          {!currentId ? <Hero onPick={pickSkill}/> : empty ? <div className="empty-mini">Send a message to start working with the agent.</div> : (
-            <>
-              {messages.filter(m => m && m.type).map((m,i) => {
-                const isLast = i===messages.length-1;
-                const s = streaming && isLast && m.type==="assistant";
-                return <Step key={i} msg={m} streaming={s} sessionId={currentId} onPreviewImage={setPreviewAtt}/>;
-              })}
-              {loading && !streaming && <Pending/>}
-            </>
-          )}
+        <div className={"workspace-stage"+(previewAtt?" has-preview":"")}>
+          <div className="conversation" ref={convRef}>
+            <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; they will be stored in the session</div>
+            {!currentId ? <Hero onPick={pickSkill}/> : empty ? <div className="empty-mini">Send a message to start working with the agent.</div> : (
+              <>
+                {messages.filter(m => m && m.type).map((m,i) => {
+                  const isLast = i===messages.length-1;
+                  const s = streaming && isLast && m.type==="assistant";
+                  return <Step key={i} msg={m} streaming={s} sessionId={currentId} onPreviewImage={setPreviewAtt}/>;
+                })}
+                {loading && !streaming && <Pending/>}
+              </>
+            )}
+          </div>
+          {previewAtt && <AttachmentPreviewPanel att={previewAtt} attachments={attachments}
+            sessionId={currentId} onSelect={setPreviewAtt} onClose={()=>setPreviewAtt(null)}/>}
         </div>
         <div className="composer">
           {cmd.open && cmd.items.length>0 && (
             <CommandPopup items={cmd.items} selected={cmd.selected} onSelect={pickCmd} popupRef={cmdPopupRef}/>
           )}
-          {attachments.length>0 && (
-            <div className="attachments">
-              {attachments.map(a => {
-                const isImg = (a.mime_type||"").startsWith("image/");
-                const url = API+"/attachments/"+a.attachment_id+"?session_id="+encodeURIComponent(currentId);
-                return (<span key={a.attachment_id} className="attach-tag" title={a.filename} onClick={()=>setPreviewAtt(a)} style={{cursor:"pointer"}}>
-                  {isImg && <img src={url} alt="" style={{width:"20px", height:"20px", objectFit:"cover", borderRadius:"3px", verticalAlign:"middle", marginRight:"6px"}}/>}
-                  <span className="at-name">{a.filename}</span>
-                  <span className="at-size">{fmtSize(a.size)}</span>
-                </span>);
-              })}
-            </div>
-          )}
-          {uploading>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{width:uploading+"%"}}></div></div>}
+          {uploading>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{transform:`scaleX(${uploading/100})`}}></div></div>}
           <div className="composer-row">
             <textarea ref={taRef} defaultValue=""
                       onChange={e => { setHasText(e.target.value.trim().length > 0); scheduleComplete(e.target.value); }}

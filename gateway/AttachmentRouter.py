@@ -56,14 +56,23 @@ def createAttachmentRouter(
         return [_toResponse(a, session_id) for a in attachment_index.list(session_id)]
 
     @router.get("/{attachment_id}")
-    async def getAttachment(session_id: str = Query(...), attachment_id: str = "") -> FileResponse:
+    async def getAttachment(
+        session_id: str = Query(...),
+        attachment_id: str = "",
+        inline: bool = Query(False, description="Render supported files in the browser instead of downloading."),
+    ) -> FileResponse:
         att = attachment_index.get(session_id, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="Attachment not found")
         path = attachment_store.getPath(session_id, attachment_id)
         if path is None:
             raise HTTPException(status_code=404, detail="Attachment file not found")
-        return FileResponse(path, media_type=att.mime_type, filename=att.filename)
+        return FileResponse(
+            path,
+            media_type=att.mime_type,
+            filename=att.filename,
+            content_disposition_type="inline" if inline else "attachment",
+        )
 
     @router.delete("/{attachment_id}")
     async def deleteAttachment(session_id: str = Query(...), attachment_id: str = "") -> dict[str, bool]:
