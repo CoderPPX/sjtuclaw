@@ -13,6 +13,7 @@ class SkillLoadError(Exception):
 
 
 SKILLS_ROOT = Path("skills")
+MCP_ROOT = Path("mcp")
 _RESOURCE_DIRS = ("scripts", "references", "assets")
 
 
@@ -26,13 +27,13 @@ class SkillLoader:
         return self._skills_root
 
     def skillNames(self) -> list[str]:
-        if not self._skills_root.is_dir():
-            return []
-        return sorted(
-            path.name
-            for path in self._skills_root.iterdir()
-            if path.is_dir() and (path / "SKILL.md").is_file()
-        )
+        names: set[str] = set()
+        for root in (self._skills_root, MCP_ROOT):
+            if root.is_dir():
+                for path in root.iterdir():
+                    if path.is_dir() and (path / "SKILL.md").is_file():
+                        names.add(path.name)
+        return sorted(names)
 
     def loadMetadata(self, skill_name: str) -> Skill:
         """Load only the frontmatter used by the always-on skill index."""
@@ -73,10 +74,11 @@ class SkillLoader:
         normalized = PurePosixPath(skill_name.replace("\\", "/"))
         if normalized.is_absolute() or len(normalized.parts) != 1 or normalized.name != skill_name:
             raise SkillLoadError(f"Invalid skill name: {skill_name}")
-        skill_dir = self._skills_root / skill_name
-        if not skill_dir.is_dir() or not (skill_dir / "SKILL.md").is_file():
-            raise SkillLoadError(f"Skill not found: {skill_name}")
-        return skill_dir
+        for root in (self._skills_root, MCP_ROOT):
+            skill_dir = root / skill_name
+            if skill_dir.is_dir() and (skill_dir / "SKILL.md").is_file():
+                return skill_dir
+        raise SkillLoadError(f"Skill not found: {skill_name}")
 
     def resolveResource(
         self,

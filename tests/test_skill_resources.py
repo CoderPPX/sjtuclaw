@@ -205,10 +205,11 @@ class SkillRouterTest(unittest.TestCase):
         r = client.get("/skills")
         self.assertEqual(r.status_code, 200)
         data = r.json()
-        self.assertEqual(len(data), 1)
-        self.assertEqual(data[0]["name"], "demo-skill")
-        self.assertEqual(data[0]["display_name"], "Demo Skill")
-        self.assertEqual(data[0]["short_description"], "fixture demo")
+        names = [s["name"] for s in data]
+        self.assertIn("demo-skill", names)
+        demo = [s for s in data if s["name"] == "demo-skill"][0]
+        self.assertEqual(demo["display_name"], "Demo Skill")
+        self.assertEqual(demo["short_description"], "fixture demo")
 
 
 if __name__ == "__main__":

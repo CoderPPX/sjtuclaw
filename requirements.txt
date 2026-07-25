@@ -31,3 +31,9 @@ reportlab  # test-only: generates sample PDFs for document-parser tests
 
 # Feishu bot entry point (app.feishu)
 lark-oapi
+
+# MCP client (shuiyuan-mcp integration)
+# mcp  # not needed: shuiyuan integrated directly via Python httpx
+
+# Shuiyuan (Discourse) integration
+cryptography

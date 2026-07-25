@@ -45,6 +45,9 @@ from agent.tools.WorkspaceTools import (
 )
 from agent.tools.SkillTools import SelectSkillTool
 from agent.tools.SkillResourceTools import ReadSkillResourceTool, RunSkillScriptTool
+from agent.shuiyuan.ShuiyuanConfig import loadShuiyuanConfig
+from agent.shuiyuan.ShuiyuanClient import ShuiyuanClient
+from agent.shuiyuan.ShuiyuanTools import CheckShuiyuanRepliesTool, SearchShuiyuanTool, ReadShuiyuanTopicTool, GetShuiyuanUserTool, CreateShuiyuanTopicTool, ReplyShuiyuanTool, ReadShuiyuanPostsTool
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
@@ -162,6 +165,20 @@ def buildRuntime(interactive: bool = False) -> None:
     _tool_registry.register(SelectSkillTool(_skill_registry))
     _tool_registry.register(ReadSkillResourceTool(_skill_registry))
     _tool_registry.register(RunSkillScriptTool(_skill_registry))
+
+    # Shuiyuan (Discourse) tools - register if API key configured.
+    _shuiyuan_config = loadShuiyuanConfig()
+    if _shuiyuan_config.hasApiKey:
+        _shuiyuan_client = ShuiyuanClient(_shuiyuan_config)
+        _tool_registry.register(SearchShuiyuanTool(_shuiyuan_client))
+        _tool_registry.register(CheckShuiyuanRepliesTool(_shuiyuan_client))
+        _tool_registry.register(ReadShuiyuanTopicTool(_shuiyuan_client))
+        _tool_registry.register(GetShuiyuanUserTool(_shuiyuan_client))
+        _tool_registry.register(CreateShuiyuanTopicTool(_shuiyuan_client))
+        _tool_registry.register(ReplyShuiyuanTool(_shuiyuan_client))
+        _tool_registry.register(ReadShuiyuanPostsTool(_shuiyuan_client))
+    else:
+        print("[runtime] Shuiyuan API key not configured; run 'python -m app.shuiyuan' to set up.")
 
     executor = ToolExecutor(_tool_registry)
     _session_manager = SessionManager()
