@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from typing import Any
 
 from agent.tools.ToolDefinition import ToolDefinition
 from agent.tools.ToolCall import ToolCall
@@ -29,3 +30,13 @@ class Tool(ABC):
             A ToolResult with the execution result or error.
         """
         ...
+
+    def approvalHint(self, arguments: dict[str, Any]) -> str:
+        """Extra, user-facing context for the approval card (default: none).
+
+        This is shown to the *user* (not the LLM) when a write tool needs
+        approval, so a tool can surface code-resolved values the LLM never sees
+        in its arguments -- e.g. a reply target computed from prior reads.
+        Returns "" by default; tools override it as needed.
+        """
+        return ""

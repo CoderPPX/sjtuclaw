@@ -231,6 +231,29 @@ class ShuiyuanClientTest(unittest.TestCase):
         sent = mock_post.call_args[1]["data"]
         self.assertIn("Reply body", sent["raw"])
         self.assertIn("发自我的 SJTUClaw", sent["raw"])  # signature appended
+        self.assertNotIn("reply_to_post_number", sent)  # top-level reply by default
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    def test_reply_to_post_number_threads(self, mock_post) -> None:
+        mock_post.return_value = self._mockResp(200, {"id": 2, "topic_id": 50})
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        client.reply(50, "Reply body", reply_to_post_number=905)
+        sent = mock_post.call_args[1]["data"]
+        self.assertEqual(sent["topic_id"], 50)
+        self.assertEqual(sent["reply_to_post_number"], 905)  # threaded under post 905
+
+    def test_reply_target_cache(self) -> None:
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        self.assertEqual(client.replyTarget(464811), 0)  # unknown topic -> 0
+        client.setReplyTarget(464811, 612)
+        self.assertEqual(client.replyTarget(464811), 612)
+        # re-reading the same topic overwrites the focus post
+        client.setReplyTarget(464811, 700)
+        self.assertEqual(client.replyTarget(464811), 700)
+        # invalid ids are ignored
+        client.setReplyTarget(0, 5)
+        client.setReplyTarget(464811, 0)
+        self.assertEqual(client.replyTarget(464811), 700)
 
     @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
     def test_post_401_raises(self, mock_post) -> None:
@@ -458,6 +481,46 @@ class ShuiyuanToolsTest(unittest.TestCase):
         r = self._call(tool, {"topic_id": "not-a-number"})
         self.assertTrue(r.is_error)
 
+    def test_read_topic_records_target_for_post_number(self) -> None:
+        """post_number mode records that post so reply threads under it."""
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.getCurrentUsername.return_value = "bot"
+        mock_client.readTopic.return_value = {
+            "id": 464811,
+            "post_stream": {"posts": [{"id": 1, "post_number": 612}]},
+        }
+        tool = ReadShuiyuanTopicTool(mock_client)
+        self._call(tool, {"topic_id": 464811, "post_number": 612})
+        mock_client.setReplyTarget.assert_called_once_with(464811, 612)
+
+    def test_read_topic_records_target_for_visible_floor(self) -> None:
+        """visible_floor resolves to one post; that post_number is recorded."""
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.getCurrentUsername.return_value = "bot"
+        mock_client.readVisibleFloor.return_value = {
+            "post_stream": {"posts": [{"id": 9, "post_number": 917}]}
+        }
+        tool = ReadShuiyuanTopicTool(mock_client)
+        self._call(tool, {"topic_id": 467752, "visible_floor": 909})
+        mock_client.setReplyTarget.assert_called_once_with(467752, 917)
+
+    def test_read_topic_no_target_for_page_browse(self) -> None:
+        """Page reads return many posts; no single target is recorded."""
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.getCurrentUsername.return_value = "bot"
+        mock_client.readTopic.return_value = {
+            "id": 1,
+            "post_stream": {
+                "posts": [
+                    {"id": 1, "post_number": 1},
+                    {"id": 2, "post_number": 2},
+                ]
+            },
+        }
+        tool = ReadShuiyuanTopicTool(mock_client)
+        self._call(tool, {"topic_id": 1, "page": 1})
+        mock_client.setReplyTarget.assert_not_called()
+
     def test_get_user_tool(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
         mock_client.getUser.return_value = {"user": {"username": "bob"}}
@@ -501,14 +564,38 @@ class ShuiyuanToolsTest(unittest.TestCase):
 
     def test_reply_tool(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.replyTarget.return_value = 0  # no prior focused read -> top-level
         mock_client.reply.return_value = {"id": 2}
         tool = ReplyShuiyuanTool(mock_client)
         r = self._call(tool, {"topic_id": 100, "raw": "Reply"})
         self.assertFalse(r.is_error)
-        mock_client.reply.assert_called_once_with(100, "Reply")
+        mock_client.reply.assert_called_once_with(100, "Reply", 0)
+
+    def test_reply_tool_threads_under_read_post(self) -> None:
+        """The tool threads under the post the client recorded, not an LLM arg."""
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.replyTarget.return_value = 905  # read_shuiyuan_topic recorded 905
+        mock_client.reply.return_value = {"id": 2}
+        tool = ReplyShuiyuanTool(mock_client)
+        r = self._call(tool, {"topic_id": 100, "raw": "Reply"})
+        self.assertFalse(r.is_error)
+        mock_client.replyTarget.assert_called_once_with(100)
+        mock_client.reply.assert_called_once_with(100, "Reply", 905)
+
+    def test_reply_tool_ignores_llm_reply_to_arg(self) -> None:
+        """reply_to_post_number is not in the schema; an LLM-passed value is ignored."""
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.replyTarget.return_value = 0
+        mock_client.reply.return_value = {"id": 2}
+        tool = ReplyShuiyuanTool(mock_client)
+        self.assertNotIn("reply_to_post_number", tool.definition.parameters["properties"])
+        r = self._call(tool, {"topic_id": 100, "raw": "Reply", "reply_to_post_number": 905})
+        self.assertFalse(r.is_error)
+        mock_client.reply.assert_called_once_with(100, "Reply", 0)  # recorded target wins
 
     def test_reply_tool_missing_args(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.replyTarget.return_value = 0
         tool = ReplyShuiyuanTool(mock_client)
         r = self._call(tool, {"topic_id": 0, "raw": ""})
         self.assertTrue(r.is_error)
@@ -517,16 +604,36 @@ class ShuiyuanToolsTest(unittest.TestCase):
         tool = ReplyShuiyuanTool(mock.Mock(spec=ShuiyuanClient))
         self.assertEqual(tool.definition.safety_level, "write")
 
-    def test_reply_tool_dice_rolls_and_replies(self) -> None:
-        """When dice_nums+dice_max are passed, code rolls & skips raw."""
+    def test_reply_tool_approval_hint_with_target(self) -> None:
+        """approvalHint surfaces the code-resolved reply target to the user."""
         mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.replyTarget.return_value = 1142
+        tool = ReplyShuiyuanTool(mock_client)
+        hint = tool.approvalHint({"topic_id": 471824, "raw": "hi"})
+        self.assertIn("1142", hint)
+        mock_client.replyTarget.assert_called_once_with(471824)
+
+    def test_reply_tool_approval_hint_without_target(self) -> None:
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.replyTarget.return_value = 0
+        tool = ReplyShuiyuanTool(mock_client)
+        hint = tool.approvalHint({"topic_id": 471824, "raw": "hi"})
+        self.assertIn("top-level", hint)
+
+    def test_reply_tool_dice_rolls_and_replies(self) -> None:
+        """When dice_nums+dice_max are passed, code rolls & skips raw; threads under recorded post."""
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.replyTarget.return_value = 905  # the dice-requesting post was read
         mock_client.reply.return_value = {"id": 999}
         tool = ReplyShuiyuanTool(mock_client)
         r = self._call(tool, {"topic_id": 100, "dice_nums": 2, "dice_max": 6})
         self.assertFalse(r.is_error)
-        raw_arg = mock_client.reply.call_args[0][1]
+        call = mock_client.reply.call_args
+        self.assertEqual(call[0][0], 100)  # topic_id
+        raw_arg = call[0][1]
         self.assertTrue(raw_arg.startswith(":game_die:"))
         self.assertEqual(len(raw_arg.split()), 3)
+        self.assertEqual(call[0][2], 905)  # dice reply threads under the requesting post
 
     def test_read_posts_tool(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
@@ -559,6 +666,33 @@ class ShuiyuanToolsTest(unittest.TestCase):
         self._call(tool, {"topic_id": 1, "post_ids": ids})
         sent = mock_client.readPosts.call_args[0][1]
         self.assertEqual(len(sent), 20)
+
+    def test_read_posts_records_target_for_single_post(self) -> None:
+        """A single-post read is focused -> recorded for reply threading."""
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.getCurrentUsername.return_value = "bot"
+        mock_client.readPosts.return_value = {
+            "post_stream": {"posts": [{"id": 9671613, "post_number": 917}]}
+        }
+        tool = ReadShuiyuanPostsTool(mock_client)
+        self._call(tool, {"topic_id": 467752, "post_ids": [9671613]})
+        mock_client.setReplyTarget.assert_called_once_with(467752, 917)
+
+    def test_read_posts_no_target_for_multiple(self) -> None:
+        """Multi-post reads are ambiguous -> no target recorded."""
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.getCurrentUsername.return_value = "bot"
+        mock_client.readPosts.return_value = {
+            "post_stream": {
+                "posts": [
+                    {"id": 1, "post_number": 1},
+                    {"id": 2, "post_number": 2},
+                ]
+            }
+        }
+        tool = ReadShuiyuanPostsTool(mock_client)
+        self._call(tool, {"topic_id": 1, "post_ids": [1, 2]})
+        mock_client.setReplyTarget.assert_not_called()
 
 
 class SkillLoaderMcpScanTest(unittest.TestCase):

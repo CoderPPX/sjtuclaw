@@ -43,11 +43,12 @@ class _FakeWriteTool(Tool):
         return ToolResult(tool_call_id=tc.tool_call_id, tool_name="fake_write", result="done")
 
 
-def _makeRuntime():
+def _makeRuntime(tool=None):
     am = ApprovalManager()
     am.interactive = False  # web/Gateway mode -> blocking
     tr = ToolRegistry()
-    tool = _FakeWriteTool()
+    if tool is None:
+        tool = _FakeWriteTool()
     tr.register(tool)
     te = ToolExecutor(tr)
     rt = AgentRuntime(
@@ -56,6 +57,12 @@ def _makeRuntime():
         runtime_config=None, approval_manager=am, workspace_manager=None,
     )
     return rt, am, tool
+
+
+class _HintingWriteTool(_FakeWriteTool):
+    """A write tool that surfaces a code-resolved value via approvalHint."""
+    def approvalHint(self, arguments: dict) -> str:
+        return "threads under post #1142"
 
 
 class BlockingApprovalTest(unittest.TestCase):
@@ -111,6 +118,23 @@ class BlockingApprovalTest(unittest.TestCase):
         t.join()
         self.assertTrue(result.is_error)
         self.assertIn("don't touch prod config", result.result)
+
+    def test_approval_hint_surfaces_in_event(self):
+        """A tool's approvalHint (code-resolved context) reaches the approval card."""
+        rt, am, tool = _makeRuntime(_HintingWriteTool())
+        tc = ToolCall(tool_call_id="x", tool_name="fake_write", arguments={}, session_id="s1")
+        events = []
+
+        def rejecter():
+            while not events:
+                time.sleep(0.02)
+            am.reject(events[0].approval_id, "no")
+
+        t = threading.Thread(target=rejecter)
+        t.start()
+        rt._executeWithApproval("s1", tc, None, lambda e: events.append(e))
+        t.join()
+        self.assertIn("threads under post #1142", events[0].risk_hint)
 
 
 if __name__ == "__main__":

@@ -275,6 +275,16 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint }) {
   if (tool_name === "select_skill") {
     return (<div className="ad"><div className="ad-meta">reason: {a.reason || ""}</div></div>);
   }
+  if (tool_name === "reply_shuiyuan") {
+    const dice = a.dice_nums && a.dice_max;
+    return (<div className="ad">
+      <div className="ad-meta">reply to topic {a.topic_id || "?"}</div>
+      {dice
+        ? <div className="ad-meta">🎲 dice: {a.dice_nums}d{a.dice_max}</div>
+        : <pre className="ad-code">{truncateLines(a.raw || "", 15)}</pre>}
+      {hint && <div className="ad-meta">↳ {hint}</div>}
+    </div>);
+  }
   return (<div className="ad"><pre className="ad-code">{JSON.stringify(a, null, 2)}</pre></div>);
 }
 

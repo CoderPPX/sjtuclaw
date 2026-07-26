@@ -632,11 +632,16 @@ class AgentRuntime:
         if approval.status == "pending":
             if not am.interactive:
                 if on_event:
+                    hint = riskHint(tc.tool_name, tc.arguments)
+                    if tool is not None:
+                        extra = tool.approvalHint(tc.arguments)
+                        if extra:
+                            hint = f"{hint} · {extra}" if hint else extra
                     on_event(ApprovalRequiredEvent(
                         approval_id=approval.approval_id,
                         tool_name=tc.tool_name,
                         arguments=tc.arguments,
-                        risk_hint=riskHint(tc.tool_name, tc.arguments),
+                        risk_hint=hint,
                     ))
                     approval = am.waitForDecision(
                         approval.approval_id, cancel_event=abort_ev)
