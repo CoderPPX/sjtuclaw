@@ -28,8 +28,8 @@ from agent.shuiyuan.ShuiyuanConfig import (  # noqa: E402
 from agent.shuiyuan.DiceCommand import DiceMatch, detectDice, rollDice  # noqa: E402
 from agent.shuiyuan.ShuiyuanTools import (  # noqa: E402
     CheckShuiyuanRepliesTool, CreateShuiyuanTopicTool, GetShuiyuanUserTool,
-    ReadShuiyuanPostsTool, ReadShuiyuanTopicTool, ReplyShuiyuanTool,
-    SearchShuiyuanTool, _injectDiceNums,
+    LikeShuiyuanPostTool, ReactShuiyuanPostTool, ReadShuiyuanPostsTool,
+    ReadShuiyuanTopicTool, ReplyShuiyuanTool, SearchShuiyuanTool, _injectDiceNums,
 )
 from agent.tools.ToolCall import ToolCall  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import padding  # noqa: E402
@@ -130,6 +130,126 @@ class ShuiyuanClientTest(unittest.TestCase):
         result = client.getNotificationTypes()
         self.assertEqual(result["replied"], 2)
         self.assertIn("/site.json", mock_get.call_args[0][0])
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_like_post(self, mock_get, mock_post) -> None:
+        mock_get.return_value = self._mockResp(
+            200, {"id": 9671613, "actions_summary": [{"id": 2, "can_act": True}]}
+        )
+        mock_post.return_value = self._mockResp(
+            200, {"id": 9671613, "actions_summary": [{"id": 2, "acted": True}]}
+        )
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        result = client.likePost(9671613)
+        self.assertTrue(result["liked"])
+        self.assertTrue(result["changed"])
+        self.assertIn("/posts/9671613.json", mock_get.call_args[0][0])
+        self.assertIn("/post_actions.json", mock_post.call_args[0][0])
+        self.assertEqual(
+            mock_post.call_args.kwargs["data"],
+            {"id": 9671613, "post_action_type_id": 2},
+        )
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_like_post_skips_if_already_liked(self, mock_get, mock_post) -> None:
+        mock_get.return_value = self._mockResp(
+            200, {
+                "id": 9671613,
+                "actions_summary": [{"id": 2, "acted": True, "count": 8}],
+            }
+        )
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        result = client.likePost(9671613)
+        self.assertTrue(result["liked"])
+        self.assertFalse(result["changed"])
+        self.assertEqual(result["like_count"], 8)
+        self.assertEqual(result["message"], "Post was already liked")
+        mock_post.assert_not_called()
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_like_post_requires_actions_summary(self, mock_get, mock_post) -> None:
+        mock_get.return_value = self._mockResp(200, {"id": 9671613})
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        with self.assertRaisesRegex(ShuiyuanApiError, "actions_summary"):
+            client.likePost(9671613)
+        mock_post.assert_not_called()
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_react_to_post(self, mock_get, mock_put) -> None:
+        mock_get.return_value = self._mockResp(
+            200, {"id": 9671613, "retorts": [], "my_retorts": []}
+        )
+        mock_put.return_value = self._mockResp(
+            200, {
+                "id": 9671613,
+                "retorts": [{"emoji": "heart", "usernames": ["bot"]}],
+                "my_retorts": [{"emoji": "heart"}],
+            }
+        )
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        result = client.reactToPost(9671613, ":heart:")
+        self.assertEqual(result["reaction"], "heart")
+        self.assertTrue(result["changed"])
+        self.assertIn("/retorts/9671613.json", mock_put.call_args[0][0])
+        self.assertEqual(mock_put.call_args.kwargs["data"], {"retort": "heart"})
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_react_to_post_normalizes_colon_form(self, mock_get, mock_put) -> None:
+        mock_get.return_value = self._mockResp(
+            200, {"id": 9671613, "my_retorts": [{"emoji": "heart"}]}
+        )
+        mock_put.return_value = self._mockResp(
+            200, {
+                "id": 9671613,
+                "my_retorts": [{"emoji": "heart"}, {"emoji": "+1"}],
+            }
+        )
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        result = client.reactToPost(9671613, ":+1:")
+        self.assertEqual(result["reaction"], "+1")
+        self.assertEqual(mock_put.call_args.kwargs["data"], {"retort": "+1"})
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_react_to_post_skips_identical_reaction(self, mock_get, mock_put) -> None:
+        mock_get.return_value = self._mockResp(
+            200, {"id": 9671613, "my_retorts": [{"emoji": "heart"}]}
+        )
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        result = client.reactToPost(9671613, "heart")
+        self.assertFalse(result["changed"])
+        self.assertEqual(result["reaction"], "heart")
+        mock_put.assert_not_called()
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_react_to_post_detects_server_normalized_duplicate(
+        self, mock_get, mock_put,
+    ) -> None:
+        mock_get.return_value = self._mockResp(
+            200, {"id": 9671613, "my_retorts": [{"emoji": "x_ray"}]}
+        )
+        mock_put.return_value = self._mockResp(
+            200, {"id": 9671613, "my_retorts": [{"emoji": "x_ray"}]}
+        )
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        result = client.reactToPost(9671613, "xray")
+        self.assertFalse(result["changed"])
+        self.assertEqual(result["message"], "Post already has this reaction")
+
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_react_to_post_requires_current_state(self, mock_get, mock_put) -> None:
+        mock_get.return_value = self._mockResp(200, {"id": 9671613})
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        with self.assertRaisesRegex(ShuiyuanApiError, "my_retorts"):
+            client.reactToPost(9671613, "heart")
+        mock_put.assert_not_called()
 
     @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
     def test_read_topic(self, mock_get) -> None:
@@ -527,6 +647,80 @@ class ShuiyuanToolsTest(unittest.TestCase):
         tool = GetShuiyuanUserTool(mock_client)
         r = self._call(tool, {"username": "bob"})
         self.assertFalse(r.is_error)
+
+    def test_like_post_tool(self) -> None:
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.likePost.return_value = {
+            "post_id": 9671613, "liked": True, "changed": True,
+        }
+        tool = LikeShuiyuanPostTool(mock_client)
+        r = self._call(tool, {"post_id": 9671613})
+        self.assertFalse(r.is_error)
+        self.assertTrue(json.loads(r.result)["changed"])
+        mock_client.likePost.assert_called_once_with(9671613)
+
+    def test_like_post_tool_rejects_invalid_post_id(self) -> None:
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        tool = LikeShuiyuanPostTool(mock_client)
+        r = self._call(tool, {"post_id": 0})
+        self.assertTrue(r.is_error)
+        mock_client.likePost.assert_not_called()
+
+    def test_like_post_tool_write_safety(self) -> None:
+        tool = LikeShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
+        self.assertEqual(tool.definition.safety_level, "write")
+
+    def test_like_post_tool_approval_hint(self) -> None:
+        tool = LikeShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
+        hint = tool.approvalHint({"post_id": 9671613})
+        self.assertIn("9671613", hint)
+        self.assertIn("already liked", hint)
+
+    def test_like_post_tool_error(self) -> None:
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.likePost.side_effect = ShuiyuanApiError("403 Forbidden")
+        tool = LikeShuiyuanPostTool(mock_client)
+        r = self._call(tool, {"post_id": 9671613})
+        self.assertTrue(r.is_error)
+        self.assertIn("403", r.result)
+
+    def test_react_post_tool(self) -> None:
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.reactToPost.return_value = {
+            "post_id": 9671613,
+            "reaction": "heart",
+            "changed": True,
+        }
+        tool = ReactShuiyuanPostTool(mock_client)
+        r = self._call(tool, {"post_id": 9671613, "reaction": ":heart:"})
+        self.assertFalse(r.is_error)
+        self.assertEqual(json.loads(r.result)["reaction"], "heart")
+        mock_client.reactToPost.assert_called_once_with(9671613, ":heart:")
+
+    def test_react_post_tool_rejects_invalid_arguments(self) -> None:
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        tool = ReactShuiyuanPostTool(mock_client)
+        r = self._call(tool, {"post_id": 0, "reaction": ""})
+        self.assertTrue(r.is_error)
+        mock_client.reactToPost.assert_not_called()
+
+    def test_react_post_tool_write_safety(self) -> None:
+        tool = ReactShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
+        self.assertEqual(tool.definition.safety_level, "write")
+
+    def test_react_post_tool_approval_hint(self) -> None:
+        tool = ReactShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
+        hint = tool.approvalHint({"post_id": 9671613, "reaction": ":heart:"})
+        self.assertIn("9671613", hint)
+        self.assertIn(":heart:", hint)
+
+    def test_react_post_tool_error(self) -> None:
+        mock_client = mock.Mock(spec=ShuiyuanClient)
+        mock_client.reactToPost.side_effect = ShuiyuanApiError("reaction unavailable")
+        tool = ReactShuiyuanPostTool(mock_client)
+        r = self._call(tool, {"post_id": 9671613, "reaction": "heart"})
+        self.assertTrue(r.is_error)
+        self.assertIn("unavailable", r.result)
 
     def test_tool_error_propagates(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
