@@ -47,7 +47,17 @@ from agent.tools.SkillTools import SelectSkillTool
 from agent.tools.SkillResourceTools import ReadSkillResourceTool, RunSkillScriptTool
 from agent.shuiyuan.ShuiyuanConfig import loadShuiyuanConfig
 from agent.shuiyuan.ShuiyuanClient import ShuiyuanClient
-from agent.shuiyuan.ShuiyuanTools import CheckShuiyuanRepliesTool, SearchShuiyuanTool, ReadShuiyuanTopicTool, GetShuiyuanUserTool, CreateShuiyuanTopicTool, ReplyShuiyuanTool, ReadShuiyuanPostsTool
+from agent.shuiyuan.ShuiyuanTools import (
+    CheckShuiyuanRepliesTool,
+    CreateShuiyuanTopicTool,
+    GetShuiyuanUserTool,
+    LikeShuiyuanPostTool,
+    ReactShuiyuanPostTool,
+    ReadShuiyuanPostsTool,
+    ReadShuiyuanTopicTool,
+    ReplyShuiyuanTool,
+    SearchShuiyuanTool,
+)
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
@@ -174,6 +184,8 @@ def buildRuntime(interactive: bool = False) -> None:
         _tool_registry.register(CheckShuiyuanRepliesTool(_shuiyuan_client))
         _tool_registry.register(ReadShuiyuanTopicTool(_shuiyuan_client))
         _tool_registry.register(GetShuiyuanUserTool(_shuiyuan_client))
+        _tool_registry.register(LikeShuiyuanPostTool(_shuiyuan_client))
+        _tool_registry.register(ReactShuiyuanPostTool(_shuiyuan_client))
         _tool_registry.register(CreateShuiyuanTopicTool(_shuiyuan_client))
         _tool_registry.register(ReplyShuiyuanTool(_shuiyuan_client))
         _tool_registry.register(ReadShuiyuanPostsTool(_shuiyuan_client))

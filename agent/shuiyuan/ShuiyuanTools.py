@@ -1,6 +1,7 @@
 """SJTUClaw Tools for the Shuiyuan (Discourse) forum.
 
-All tools are read_only (remote API calls, no local I/O). Registered in
+Tools use remote API calls and perform no local I/O. Mutating tools are marked
+as writes so they pass through the runtime approval gate. Registered in
 ToolRegistry when config/shuiyuan.json has a valid api_key.
 """
 
@@ -445,6 +446,151 @@ class GetShuiyuanUserTool(Tool):
             return ToolResult(
                 tool_call_id=tool_call.tool_call_id,
                 tool_name="get_shuiyuan_user",
+                result=str(e),
+                is_error=True,
+            )
+
+
+class LikeShuiyuanPostTool(Tool):
+    """Like one Shuiyuan post (write, requires approval)."""
+
+    def __init__(self, client: ShuiyuanClient) -> None:
+        self._client = client
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="like_shuiyuan_post",
+            description=(
+                "Like a Shuiyuan post by its global post_id. "
+                "The tool checks the current state first and does nothing if the "
+                "authenticated user has already liked the post."
+            ),
+            safety_level=SAFETY_WRITE,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "post_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": (
+                            "Global Discourse post ID, for example an ID returned "
+                            "by read_shuiyuan_topic or read_shuiyuan_posts."
+                        ),
+                    },
+                },
+                "required": ["post_id"],
+            },
+        )
+
+    def approvalHint(self, arguments: dict) -> str:
+        try:
+            post_id = int(arguments.get("post_id", 0) or 0)
+        except (ValueError, TypeError):
+            post_id = 0
+        if post_id > 0:
+            return f"like global post_id {post_id}; skips if already liked"
+        return "like a Shuiyuan post; post_id is invalid"
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        try:
+            post_id = int(tool_call.arguments.get("post_id", 0))
+        except (ValueError, TypeError):
+            post_id = 0
+        if post_id <= 0:
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="like_shuiyuan_post",
+                result="post_id must be a positive integer",
+                is_error=True,
+            )
+        try:
+            data = self._client.likePost(post_id)
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="like_shuiyuan_post",
+                result=_truncate(data),
+            )
+        except ShuiyuanApiError as e:
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="like_shuiyuan_post",
+                result=str(e),
+                is_error=True,
+            )
+
+
+class ReactShuiyuanPostTool(Tool):
+    """Set one Shuiyuan post reaction (write, requires approval)."""
+
+    def __init__(self, client: ShuiyuanClient) -> None:
+        self._client = client
+
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(
+            name="react_shuiyuan_post",
+            description=(
+                "Add a Retort emoji reaction to a Shuiyuan post by global post_id. "
+                "Use a Discourse emoji name such as heart, +1, smile, or the "
+                "colon form :heart:. If the same reaction is already set, the "
+                "tool does nothing. Different reactions can coexist."
+            ),
+            safety_level=SAFETY_WRITE,
+            parameters={
+                "type": "object",
+                "properties": {
+                    "post_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Global Discourse post ID.",
+                    },
+                    "reaction": {
+                        "type": "string",
+                        "description": (
+                            "Discourse emoji name, with or without surrounding "
+                            "colons, for example heart or :heart:."
+                        ),
+                    },
+                },
+                "required": ["post_id", "reaction"],
+            },
+        )
+
+    def approvalHint(self, arguments: dict) -> str:
+        try:
+            post_id = int(arguments.get("post_id", 0) or 0)
+        except (ValueError, TypeError):
+            post_id = 0
+        reaction = str(arguments.get("reaction", "")).strip()
+        if post_id > 0 and reaction:
+            return f"set reaction {reaction} on global post_id {post_id}"
+        return "set a Shuiyuan post reaction; arguments are invalid"
+
+    def execute(self, tool_call: ToolCall) -> ToolResult:
+        try:
+            post_id = int(tool_call.arguments.get("post_id", 0))
+        except (ValueError, TypeError):
+            post_id = 0
+        reaction = str(tool_call.arguments.get("reaction", "")).strip()
+        if post_id <= 0 or not reaction:
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="react_shuiyuan_post",
+                result="post_id must be a positive integer and reaction is required",
+                is_error=True,
+            )
+        try:
+            data = self._client.reactToPost(post_id, reaction)
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="react_shuiyuan_post",
+                result=_truncate(data),
+            )
+        except ShuiyuanApiError as e:
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="react_shuiyuan_post",
                 result=str(e),
                 is_error=True,
             )

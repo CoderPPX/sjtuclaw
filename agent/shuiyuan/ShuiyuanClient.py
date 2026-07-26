@@ -143,6 +143,111 @@ class ShuiyuanClient:
         """List forum categories."""
         return self._get("/categories.json")
 
+    def getPost(self, post_id: int) -> dict:
+        """Read one post by its global Discourse post ID."""
+        return self._get(f"/posts/{post_id}.json")
+
+    def likePost(self, post_id: int) -> dict:
+        """Like a post unless the authenticated user has already liked it."""
+        post = self.getPost(post_id)
+        actions = post.get("actions_summary")
+        if not isinstance(actions, list):
+            raise ShuiyuanApiError(
+                "Post response does not contain an actions_summary array"
+            )
+        like_action = next(
+            (
+                action
+                for action in actions
+                if isinstance(action, dict) and action.get("id") == 2
+            ),
+            None,
+        )
+        if like_action is not None and like_action.get("acted") is True:
+            return {
+                "post_id": post_id,
+                "liked": True,
+                "changed": False,
+                "like_count": like_action.get("count"),
+                "message": "Post was already liked",
+            }
+
+        updated = self._post(
+            "/post_actions.json",
+            data={"id": post_id, "post_action_type_id": 2},
+        )
+        updated_actions = updated.get("actions_summary", [])
+        updated_like_action = next(
+            (
+                action
+                for action in updated_actions
+                if isinstance(action, dict) and action.get("id") == 2
+            ),
+            None,
+        )
+        return {
+            "post_id": post_id,
+            "liked": True,
+            "changed": True,
+            "like_count": (
+                updated_like_action.get("count")
+                if updated_like_action is not None
+                else None
+            ),
+            "message": "Post liked",
+        }
+
+    def reactToPost(self, post_id: int, reaction: str) -> dict:
+        """Add a Retort emoji unless the user has already added it."""
+        normalized = reaction.strip()
+        if len(normalized) >= 2 and normalized.startswith(":") and normalized.endswith(":"):
+            normalized = normalized[1:-1]
+        if not normalized:
+            raise ShuiyuanApiError("reaction must be non-empty")
+
+        post = self.getPost(post_id)
+        my_retorts = post.get("my_retorts")
+        if not isinstance(my_retorts, list):
+            raise ShuiyuanApiError(
+                "Post response does not expose a my_retorts array; "
+                "the Shuiyuan Retort API may be unavailable"
+            )
+        existing = {
+            str(item.get("emoji", ""))
+            for item in my_retorts
+            if isinstance(item, dict)
+        }
+        if normalized in existing:
+            return {
+                "post_id": post_id,
+                "reaction": normalized,
+                "changed": False,
+                "message": "Post already has this reaction",
+            }
+
+        updated = self._put(
+            f"/retorts/{post_id}.json",
+            data={"retort": normalized},
+        )
+        updated_my_retorts = updated.get("my_retorts", [])
+        updated_emojis = [
+            str(item.get("emoji", ""))
+            for item in updated_my_retorts
+            if isinstance(item, dict) and item.get("emoji")
+        ]
+        added = next((emoji for emoji in updated_emojis if emoji not in existing), "")
+        changed = bool(added)
+        return {
+            "post_id": post_id,
+            "reaction": added or normalized,
+            "changed": changed,
+            "message": (
+                "Post reaction set"
+                if changed
+                else "Post already has this reaction"
+            ),
+        }
+
     def createTopic(self, title: str, raw: str, category: int = 0) -> dict:
         """Create a new topic. Title is truncated to 48 chars (Discourse limit)."""
         data: dict[str, Any] = {"title": title[:48], "raw": raw + _SIGNATURE}
@@ -181,6 +286,24 @@ class ShuiyuanClient:
         try:
             resp = httpx.post(url, data=data, headers=self._headers,
                               timeout=self._timeout)
+            if resp.status_code == 401:
+                raise ShuiyuanApiError("API key invalid or expired (401)")
+            if resp.status_code == 429:
+                raise ShuiyuanApiError("Rate limited (429) - try later")
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.HTTPError as e:
+            raise ShuiyuanApiError(f"Request failed: {e}") from e
+
+    def _put(self, path: str, data: dict | None = None) -> dict:
+        url = f"{self._site}{path}"
+        try:
+            resp = httpx.put(
+                url,
+                data=data,
+                headers=self._headers,
+                timeout=self._timeout,
+            )
             if resp.status_code == 401:
                 raise ShuiyuanApiError("API key invalid or expired (401)")
             if resp.status_code == 429:
