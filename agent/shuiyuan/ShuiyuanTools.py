@@ -57,6 +57,21 @@ def _injectDiceNums(data: dict, bot_username: str = "") -> dict:
     return data
 
 
+def _singlePostNumber(data: dict) -> int:
+    """Return the post_number when the response contains exactly one post.
+
+    Used to detect a "focused read" (visible_floor or a single post_id) so the
+    reply tool can thread the reply under that post. Returns 0 when the response
+    holds zero or multiple posts (page browse / multi-post read -> no target).
+    """
+    posts = (data.get("post_stream") or {}).get("posts") or data.get("posts") or []
+    if isinstance(posts, list) and len(posts) == 1 and isinstance(posts[0], dict):
+        pn = posts[0].get("post_number")
+        if isinstance(pn, int) and pn > 0:
+            return pn
+    return 0
+
+
 class SearchShuiyuanTool(Tool):
     """Search topics on the Shuiyuan forum."""
 
@@ -368,6 +383,13 @@ class ReadShuiyuanTopicTool(Tool):
                     if key in data
                 } | {"post_stream": {"posts": exact_posts}}
             _injectDiceNums(data, bot_username=self._client.getCurrentUsername())
+            # Record the focused post so reply_shuiyuan can thread under it
+            # without the LLM having to pass reply_to_post_number. post_number
+            # mode knows the target directly; visible_floor resolves to a single
+            # post; page/default reads hold many posts and record no target.
+            target = post_number if post_number else _singlePostNumber(data)
+            if target:
+                self._client.setReplyTarget(topic_id, target)
             return ToolResult(
                 tool_call_id=tool_call.tool_call_id,
                 tool_name="read_shuiyuan_topic",
@@ -483,6 +505,11 @@ class ReplyShuiyuanTool(Tool):
 
     When ``dice_nums`` + ``dice_max`` are passed, code rolls the dice and
     posts the result directly (``raw`` is ignored in that case).
+
+    The reply is threaded under the post the bot last focused on (via a prior
+    read_shuiyuan_topic / read_shuiyuan_posts call) -- the LLM does not pass
+    ``reply_to_post_number``; the client tracks it. With no recorded focus post,
+    the reply is appended at the topic end.
     """
 
     def __init__(self, client: ShuiyuanClient) -> None:
@@ -494,8 +521,10 @@ class ReplyShuiyuanTool(Tool):
             name="reply_shuiyuan",
             description=(
                 "Reply to a topic on the SJTU Shuiyuan forum. "
-                "When read_shuiyuan_topic returns dice_nums / dice_max, "
-                "pass them here instead of raw – the tool will roll the dice and reply."
+                "The reply is automatically threaded under the post you last read "
+                "(via read_shuiyuan_topic / read_shuiyuan_posts); you do not pass a "
+                "post number. When read_shuiyuan_topic returns dice_nums / dice_max, "
+                "pass them instead of raw – the tool rolls the dice and replies."
             ),
             safety_level=SAFETY_WRITE,
             parameters={
@@ -510,6 +539,22 @@ class ReplyShuiyuanTool(Tool):
             },
         )
 
+    def approvalHint(self, arguments: dict) -> str:
+        """Surface the code-resolved reply target in the approval card.
+
+        The LLM never passes ``reply_to_post_number``; the user, when approving,
+        still gets to see which post the reply will thread under (or that it
+        will be a top-level reply).
+        """
+        try:
+            topic_id = int(arguments.get("topic_id", 0) or 0)
+        except (ValueError, TypeError):
+            topic_id = 0
+        target = self._client.replyTarget(topic_id) if topic_id else 0
+        if target > 0:
+            return f"threads under post #{target}"
+        return "top-level reply (no prior focused read)"
+
     def execute(self, tool_call: ToolCall) -> ToolResult:
         try:
             topic_id = int(tool_call.arguments.get("topic_id", 0))
@@ -520,6 +565,9 @@ class ReplyShuiyuanTool(Tool):
                 result="topic_id must be an integer",
                 is_error=True,
             )
+        # Threading target is decided by code, not the LLM: use the post the
+        # bot last focused on in this topic (0 -> top-level reply).
+        reply_to_post_number = self._client.replyTarget(topic_id)
 
         # Dice path – code rolls, code posts, LLM never touches numbers
         try:
@@ -531,7 +579,7 @@ class ReplyShuiyuanTool(Tool):
             match = DiceMatch(nums=dice_nums, max_val=dice_max)
             dice_result = rollDice(match)
             try:
-                data = self._client.reply(topic_id, dice_result)
+                data = self._client.reply(topic_id, dice_result, reply_to_post_number)
                 return ToolResult(
                     tool_call_id=tool_call.tool_call_id,
                     tool_name="reply_shuiyuan",
@@ -555,7 +603,7 @@ class ReplyShuiyuanTool(Tool):
                 is_error=True,
             )
         try:
-            data = self._client.reply(topic_id, raw)
+            data = self._client.reply(topic_id, raw, reply_to_post_number)
             return ToolResult(
                 tool_call_id=tool_call.tool_call_id,
                 tool_name="reply_shuiyuan",
@@ -652,6 +700,11 @@ class ReadShuiyuanPostsTool(Tool):
                     is_error=True,
                 )
             _injectDiceNums(data, bot_username=self._client.getCurrentUsername())
+            # A single-post read is a focused read -> record it for reply
+            # threading. Multi-post reads record no target (ambiguous).
+            target = _singlePostNumber(data)
+            if target:
+                self._client.setReplyTarget(topic_id, target)
             return ToolResult(
                 tool_call_id=tool_call.tool_call_id,
                 tool_name="read_shuiyuan_posts",

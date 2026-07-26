@@ -14,7 +14,7 @@ description: 搜索和阅读 SJTU 水源社区（Discourse 论坛）帖子与用
 - `read_shuiyuan_posts(topic_id, post_ids)`：按全局 post_id 读取指定帖子（用于精确读取某楼）。
 - `get_shuiyuan_user(username)`：查看用户资料。
 - `create_shuiyuan_topic(title, raw, category?)`：发新帖（需审批，标题 ≤48 字）。
-- `reply_shuiyuan(topic_id, raw)`：回复帖子（需审批）。
+- `reply_shuiyuan(topic_id, raw)`：回复帖子（需审批）。回复会自动嵌在你最近一次 `read_shuiyuan_topic` / `read_shuiyuan_posts` 读取的那层楼下；翻页浏览后直接回复则追加到主题末尾。无需也不接受 `reply_to_post_number` 参数。
 
 ## 三个编号的区别（重要）
 
@@ -50,13 +50,15 @@ read_shuiyuan_topic(topic_id, page=5)  # 第5页（~20楼/页）
 ```
 
 ## 骰子自动回复
-当帖子内容匹配 `roll NdM` 或 `投掷 NdM` 时，`read_shuiyuan_topic` / `read_shuiyuan_posts` 的返回中会自动包含 `dice_result` 字段。直接用该字段的内容回复（它是代码生成的随机数，**不要自己编数字**）。
+当帖子内容匹配 `roll NdM` 或 `投掷 NdM` 时，`read_shuiyuan_topic` / `read_shuiyuan_posts` 的返回中会自动包含 `dice_nums` / `dice_max` 字段。回复时只需把 `dice_nums` / `dice_max` 传给 `reply_shuiyuan`（不传 `raw`），代码会掷骰并回复，结果自动嵌在该帖下方（因为该帖正是你刚读取的）。直接用代码生成的随机数，**不要自己编数字**。
 
 ## 回复帖子流程
 1. 用户要求回复：用 `read_shuiyuan_topic`（有 URL 用 `post_number`、口述楼层用 `visible_floor`）读取目标帖。
-2. 如果返回含 `dice_result`：直接用它作为回复内容。
+2. 如果返回含 `dice_nums` / `dice_max`：用 `reply_shuiyuan` 传入 `dice_nums`、`dice_max`（不传 `raw`）。
 3. 如果用户指定了回复内容：用该内容调用 `reply_shuiyuan`。
 4. 如果用户没指定内容：据上下文推断合适的回复，生成并发送。
+
+回复会自动嵌在你刚读取的那层楼下，无需传 `post_number`；翻页浏览后直接回复则追加到主题末尾。
 
 ## 使用规则
 - 引用帖子内容时标注来源（帖子标题 + URL）。

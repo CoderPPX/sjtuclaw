@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 
 from agent.shuiyuan.ShuiyuanConfig import ShuiyuanConfig
@@ -24,6 +26,19 @@ class ShuiyuanClient:
             self._headers["User-Api-Client"] = config.api_username
         self._timeout: float = timeout
         self._cached_username: str = ""
+        # topic_id -> post_number of the post the bot last focused on (read).
+        # Reply tools consume this to thread replies under the read post,
+        # without relying on the LLM to pass reply_to_post_number.
+        self._reply_targets: dict[int, int] = {}
+
+    def setReplyTarget(self, topic_id: int, post_number: int) -> None:
+        """Record the post a read call focused on, for later reply threading."""
+        if topic_id > 0 and post_number > 0:
+            self._reply_targets[topic_id] = post_number
+
+    def replyTarget(self, topic_id: int) -> int:
+        """Return the recorded focus post_number for ``topic_id`` (0 if none)."""
+        return self._reply_targets.get(topic_id, 0)
 
     def getCurrentUsername(self) -> str:
         """Get the authenticated user's username (lazy-cached after first call)."""
@@ -135,9 +150,17 @@ class ShuiyuanClient:
             data["category"] = category
         return self._post("/posts.json", data=data)
 
-    def reply(self, topic_id: int, raw: str) -> dict:
-        """Reply to an existing topic."""
-        return self._post("/posts.json", data={"topic_id": topic_id, "raw": raw + _SIGNATURE})
+    def reply(self, topic_id: int, raw: str, reply_to_post_number: int = 0) -> dict:
+        """Reply to an existing topic.
+
+        When ``reply_to_post_number`` > 0, the reply is threaded under that post
+        (Discourse ``reply_to_post_number`` field). Otherwise it is appended as a
+        top-level reply at the topic end.
+        """
+        data: dict[str, Any] = {"topic_id": topic_id, "raw": raw + _SIGNATURE}
+        if reply_to_post_number > 0:
+            data["reply_to_post_number"] = reply_to_post_number
+        return self._post("/posts.json", data=data)
 
     def _get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self._site}{path}"
