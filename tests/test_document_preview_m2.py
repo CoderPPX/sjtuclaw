@@ -124,6 +124,15 @@ class DocumentParserTest(unittest.TestCase):
         self.assertEqual(d.parser, "local")
         self.assertIn("1234", d.text)
 
+    def test_pdf_auto_short_clean_text_stays_local(self):
+        # Regression: a short-but-clean text layer must not be misrouted to OCR.
+        # The old ``average_chars < 40`` clause forced multimodal OCR here (~27
+        # compact chars) and hard-failed when no backend was configured.
+        data = _makePdf("Revenue grew 15 percent in 2024.")
+        d = DocumentParser(ParseConfig(method="auto")).parseAttachment(data, "application/pdf", "r.pdf")
+        self.assertEqual(d.parser, "local")
+        self.assertIn("Revenue", d.text)
+
     def test_unsupported(self):
         with self.assertRaises(DocumentParseError):
             DocumentParser(ParseConfig()).parseAttachment(b"x", "application/zip", "x.zip")

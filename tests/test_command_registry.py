@@ -130,13 +130,21 @@ class CommandRegistryTest(unittest.TestCase):
         self.assertEqual(o.intent.name, "t")
 
     def test_dispatch_session_list(self):
-        o = self.reg.dispatch("/session list")
+        o = self.reg.dispatch("/session list", session_id="current-id")
         self.assertEqual(o.intent.kind, "list_sessions")
+        self.assertEqual(o.intent.current_session_id, "current-id")
 
     def test_dispatch_session_switch(self):
-        o = self.reg.dispatch("/session switch abc123")
+        o = self.reg.dispatch('/session switch "Research Session"')
+        self.assertEqual(o.intent.kind, "switch_session")
+        self.assertEqual(o.intent.selector, "Research Session")
+        self.assertFalse(o.intent.by_id)
+
+    def test_dispatch_session_switch_by_id(self):
+        o = self.reg.dispatch("/session switch --id abc123")
         self.assertEqual(o.intent.kind, "switch_session")
         self.assertEqual(o.intent.selector, "abc123")
+        self.assertTrue(o.intent.by_id)
 
     def test_dispatch_session_rename_quoted(self):
         # /session rename <new-name> renames the CURRENT session (session_id
@@ -147,9 +155,22 @@ class CommandRegistryTest(unittest.TestCase):
         self.assertEqual(o.intent.title, "My Title")
 
     def test_dispatch_session_delete(self):
-        o = self.reg.dispatch("/session delete abc123")
+        o = self.reg.dispatch('/session delete "Research Session"')
         self.assertEqual(o.intent.kind, "delete_session")
-        self.assertEqual(o.intent.session_id, "abc123")
+        self.assertEqual(o.intent.selector, "Research Session")
+        self.assertFalse(o.intent.by_id)
+
+    def test_dispatch_session_delete_by_id(self):
+        o = self.reg.dispatch("/session delete --id abc123")
+        self.assertEqual(o.intent.kind, "delete_session")
+        self.assertEqual(o.intent.selector, "abc123")
+        self.assertTrue(o.intent.by_id)
+
+    def test_dispatch_session_selector_rejects_name_and_id(self):
+        switch = self.reg.dispatch("/session switch Name --id abc123")
+        delete = self.reg.dispatch("/session delete Name --id abc123")
+        self.assertEqual(switch.kind, "error")
+        self.assertEqual(delete.kind, "error")
 
     def test_dispatch_incomplete_command(self):
         o = self.reg.dispatch("/session")

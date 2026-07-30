@@ -17,16 +17,16 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from agent.shuiyuan.ApiKeyFlow import (  # noqa: E402
+from agent.integrations.shuiyuan.ApiKeyFlow import (  # noqa: E402
     ApiKeyFlowError, ApiKeyRequest, completeRequest, prepareRequest,
 )
-from agent.shuiyuan.ShuiyuanClient import ShuiyuanApiError, ShuiyuanClient  # noqa: E402
-from agent.shuiyuan.ShuiyuanConfig import (  # noqa: E402
+from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanApiError, ShuiyuanClient  # noqa: E402
+from agent.integrations.shuiyuan.ShuiyuanConfig import (  # noqa: E402
     ShuiyuanConfig, loadShuiyuanConfig, saveShuiyuanConfig,
     SHUIYUAN_CONFIG_PATH,
 )
-from agent.shuiyuan.DiceCommand import DiceMatch, detectDice, rollDice  # noqa: E402
-from agent.shuiyuan.ShuiyuanTools import (  # noqa: E402
+from agent.integrations.shuiyuan.DiceCommand import DiceMatch, detectDice, rollDice  # noqa: E402
+from agent.integrations.shuiyuan.ShuiyuanTools import (  # noqa: E402
     CheckShuiyuanRepliesTool, CreateShuiyuanTopicTool, GetShuiyuanUserTool,
     LikeShuiyuanPostTool, ReactShuiyuanPostTool, ReadShuiyuanPostsTool,
     ReadShuiyuanTopicTool, ReplyShuiyuanTool, SearchShuiyuanTool, _injectDiceNums,
@@ -46,7 +46,7 @@ def _encryptPayload(request: ApiKeyRequest, key: str, nonce: str) -> str:
 class ShuiyuanConfigTest(unittest.TestCase):
     def test_defaults_when_missing(self) -> None:
         with mock.patch.object(Path, "is_file", return_value=False):
-            with mock.patch("agent.shuiyuan.ShuiyuanConfig.SHUIYUAN_CONFIG_PATH", Path("/nonexistent")):
+            with mock.patch("agent.integrations.shuiyuan.ShuiyuanConfig.SHUIYUAN_CONFIG_PATH", Path("/nonexistent")):
                 cfg = loadShuiyuanConfig()
                 self.assertFalse(cfg.hasApiKey)
                 self.assertEqual(cfg.site_url, "https://shuiyuan.sjtu.edu.cn")
@@ -54,7 +54,7 @@ class ShuiyuanConfigTest(unittest.TestCase):
     def test_save_load_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "shuiyuan.json"
-            with mock.patch("agent.shuiyuan.ShuiyuanConfig.SHUIYUAN_CONFIG_PATH", path):
+            with mock.patch("agent.integrations.shuiyuan.ShuiyuanConfig.SHUIYUAN_CONFIG_PATH", path):
                 saveShuiyuanConfig(ShuiyuanConfig(
                     site_url="https://test.example.com",
                     api_key="key123", api_username="alice", client_id="cid",
@@ -105,7 +105,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         resp.raise_for_status.return_value = None
         return resp
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_search(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(200, {"topics": [{"id": 1, "title": "T"}]})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -113,7 +113,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertEqual(result["topics"][0]["title"], "T")
         mock_get.assert_called_once()
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_get_notifications(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(200, {"notifications": []})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -121,7 +121,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertEqual(result["notifications"], [])
         self.assertIn("/notifications.json", mock_get.call_args[0][0])
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_get_notification_types(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(
             200, {"notification_types": {"mentioned": 1, "replied": 2}}
@@ -131,8 +131,8 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertEqual(result["replied"], 2)
         self.assertIn("/site.json", mock_get.call_args[0][0])
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_like_post(self, mock_get, mock_post) -> None:
         mock_get.return_value = self._mockResp(
             200, {"id": 9671613, "actions_summary": [{"id": 2, "can_act": True}]}
@@ -151,8 +151,8 @@ class ShuiyuanClientTest(unittest.TestCase):
             {"id": 9671613, "post_action_type_id": 2},
         )
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_like_post_skips_if_already_liked(self, mock_get, mock_post) -> None:
         mock_get.return_value = self._mockResp(
             200, {
@@ -168,8 +168,8 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertEqual(result["message"], "Post was already liked")
         mock_post.assert_not_called()
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_like_post_requires_actions_summary(self, mock_get, mock_post) -> None:
         mock_get.return_value = self._mockResp(200, {"id": 9671613})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -177,8 +177,8 @@ class ShuiyuanClientTest(unittest.TestCase):
             client.likePost(9671613)
         mock_post.assert_not_called()
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_react_to_post(self, mock_get, mock_put) -> None:
         mock_get.return_value = self._mockResp(
             200, {"id": 9671613, "retorts": [], "my_retorts": []}
@@ -197,8 +197,8 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertIn("/retorts/9671613.json", mock_put.call_args[0][0])
         self.assertEqual(mock_put.call_args.kwargs["data"], {"retort": "heart"})
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_react_to_post_normalizes_colon_form(self, mock_get, mock_put) -> None:
         mock_get.return_value = self._mockResp(
             200, {"id": 9671613, "my_retorts": [{"emoji": "heart"}]}
@@ -214,8 +214,8 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertEqual(result["reaction"], "+1")
         self.assertEqual(mock_put.call_args.kwargs["data"], {"retort": "+1"})
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_react_to_post_skips_identical_reaction(self, mock_get, mock_put) -> None:
         mock_get.return_value = self._mockResp(
             200, {"id": 9671613, "my_retorts": [{"emoji": "heart"}]}
@@ -226,8 +226,8 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertEqual(result["reaction"], "heart")
         mock_put.assert_not_called()
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_react_to_post_detects_server_normalized_duplicate(
         self, mock_get, mock_put,
     ) -> None:
@@ -242,8 +242,8 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertFalse(result["changed"])
         self.assertEqual(result["message"], "Post already has this reaction")
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.put")
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.put")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_react_to_post_requires_current_state(self, mock_get, mock_put) -> None:
         mock_get.return_value = self._mockResp(200, {"id": 9671613})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -251,7 +251,7 @@ class ShuiyuanClientTest(unittest.TestCase):
             client.reactToPost(9671613, "heart")
         mock_put.assert_not_called()
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_read_topic(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(200, {"id": 42, "title": "Topic"})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -261,7 +261,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         url = mock_get.call_args[0][0]
         self.assertIn("/t/42.json", url)
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_read_topic_by_post_number(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(200, {"id": 42, "title": "Topic"})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -269,7 +269,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         url = mock_get.call_args[0][0]
         self.assertIn("/t/42/905.json", url)
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_read_topic_by_page(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(200, {"id": 42, "title": "Topic"})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -278,7 +278,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         params = mock_get.call_args[1].get("params", {})
         self.assertEqual(params.get("page"), 5)
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_read_visible_floor(self, mock_get) -> None:
         mock_get.side_effect = [
             self._mockResp(200, {"post_stream": {"stream": [101, 202, 303]}}),
@@ -290,7 +290,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         params = mock_get.call_args_list[1].kwargs["params"]
         self.assertEqual(params, [("post_ids[]", "202")])
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_read_visible_floor_out_of_range(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(
             200, {"post_stream": {"stream": [101, 202]}}
@@ -299,7 +299,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         with self.assertRaisesRegex(ShuiyuanApiError, "2 visible posts"):
             client.readVisibleFloor(42, 3)
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_read_visible_floor_rejects_missing_post(self, mock_get) -> None:
         mock_get.side_effect = [
             self._mockResp(200, {"post_stream": {"stream": [101]}}),
@@ -309,21 +309,21 @@ class ShuiyuanClientTest(unittest.TestCase):
         with self.assertRaisesRegex(ShuiyuanApiError, "did not return"):
             client.readVisibleFloor(42, 1)
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_401_raises(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(401)
         client = ShuiyuanClient(ShuiyuanConfig(api_key="bad"))
         with self.assertRaises(ShuiyuanApiError):
             client.search("q")
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.get")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_429_raises(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(429)
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
         with self.assertRaises(ShuiyuanApiError):
             client.search("q")
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
     def test_create_topic(self, mock_post) -> None:
         mock_post.return_value = self._mockResp(200, {"id": 1, "topic_id": 100})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -334,7 +334,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertIn("Body", sent["raw"])
         self.assertIn("发自我的 SJTUClaw", sent["raw"])  # signature appended
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
     def test_create_topic_truncates_title(self, mock_post) -> None:
         mock_post.return_value = self._mockResp(200, {})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -342,7 +342,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         sent = mock_post.call_args[1]["data"]
         self.assertEqual(len(sent["title"]), 48)
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
     def test_reply(self, mock_post) -> None:
         mock_post.return_value = self._mockResp(200, {"id": 2, "topic_id": 50})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -353,7 +353,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertIn("发自我的 SJTUClaw", sent["raw"])  # signature appended
         self.assertNotIn("reply_to_post_number", sent)  # top-level reply by default
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
     def test_reply_to_post_number_threads(self, mock_post) -> None:
         mock_post.return_value = self._mockResp(200, {"id": 2, "topic_id": 50})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
@@ -375,7 +375,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         client.setReplyTarget(464811, 0)
         self.assertEqual(client.replyTarget(464811), 700)
 
-    @mock.patch("agent.shuiyuan.ShuiyuanClient.httpx.post")
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
     def test_post_401_raises(self, mock_post) -> None:
         mock_post.return_value = self._mockResp(401)
         client = ShuiyuanClient(ShuiyuanConfig(api_key="bad"))
@@ -889,18 +889,14 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.setReplyTarget.assert_not_called()
 
 
-class SkillLoaderMcpScanTest(unittest.TestCase):
-    """Verify SkillLoader scans both skills/ and mcp/ for SKILL.md."""
+class SkillLoaderDiscoveryTest(unittest.TestCase):
+    """Verify SkillLoader discovers SKILL.md entries under skills/."""
 
-    def test_mcp_root_constant_exists(self) -> None:
-        from agent.skills.SkillLoader import MCP_ROOT
-        self.assertEqual(MCP_ROOT, Path("mcp"))
-
-    def test_shuiyuan_mcp_skill_discovered(self) -> None:
+    def test_shuiyuan_skill_discovered(self) -> None:
         from agent.skills.SkillRegistry import SkillRegistry
         registry = SkillRegistry()
         names = [s["name"] for s in registry.index()]
-        self.assertIn("shuiyuan-mcp", names)
+        self.assertIn("shuiyuan", names)
 
 
 class DiceCommandTest(unittest.TestCase):

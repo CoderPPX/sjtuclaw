@@ -65,6 +65,23 @@ class FakeTracker:
         return self.recs.get(sid, [])
 
 
+class FakeCompactRuntime:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def compactOwner(self, owner_id: str, context_type: str) -> dict:
+        self.calls.append((owner_id, context_type))
+        return {
+            "compacted": 4,
+            "recent": 2,
+            "summary": "chat summary",
+            "before_tokens": 5000,
+            "after_tokens": 700,
+            "failed": False,
+            "blocked": False,
+        }
+
+
 def _makeSession(msg_count: int = 8) -> Session:
     s = Session(workspace_path="/tmp")
     for i in range(msg_count):
@@ -89,22 +106,47 @@ class MemoryCommandTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_add_then_list_then_delete(self):
-        o = self.reg.dispatch('/memory add "prefer Chinese replies"')
+        o = self.reg.dispatch('/memory add preference "prefer Chinese replies"')
         self.assertEqual(o.kind, "result")
-        mid = o.result["lines"][0].split("  ")[0]
+        line = o.result["lines"][0]
+        # line format: "name  id  content"
+        name, mid, _ = line.split("  ", 2)
+        self.assertEqual(name, "preference")
         self.assertTrue(mid)
 
+        # list shows both name and id
         o = self.reg.dispatch("/memory list")
         self.assertEqual(o.result["title"], "Memories (1)")
-        self.assertEqual(len(o.result["lines"]), 1)
+        self.assertIn("preference", o.result["lines"][0])
+        self.assertIn(mid, o.result["lines"][0])
 
-        o = self.reg.dispatch(f"/memory delete {mid}")
+        # delete by name (default)
+        o = self.reg.dispatch(f"/memory delete {name}")
         self.assertEqual(o.result["title"], "Memory deleted")
 
         o = self.reg.dispatch("/memory list")
         self.assertEqual(o.result["title"], "Memories (0)")
 
-    def test_add_empty_errors(self):
+    def test_delete_by_id_flag(self):
+        self.reg.dispatch('/memory add preference "prefer Chinese replies"')
+        mid = self.reg.dispatch("/memory list").result["lines"][0].split("  ")[1]
+        o = self.reg.dispatch(f"/memory delete --id {mid}")
+        self.assertEqual(o.result["title"], "Memory deleted")
+        self.assertEqual(self.reg.dispatch("/memory list").result["title"], "Memories (0)")
+
+    def test_delete_ambiguous_name_errors_then_id_works(self):
+        self.reg.dispatch('/memory add pref "one"')
+        self.reg.dispatch('/memory add pref "two"')
+        o = self.reg.dispatch("/memory delete pref")
+        self.assertEqual(o.kind, "error")
+        self.assertIn("Multiple", o.message)
+        # --id disambiguates
+        mid = self.reg.dispatch("/memory list").result["lines"][0].split("  ")[1]
+        self.assertEqual(self.reg.dispatch(f"/memory delete --id {mid}").kind, "result")
+
+    def test_add_requires_name_and_content(self):
+        # a single token is a name with no content -> error
+        self.assertEqual(self.reg.dispatch('/memory add "only-a-name"').kind, "error")
         self.assertEqual(self.reg.dispatch("/memory add").kind, "error")
 
     def test_delete_unknown_errors(self):
@@ -168,8 +210,28 @@ class CompactCommandTest(unittest.TestCase):
         o = reg.dispatch("/compact", session_id="s3")
         self.assertEqual(o.kind, "error")
         self.assertIn("Compaction failed", o.message)
+        self.assertIn("rate limited", o.message)
         # §4.7: failure must not advance compacted_up_to or delete messages
         self.assertEqual(session.compacted_up_to, 0)
+
+    def test_chat_context_routes_through_runtime_owner_lock_path(self):
+        runtime = FakeCompactRuntime()
+        reg = CommandRegistry()
+        reg.registerAll(buildCompactCommands(
+            self.sm,
+            self.cm,
+            chat_manager=FakeSessionManager({}),
+            agent_runtime=runtime,
+        ))
+
+        outcome = reg.dispatch(
+            "/compact", session_id="chat-1", context_type="chat"
+        )
+
+        self.assertEqual(outcome.kind, "result")
+        self.assertEqual(outcome.result["title"], "Chat compacted")
+        self.assertEqual(runtime.calls, [("chat-1", "chat")])
+        self.assertIn("5000 → 700", "\n".join(outcome.result["lines"]))
 
 
 # ── Skill ────────────────────────────────────────────────────────────────────

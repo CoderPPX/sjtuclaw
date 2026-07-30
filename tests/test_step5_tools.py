@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -103,13 +104,21 @@ class Step5ConfigTests(unittest.TestCase):
 
     def test_per_turn_cap_default(self) -> None:
         from agent.context.RuntimeConfig import RuntimeConfig
-        rc = RuntimeConfig()
+        with mock.patch(
+            "agent.context.RuntimeConfig.CONFIG_PATH",
+            _PROJECT_ROOT / "config" / "runtime.example.json",
+        ):
+            rc = RuntimeConfig()
         self.assertEqual(rc.max_tool_calls_per_turn, 5)
 
     def test_no_total_iteration_cap_property(self) -> None:
         # README §5.8: the cap is per-turn, not a total iteration limit.
         from agent.context.RuntimeConfig import RuntimeConfig
-        rc = RuntimeConfig()
+        with mock.patch(
+            "agent.context.RuntimeConfig.CONFIG_PATH",
+            _PROJECT_ROOT / "config" / "runtime.example.json",
+        ):
+            rc = RuntimeConfig()
         self.assertFalse(hasattr(rc, "max_tool_iterations"))
 
 

@@ -1,4 +1,4 @@
-"""Feishu adapter offline tests: config validation, session mapping, card JSON,
+"""Feishu adapter offline tests: config validation, Chat mapping, card JSON,
 and bot event->card-patch streaming logic (mock sender/runtime, no network)."""
 
 from __future__ import annotations
@@ -18,26 +18,29 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from app.feishu import FeishuConfig as FeishuConfigMod  # noqa: E402
 from app.feishu.FeishuConfig import FeishuConfig, FeishuConfigError  # noqa: E402
-from app.feishu.FeishuSessionStore import FeishuSessionStore  # noqa: E402
+from app.feishu.FeishuChatStore import FeishuChatStore  # noqa: E402
 from app.feishu.FeishuSender import FeishuSender  # noqa: E402
 from app.feishu.FeishuBot import FeishuBot  # noqa: E402
 from agent.runtime.StreamEvents import (  # noqa: E402
     AssistantDeltaEvent, AssistantDoneEvent, ImageEvent, ToolCallEvent,
 )
-from agent.sessions.Session import Session  # noqa: E402
+from agent.chats.Chat import Chat  # noqa: E402
 
 
-class FakeSessionManager:
+class FakeChatManager:
     def __init__(self) -> None:
-        self._s: dict[str, Session] = {}
+        self._chats: dict[str, Chat] = {}
 
-    def new(self, workspace_path: str, title: str = "New Session"):
-        s = Session(workspace_path=workspace_path)
-        self._s[s.session_id] = s
-        return s
+    def new(self, title: str = "New Chat"):
+        chat = Chat(title=title)
+        self._chats[chat.chat_id] = chat
+        return chat
 
-    def loadOrGet(self, sid: str):
-        return self._s.get(sid)
+    def loadOrGet(self, chat_id: str):
+        return self._chats.get(chat_id)
+
+    def save(self, chat_id: str) -> bool:
+        return chat_id in self._chats
 
 
 class FeishuConfigTest(unittest.TestCase):
@@ -62,42 +65,45 @@ class FeishuConfigTest(unittest.TestCase):
         with self.assertRaises(FeishuConfigError):
             FeishuConfigMod.loadFeishuConfig()
 
-    def test_valid_loads(self):
-        self._write({"app_id": "id123", "app_secret": "sec", "workspace_dir": "/tmp/ws"})
+    def test_valid_loads_and_ignores_legacy_workspace(self):
+        self._write({
+            "app_id": "id123",
+            "app_secret": "sec",
+            "workspace_dir": "/tmp/legacy-workspace",
+        })
         cfg = FeishuConfigMod.loadFeishuConfig()
         self.assertEqual(cfg.app_id, "id123")
         self.assertEqual(cfg.app_secret, "sec")
-        self.assertEqual(cfg.workspace_dir, "/tmp/ws")
+        self.assertFalse(hasattr(cfg, "workspace_dir"))
 
 
-class FeishuSessionStoreTest(unittest.TestCase):
+class FeishuChatStoreTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.mkdtemp()
-        self.sm = FakeSessionManager()
+        self.manager = FakeChatManager()
 
     def tearDown(self) -> None:
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def test_getOrCreate_creates_and_persists(self):
-        store = FeishuSessionStore(Path(self._tmp) / "sessions.json")
-        sid = store.getOrCreate(self.sm, "chat_1", self._tmp, "飞书会话")
-        self.assertTrue(sid)
-        self.assertIn("chat_1", store.list())
-        # workspace dir created
-        self.assertTrue((Path(self._tmp) / "chat_1").is_dir())
+        store = FeishuChatStore(Path(self._tmp) / "chats.json")
+        chat_id = store.getOrCreate(self.manager, "feishu_chat_1", "飞书会话")
+        self.assertTrue(chat_id)
+        self.assertIn("feishu_chat_1", store.list())
+        self.assertFalse(hasattr(self.manager.loadOrGet(chat_id), "workspace_path"))
 
     def test_getOrCreate_reuses_existing(self):
-        store = FeishuSessionStore(Path(self._tmp) / "sessions.json")
-        sid1 = store.getOrCreate(self.sm, "chat_1", self._tmp, "飞书会话")
-        sid2 = store.getOrCreate(self.sm, "chat_1", self._tmp, "飞书会话")
-        self.assertEqual(sid1, sid2)
+        store = FeishuChatStore(Path(self._tmp) / "chats.json")
+        chat_id_1 = store.getOrCreate(self.manager, "chat_1", "飞书会话")
+        chat_id_2 = store.getOrCreate(self.manager, "chat_1", "飞书会话")
+        self.assertEqual(chat_id_1, chat_id_2)
 
     def test_persisted_across_instances(self):
-        path = Path(self._tmp) / "sessions.json"
-        store1 = FeishuSessionStore(path)
-        sid = store1.getOrCreate(self.sm, "chat_1", self._tmp, "飞书会话")
-        store2 = FeishuSessionStore(path)
-        self.assertEqual(store2.list().get("chat_1"), sid)
+        path = Path(self._tmp) / "chats.json"
+        store1 = FeishuChatStore(path)
+        chat_id = store1.getOrCreate(self.manager, "chat_1", "飞书会话")
+        store2 = FeishuChatStore(path)
+        self.assertEqual(store2.list().get("chat_1"), chat_id)
 
 
 class FeishuSenderCardJsonTest(unittest.TestCase):
@@ -117,20 +123,20 @@ class FeishuBotEventTest(unittest.TestCase):
     """on_event -> card send/patch streaming, with a mock sender."""
 
     def _buildBot(self) -> FeishuBot:
-        cfg = FeishuConfig(app_id="id", app_secret="sec", workspace_dir="/tmp/ws")
+        cfg = FeishuConfig(app_id="id", app_secret="sec")
         sender = MagicMock(spec=FeishuSender)
         sender.sendCard.return_value = "msg_id_1"
         sender.patchCard.return_value = True
         sender.sendText.return_value = True
         sender.sendImage.return_value = True
         att_idx = MagicMock()
-        bot = FeishuBot(cfg, runtime=MagicMock(), session_manager=MagicMock(),
+        bot = FeishuBot(cfg, runtime=MagicMock(), chat_manager=MagicMock(),
                         attachment_index=att_idx, sender=sender)
         return bot, sender, att_idx
 
-    def _state(self, bot, chat_id="c1", session_id="s1") -> dict:
+    def _state(self, bot, chat_id="c1", owner_id="internal-chat-1") -> dict:
         return {"message_id": None, "buf": [], "last_patch": 0.0,
-                "session_id": session_id, "chat_id": chat_id}
+                "owner_id": owner_id, "chat_id": chat_id}
 
     def test_first_delta_creates_card(self):
         bot, sender, _ = self._buildBot()
@@ -170,8 +176,26 @@ class FeishuBotEventTest(unittest.TestCase):
         att_idx.loadContent.return_value = b"\x89PNGdata"
         st = self._state(bot)
         bot._onEvent(ImageEvent(attachment_id="a1", filename="g.png", mime_type="image/png"), st)
-        att_idx.loadContent.assert_called_once_with("s1", "a1")
+        att_idx.loadContent.assert_called_once_with("internal-chat-1", "a1")
         sender.sendImage.assert_called_once_with("c1", b"\x89PNGdata")
+
+    def test_message_uses_chat_runtime(self):
+        bot, _, _ = self._buildBot()
+        bot._chats = MagicMock()
+        bot._chats.getOrCreate.return_value = "internal-chat-1"
+        message = MagicMock(
+            chat_id="feishu-chat-1",
+            content=json.dumps({"text": "hello"}),
+            message_type="text",
+        )
+        event = MagicMock()
+        event.event.message = message
+
+        bot._handleMessage(event)
+
+        bot._runtime.runChatStream.assert_called_once()
+        args = bot._runtime.runChatStream.call_args.args
+        self.assertEqual(args[:2], ("internal-chat-1", "hello"))
 
     def test_tool_call_appends_marker(self):
         bot, sender, _ = self._buildBot()
