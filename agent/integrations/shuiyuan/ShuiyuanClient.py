@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from agent.shuiyuan.ShuiyuanConfig import ShuiyuanConfig
+from agent.integrations.shuiyuan.ShuiyuanConfig import ShuiyuanConfig
 
 
 class ShuiyuanApiError(Exception):

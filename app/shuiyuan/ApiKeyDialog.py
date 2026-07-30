@@ -14,10 +14,10 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
-from agent.shuiyuan.ApiKeyFlow import (
+from agent.integrations.shuiyuan.ApiKeyFlow import (
     ApiKeyFlowError, ApiKeyRequest, completeRequest, openInBrowser, prepareRequest,
 )
-from agent.shuiyuan.ShuiyuanConfig import ShuiyuanConfig, loadShuiyuanConfig, saveShuiyuanConfig
+from agent.integrations.shuiyuan.ShuiyuanConfig import ShuiyuanConfig, loadShuiyuanConfig, saveShuiyuanConfig
 
 
 class ApiKeyDialog(QDialog):
