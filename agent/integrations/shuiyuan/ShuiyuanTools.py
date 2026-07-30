@@ -10,8 +10,8 @@ from __future__ import annotations
 import json
 import re
 
-from agent.shuiyuan.DiceCommand import DiceMatch, detectDice, rollDice
-from agent.shuiyuan.ShuiyuanClient import ShuiyuanApiError, ShuiyuanClient
+from agent.integrations.shuiyuan.DiceCommand import DiceMatch, detectDice, rollDice
+from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanApiError, ShuiyuanClient
 from agent.tools.Tool import Tool
 from agent.tools.ToolCall import ToolCall
 from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_WRITE, ToolDefinition
