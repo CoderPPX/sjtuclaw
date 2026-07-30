@@ -3,6 +3,8 @@ graphify-out/
 __pycache__/
 .pytest_cache
 *.pyc
+.agents/
+.codex/
 
 .vscode/
 .idea/
@@ -19,7 +21,7 @@ app/webgui/*.map
 *.db
 
 data/
-logs/*
+logs/
 
 config/*
 !config/.gitkeep
