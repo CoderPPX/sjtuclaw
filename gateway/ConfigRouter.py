@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from agent.persistence import atomicWriteJson, atomicWriteText
+from agent.shell import DiscoveredShell, discoverShells
 
 CONFIG_DIR = Path("config")
 MODELS_PATH = CONFIG_DIR / "models.json"
@@ -33,7 +34,17 @@ class ModelsConfig(BaseModel):
 class RuntimeConfigPayload(BaseModel):
     context_compaction_threshold: int = 4000
     keep_recent_turns: int = 8
+    compaction_target_ratio: float = 0.8
+    max_tool_result_context_tokens: int = 8192
     max_tool_calls_per_turn: int = 5
+    shell: str | None = None
+
+
+class ShellOption(BaseModel):
+    name: str
+    path: str
+    family: str
+    version: str = ""
 
 
 class PersonalizeConfig(BaseModel):
@@ -45,10 +56,11 @@ class ConfigRouter:
     """Holds references to runtime components so writes can trigger reloads."""
 
     def __init__(self, context_builder: Any = None, runtime_config: Any = None,
-                 model_reloader: Any = None) -> None:
+                 model_reloader: Any = None, shell_reloader: Any = None) -> None:
         self._context_builder = context_builder
         self._runtime_config = runtime_config
         self._model_reloader = model_reloader
+        self._shell_reloader = shell_reloader
 
     def createRouter(self) -> APIRouter:
         router = APIRouter(prefix="/config", tags=["config"])
@@ -79,9 +91,23 @@ class ConfigRouter:
             if self._runtime_config is not None:
                 try:
                     self._runtime_config.reload()
-                except Exception:
-                    pass
+                except Exception as e:
+                    # Bad runtime config (e.g. a shell not installed on this
+                    # platform) must not be silently swallowed - surface it so
+                    # the UI can tell the user what went wrong.
+                    raise HTTPException(status_code=400, detail=str(e))
+                if cfg.shell is not None and self._shell_reloader is not None:
+                    try:
+                        self._shell_reloader()
+                    except Exception:
+                        pass
             return cfg
+
+        @router.get("/shells", response_model=list[ShellOption])
+        async def getShells() -> list[ShellOption]:
+            """Shells discoverable on this host (for the settings UI selector)."""
+            return [ShellOption(name=s.name, path=s.path, family=s.family,
+                                version=s.version) for s in discoverShells()]
 
         @router.get("/personalize", response_model=PersonalizeConfig)
         async def getPersonalize() -> PersonalizeConfig:

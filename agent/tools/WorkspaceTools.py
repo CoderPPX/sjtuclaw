@@ -22,12 +22,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from agent.shell import (
+    DiscoveredShell,
+    ShellFamily,
+    ShellProfile,
+    discoverShells,
+    resolveShell,
+)
 from agent.tools.Tool import Tool
 from agent.tools.ToolDefinition import ToolDefinition
 from agent.tools.ToolCall import ToolCall
 from agent.tools.ToolResult import ToolResult
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.workspace.PathResolver import PathResolverError
+from agent.documents.DocumentParser import DocumentParseError, DocumentParser, ParsedDocument
 
 if TYPE_CHECKING:
     from agent.attachments.AttachmentService import AttachmentService
@@ -41,6 +49,29 @@ _BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".pdf",
                ".mov", ".avi", ".mkv", ".woff", ".woff2", ".ttf", ".otf", ".eot",
                ".class", ".so", ".dll", ".exe", ".bin", ".pyc", ".db", ".sqlite",
                ".lock", ".min.js", ".min.css"}
+
+# Structured documents that read_file / read_attachment parse via DocumentParser
+# instead of decoding raw bytes (which would yield garbage for binary formats).
+_DOCUMENT_EXT = {".pdf", ".docx", ".xlsx"}
+
+
+def _isDocument(filename: str, mime_type: str) -> bool:
+    """True if the file is a structured document DocumentParser can parse."""
+    if Path(filename).suffix.lower() in _DOCUMENT_EXT:
+        return True
+    return (
+        mime_type == "application/pdf"
+        or mime_type.endswith("wordprocessingml.document")
+        or mime_type.endswith("spreadsheetml.sheet")
+    )
+
+
+def _formatParsedDocument(parsed: ParsedDocument, max_bytes: int) -> str:
+    """Render a ParsedDocument as page-marked text, capped to max_bytes chars."""
+    text = parsed.text
+    if len(text) > max_bytes:
+        text = text[:max_bytes] + f"\n...[truncated, {len(text) - max_bytes} more chars]"
+    return text
 
 # Per-command output cap (stdout + stderr are capped independently).
 _OUTPUT_CAP = 10000
@@ -179,14 +210,19 @@ class ListDirTool(Tool):
 class ReadFileTool(Tool):
     """Read a text file from the session workspace."""
 
-    def __init__(self, workspace_manager: WorkspaceManager) -> None:
+    def __init__(
+        self,
+        workspace_manager: WorkspaceManager,
+        document_parser: DocumentParser | None = None,
+    ) -> None:
         self._wm: WorkspaceManager = workspace_manager
+        self._parser: DocumentParser | None = document_parser
 
     @property
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="read_file",
-            description="Read a text file from the session workspace",
+            description="Read a text file from the session workspace. PDF/DOCX/XLSX files are parsed into readable text instead of returning raw bytes.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -215,6 +251,16 @@ class ReadFileTool(Tool):
             data = resolved.read_bytes()
         except OSError as e:
             return _err(tool_call, "read_file", f"Read failed: {e}")
+        if self._parser is not None and _isDocument(path_str, ""):
+            try:
+                parsed = self._parser.parseAttachment(data, "", resolved.name)
+            except DocumentParseError as e:
+                return _err(tool_call, "read_file", f"Failed to parse {path_str}: {e}")
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="read_file",
+                result=_formatParsedDocument(parsed, max_bytes),
+            )
         text = data[:max_bytes].decode("utf-8", errors="replace")
         if len(data) > max_bytes:
             text += f"\n...[truncated, {len(data) - max_bytes} more bytes]"
@@ -516,15 +562,44 @@ class ShellState:
 class ShellManager:
     """Tracks one reusable shell per session.
 
-    State (cwd, exported env, source results) is persisted to small files
-    under ``data/shells/<session_id>/`` between ``run_command`` calls, so a
-    fresh ``bash`` per command still behaves like a continued shell session:
-    the previous cwd is restored, exported variables are re-sourced, and the
-    new cwd + env are captured after each command.
+    The shell executable is configurable (config/runtime.json ``shell``); it is
+    resolved at construction to a :class:`ShellProfile` that knows how to build
+    the wrapper script and persist cwd + exported env for its shell family
+    (posix / cmd / powershell). State (cwd, exported env, source results) is
+    persisted to small files under ``data/shells/<session_id>/`` between
+    run_command calls, so a fresh process per command still behaves like a
+    continued shell session: the previous cwd is restored, exported variables
+    are re-sourced, and the new cwd + env are captured after each command.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, shell_name: str | None = None) -> None:
+        self._profile: ShellProfile = resolveShell(shell_name)
         self._shells: dict[str, ShellState] = {}
+
+    def configuredShell(self) -> str:
+        """Display name of the shell currently in use (e.g. ``bash``)."""
+        return self._profile.name
+
+    def shellFamily(self) -> ShellFamily:
+        return self._profile.family
+
+    def availableShells(self) -> list[DiscoveredShell]:
+        """Shells discoverable on this platform (for UI selectors)."""
+        return discoverShells()
+
+    def setShell(self, shell_name: str | None) -> str:
+        """Switch the active shell at runtime (called after config reload).
+
+        Existing per-session shell state is discarded: env files are not
+        portable across shell families (a bash ``env.sh`` cannot be sourced by
+        cmd/PowerShell), so active sessions must call ``new_shell`` again.
+        Returns the resolved shell display name.
+        """
+        self._profile = resolveShell(shell_name)
+        self._shells.clear()
+        if _SHELLS_ROOT.exists():
+            shutil.rmtree(_SHELLS_ROOT, ignore_errors=True)
+        return self._profile.name
 
     def has(self, session_id: str) -> bool:
         return session_id in self._shells
@@ -536,6 +611,9 @@ class ShellManager:
         if shell_dir.exists():
             shutil.rmtree(shell_dir, ignore_errors=True)
 
+    def _envFile(self, shell_dir: Path) -> Path:
+        return shell_dir / f"env{self._profile.envFileSuffix}"
+
     def get(self, session_id: str) -> ShellState | None:
         state = self._shells.get(session_id)
         if state is not None:
@@ -545,7 +623,7 @@ class ShellManager:
         # without a new_shell call, preserving the prior cwd + exported env.
         shell_dir = (_SHELLS_ROOT / session_id).resolve()
         cwd_file = shell_dir / "cwd"
-        env_file = shell_dir / "env.sh"
+        env_file = self._envFile(shell_dir)
         if cwd_file.exists():
             try:
                 cwd = Path(cwd_file.read_text(encoding="utf-8").strip())
@@ -559,13 +637,13 @@ class ShellManager:
     def start(self, session_id: str, cwd: Path) -> ShellState:
         """Start a fresh shell for a session, closing any existing one."""
         self.close(session_id)
-        # Absolute paths so the bash subprocess (whose cwd is the workspace)
+        # Absolute paths so the shell subprocess (whose cwd is the workspace)
         # can always find env/cwd files regardless of the current directory.
         shell_dir = (_SHELLS_ROOT / session_id).resolve()
         shell_dir.mkdir(parents=True, exist_ok=True)
-        env_file = shell_dir / "env.sh"
+        env_file = self._envFile(shell_dir)
         cwd_file = shell_dir / "cwd"
-        env_file.write_text("", encoding="utf-8")
+        env_file.write_text(self._profile.emptyEnvContent(), encoding="utf-8")
         cwd_file.write_text(str(cwd), encoding="utf-8")
         state = ShellState(cwd, env_file, cwd_file)
         self._shells[session_id] = state
@@ -584,6 +662,50 @@ class ShellManager:
         state = self._shells.pop(session_id, None)
         if state is not None:
             shutil.rmtree(state.env_file.parent, ignore_errors=True)
+
+    def runCommand(
+        self, state: ShellState, command: str, timeout: int
+    ) -> tuple[str, str, int, Path, bool]:
+        """Run *command* in the session shell.
+
+        Restores persisted env, runs the command via the active profile's
+        wrapper, then captures cwd + env for the next call. Returns
+        ``(stdout, stderr, exit_code, new_cwd, timed_out)``. The caller is
+        responsible for validating the cwd workspace boundary before/after.
+        """
+        shell_dir = state.env_file.parent
+        wrapper_path = shell_dir / f"wrapper{self._profile.wrapperSuffix}"
+        script = self._profile.buildWrapper(command, state.env_file, state.cwd_file)
+        wrapper_path.write_text(script, encoding="utf-8")
+
+        timed_out = False
+        try:
+            proc = subprocess.run(
+                self._profile.invocation(wrapper_path),
+                cwd=str(state.cwd),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            stdout: str = proc.stdout or ""
+            stderr: str = proc.stderr or ""
+            exit_code: int = proc.returncode
+        except subprocess.TimeoutExpired as e:
+            timed_out = True
+            out = e.stdout or ""
+            err = e.stderr or ""
+            stdout = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+            stderr = err.decode("utf-8", "replace") if isinstance(err, bytes) else err
+            exit_code = -1
+
+        try:
+            new_cwd = Path(self._profile.parseCwd(
+                state.cwd_file.read_text(encoding="utf-8", errors="replace")
+            ))
+        except OSError:
+            new_cwd = state.cwd
+        self._profile.finalizeEnv(state.env_file)
+        return stdout, stderr, exit_code, new_cwd, timed_out
 
 
 class NewShellTool(Tool):
@@ -657,40 +779,11 @@ class RunCommandTool(Tool):
             return _err(tool_call, "run_command",
                         f"cwd is outside workspace: {state.cwd}. Shell terminated.")
 
-        script = (
-            f'source "{state.env_file}" 2>/dev/null\n'
-            f'{command}\n'
-            f'__ec=$?\n'
-            f'pwd > "{state.cwd_file}"\n'
-            f'declare -px > "{state.env_file}"\n'
-            f'exit $__ec\n'
+        stdout, stderr, exit_code, new_cwd, timed_out = self._sm.runCommand(
+            state, command, timeout
         )
 
-        timed_out = False
-        try:
-            proc = subprocess.run(
-                ["bash", "-c", script],
-                cwd=str(state.cwd),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-            stdout: str = proc.stdout or ""
-            stderr: str = proc.stderr or ""
-            exit_code: int = proc.returncode
-        except subprocess.TimeoutExpired as e:
-            timed_out = True
-            out = e.stdout or ""
-            err = e.stderr or ""
-            stdout = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
-            stderr = err.decode("utf-8", "replace") if isinstance(err, bytes) else err
-            exit_code = -1
-
-        # AFTER: read the new cwd and re-validate the workspace boundary.
-        try:
-            new_cwd = Path(state.cwd_file.read_text(encoding="utf-8").strip())
-        except OSError:
-            new_cwd = state.cwd
+        # AFTER: re-validate the workspace boundary.
         if not resolver.validate(new_cwd):
             self._sm.close(tool_call.session_id)
             return _err(tool_call, "run_command",
@@ -839,14 +932,19 @@ class ReadAttachmentTool(Tool):
     LLM from having to touch the workspace merely to read an upload.
     """
 
-    def __init__(self, attachment_service: "AttachmentService") -> None:
+    def __init__(
+        self,
+        attachment_service: "AttachmentService",
+        document_parser: DocumentParser | None = None,
+    ) -> None:
         self._service: "AttachmentService" = attachment_service
+        self._parser: DocumentParser | None = document_parser
 
     @property
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="read_attachment",
-            description="Read a session attachment's content by attachment_id. Text attachments return decoded content; binary ones return a size/type summary (use copy_attachment_to_workspace for those). No workspace required.",
+            description="Read a session attachment's content by attachment_id. Text attachments return decoded content; PDF/DOCX/XLSX are parsed into readable text; other binary ones return a size/type summary (use copy_attachment_to_workspace for those). No workspace required.",
             safety_level="read_only",
             parameters={
                 "type": "object",
@@ -873,6 +971,24 @@ class ReadAttachmentTool(Tool):
             return _err(tool_call, "read_attachment", f"Attachment content missing: {aid}")
 
         header = f"[{att.filename} ({att.mime_type}, {att.size} bytes)"
+        if self._parser is not None and _isDocument(att.filename, att.mime_type):
+            try:
+                parsed = self._parser.parseAttachment(content, att.mime_type, att.filename)
+            except DocumentParseError as e:
+                return ToolResult(
+                    tool_call_id=tool_call.tool_call_id,
+                    tool_name="read_attachment",
+                    result=header + f" - parse failed: {e}]",
+                    is_error=True,
+                )
+            note = f" - parsed ({parsed.parser}, {parsed.page_count} pages)"
+            if parsed.warnings:
+                note += f"; warnings: {'; '.join(parsed.warnings)}"
+            return ToolResult(
+                tool_call_id=tool_call.tool_call_id,
+                tool_name="read_attachment",
+                result=header + note + "]\n" + _formatParsedDocument(parsed, max_bytes),
+            )
         if _isAttachmentText(att.mime_type):
             text = content[:max_bytes].decode("utf-8", errors="replace")
             if len(content) > max_bytes:

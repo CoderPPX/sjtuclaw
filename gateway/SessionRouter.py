@@ -24,13 +24,14 @@ def serializeMessage(msg: BaseMessage) -> dict:
         return {
             "type": "tool_call", "role": d["role"],
             "content": d["content"], "tool_name": d["tool_name"],
-            "arguments": d["arguments"],
+            "arguments": d["arguments"], "tool_call_id": d["tool_call_id"],
         }
     if t == "tool_result":
         return {
             "type": "tool_result", "role": d["role"],
             "content": d["result"], "tool_name": d["tool_name"],
             "result": d["result"], "is_error": d["is_error"],
+            "tool_call_id": d["tool_call_id"],
         }
     return {"type": "system", "role": d["role"], "content": d["content"]}
 
@@ -40,6 +41,7 @@ def _toResponse(session, include_messages: bool = False) -> SessionResponse:
         session_id=session.session_id,
         title=session.title,
         workspace=session.workspace_path,
+        approval_mode=session.approval_mode,
         created_at=session.created_at.isoformat(),
         updated_at=session.updated_at.isoformat(),
         message_count=len(session.conversation.getMessages()),

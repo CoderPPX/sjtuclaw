@@ -26,12 +26,14 @@ class SchedulerManager:
         self,
         agent_runtime: AgentRuntime,
         session_manager: SessionManager,
+        chat_manager=None,
         tasks_dir: "Path | None" = None,
     ) -> None:
         self._store: SchedulerStore = SchedulerStore(root=tasks_dir)
         self._runs: SchedulerRunStore = SchedulerRunStore()
         self._agent_runtime: AgentRuntime = agent_runtime
         self._session_manager: SessionManager = session_manager
+        self._chat_manager = chat_manager
 
         def on_trigger(task: SchedulerTask) -> None:
             self._handleTrigger(task)
@@ -50,15 +52,42 @@ class SchedulerManager:
     def _handleTrigger(self, task: SchedulerTask) -> None:
         """Handle a scheduled task trigger (README §7.3: status + execution history)."""
         started = datetime.now(timezone.utc)
-        task.status = "running"
-        self._store.save(task)  # reflect in-flight state in listTasks
         reply, error = "", ""
+
+        def markQueued() -> None:
+            task.status = "queued"
+            self._store.save(task)
+
+        def markRunning() -> None:
+            task.status = "running"
+            self._store.save(task)  # reflect in-flight state in listTasks
+
+        markRunning()
         try:
-            session = self._session_manager.loadOrGet(task.session_id)
-            if session is None:
-                raise RuntimeError(f"session {task.session_id} not found")
-            logger.info(f"Running task: {task.name} in session {task.session_id[:8]}")
-            reply = self._agent_runtime.run(task.session_id, task.prompt) or ""
+            if task.owner_type == "chat":
+                if self._chat_manager is None:
+                    raise RuntimeError("chat manager is not configured")
+                chat = self._chat_manager.loadOrGet(task.owner_id)
+                if chat is None:
+                    raise RuntimeError(f"chat {task.owner_id} not found")
+                logger.info(f"Running task: {task.name} in chat {task.owner_id[:8]}")
+                reply = self._agent_runtime.runChatUnattendedStream(
+                    task.owner_id,
+                    task.prompt,
+                    on_queued=markQueued,
+                    on_started=markRunning,
+                ) or ""
+            else:
+                session = self._session_manager.loadOrGet(task.session_id)
+                if session is None:
+                    raise RuntimeError(f"session {task.session_id} not found")
+                logger.info(f"Running task: {task.name} in session {task.session_id[:8]}")
+                reply = self._agent_runtime.runUnattendedStream(
+                    task.session_id,
+                    task.prompt,
+                    on_queued=markQueued,
+                    on_started=markRunning,
+                ) or ""
             task.status = "completed"
             logger.info(f"Task {task.name} completed: {reply[:100]}")
         except Exception as e:
@@ -102,6 +131,7 @@ class SchedulerManager:
         prompt: str,
         cron_expression: str | None = None,
         run_at: str | None = None,
+        owner_type: str = "session",
     ) -> SchedulerTask:
         """Create a scheduled task.
 
@@ -112,8 +142,18 @@ class SchedulerManager:
             raise ValueError("Either cron_expression or run_at must be provided")
         if cron_expression and run_at:
             raise ValueError("Provide either cron_expression or run_at, not both")
+        if owner_type not in ("session", "chat"):
+            raise ValueError("owner_type must be 'session' or 'chat'")
+        if owner_type == "chat":
+            if self._chat_manager is None:
+                raise ValueError("Chat tasks are not available")
+            if self._chat_manager.loadOrGet(session_id) is None:
+                raise ValueError(f"Chat not found: {session_id}")
+        elif self._session_manager.loadOrGet(session_id) is None:
+            raise ValueError(f"Session not found: {session_id}")
         task = SchedulerTask(
             session_id=session_id,
+            owner_type=owner_type,
             name=name,
             prompt=prompt,
             cron_expression=cron_expression,
@@ -149,11 +189,15 @@ class SchedulerManager:
         return True
 
     def deleteTask(self, task_id: str) -> bool:
-        if self._store.load(task_id) is None:
+        task = self._store.load(task_id)
+        if task is None:
             return False
         self._scheduler.deleteTask(task_id)
-        self._store.delete(task_id)
-        self._runs.deleteForTask(task_id)  # also remove execution history
+        # Cancellation is a state transition, not deletion. Keep the task and
+        # its run history visible so users can audit what was cancelled.
+        task.enabled = False
+        task.status = "canceled"
+        self._store.save(task)
         return True
 
     def enableTask(self, task_id: str) -> bool:
@@ -199,7 +243,10 @@ class SchedulerManager:
 
     def deleteForSession(self, session_id: str) -> None:
         """Delete all tasks belonging to a session (cascade on session delete)."""
-        for task_id in self._store.list():
-            task = self._store.load(task_id)
-            if task is not None and task.session_id == session_id:
-                self.deleteTask(task_id)
+        for task in self._store.list():
+            if task.owner_id == session_id:
+                # Session deletion is a lifecycle cascade, so unlike user
+                # cancellation it removes the task and its history entirely.
+                self._scheduler.deleteTask(task.task_id)
+                self._store.delete(task.task_id)
+                self._runs.deleteForTask(task.task_id)

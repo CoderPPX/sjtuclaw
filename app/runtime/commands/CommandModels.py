@@ -147,6 +147,7 @@ class ParsedCommand:
         positional: list[str] | None = None,
         raw: str = "",
         session_id: str | None = None,
+        context_type: str = "session",
     ) -> None:
         self.command = command
         self.args = args or {}
@@ -155,6 +156,9 @@ class ParsedCommand:
         # Session-scoped commands (/compact, /skill usage, /skill <task>) read
         # this; set by CommandRegistry.dispatch from the caller's current session.
         self.session_id: str | None = session_id
+        # "session" or "chat" - the owner type of session_id. Owner-scoped
+        # commands (/task) use this to scope their operations correctly.
+        self.context_type: str = context_type
 
 
 # ── Intents ──────────────────────────────────────────────────────────────────
@@ -191,23 +195,35 @@ class CreateSessionIntent(CommandIntent):
 
 
 class ListSessionsIntent(CommandIntent):
-    """``/session list`` -> frontend refreshes the session list."""
+    """``/session list`` with the caller's selected session, if any."""
 
     kind = "list_sessions"
 
+    def __init__(self, current_session_id: str | None = None) -> None:
+        self.current_session_id = current_session_id
+
+    def toDict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "current_session_id": self.current_session_id,
+        }
+
 
 class SwitchSessionIntent(CommandIntent):
-    """``/session switch <name>`` -> resolve the name (or id) to a session and
-    switch to it. Resolution happens server-side in IntentExecutor (it has the
-    SessionManager); the fulfilled result carries the resolved session_id."""
+    """Resolve a session by name, or by id only when ``by_id`` is true."""
 
     kind = "switch_session"
 
-    def __init__(self, selector: str) -> None:
+    def __init__(self, selector: str, by_id: bool = False) -> None:
         self.selector = selector
+        self.by_id = by_id
 
     def toDict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "selector": self.selector}
+        return {
+            "kind": self.kind,
+            "selector": self.selector,
+            "by_id": self.by_id,
+        }
 
 
 class RenameSessionIntent(CommandIntent):
@@ -224,15 +240,20 @@ class RenameSessionIntent(CommandIntent):
 
 
 class DeleteSessionIntent(CommandIntent):
-    """``/session delete <sessionId>`` -> frontend DELETEs the session."""
+    """Resolve and delete a session by name, or by id with ``--id``."""
 
     kind = "delete_session"
 
-    def __init__(self, session_id: str) -> None:
-        self.session_id = session_id
+    def __init__(self, selector: str, by_id: bool = False) -> None:
+        self.selector = selector
+        self.by_id = by_id
 
     def toDict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "session_id": self.session_id}
+        return {
+            "kind": self.kind,
+            "selector": self.selector,
+            "by_id": self.by_id,
+        }
 
 
 class SetPermissionModeIntent(CommandIntent):

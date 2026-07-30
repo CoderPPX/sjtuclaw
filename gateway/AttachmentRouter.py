@@ -4,9 +4,10 @@ from fastapi.responses import FileResponse
 from agent.attachments.Attachment import SOURCE_WEB_UPLOAD, SOURCES
 from gateway.AttachmentStore import AttachmentStore, AttachmentIndex, AttachmentStoreError
 from gateway.GatewaySchemas import AttachmentResponse
+from gateway.OwnerId import resolveOwnerId
 
 
-def _toResponse(att, session_id: str) -> AttachmentResponse:
+def _toResponse(att, owner_id: str, owner_kind: str) -> AttachmentResponse:
     d = att.toDict()
     return AttachmentResponse(
         attachment_id=d["attachment_id"],
@@ -14,7 +15,8 @@ def _toResponse(att, session_id: str) -> AttachmentResponse:
         mime_type=d["mime_type"],
         size=d["size"],
         created_at=d["created_at"],
-        session_id=session_id,
+        session_id=owner_id if owner_kind == "session" else None,
+        chat_id=owner_id if owner_kind == "chat" else None,
         source=d["source"],
         original_path=d["original_path"],
     )
@@ -28,10 +30,12 @@ def createAttachmentRouter(
 
     @router.post("", response_model=AttachmentResponse)
     async def uploadAttachment(
-        session_id: str = Query(...),
+        session_id: str | None = Query(None),
+        chat_id: str | None = Query(None),
         file: UploadFile = File(...),
         source: str = Query(SOURCE_WEB_UPLOAD, description="How the file entered: web_upload/paste/drag_drop"),
     ) -> AttachmentResponse:
+        owner_id, owner_kind = resolveOwnerId(session_id, chat_id)
         if not file.filename:
             raise HTTPException(status_code=400, detail="Filename required")
         if source not in SOURCES:
@@ -40,7 +44,7 @@ def createAttachmentRouter(
         # Unified funnel: web/paste/drag all become an Attachment via createAttachment.
         try:
             att = attachment_index.createAttachment(
-                session_id=session_id,
+                session_id=owner_id,
                 content=content,
                 filename=file.filename,
                 mime_type=file.content_type or "application/octet-stream",
@@ -49,22 +53,31 @@ def createAttachmentRouter(
             )
         except AttachmentStoreError as e:
             raise HTTPException(status_code=507, detail=str(e))
-        return _toResponse(att, session_id)
+        return _toResponse(att, owner_id, owner_kind)
 
     @router.get("", response_model=list[AttachmentResponse])
-    async def listAttachments(session_id: str = Query(...)) -> list[AttachmentResponse]:
-        return [_toResponse(a, session_id) for a in attachment_index.list(session_id)]
+    async def listAttachments(
+        session_id: str | None = Query(None),
+        chat_id: str | None = Query(None),
+    ) -> list[AttachmentResponse]:
+        owner_id, owner_kind = resolveOwnerId(session_id, chat_id)
+        return [
+            _toResponse(attachment, owner_id, owner_kind)
+            for attachment in attachment_index.list(owner_id)
+        ]
 
     @router.get("/{attachment_id}")
     async def getAttachment(
-        session_id: str = Query(...),
+        session_id: str | None = Query(None),
+        chat_id: str | None = Query(None),
         attachment_id: str = "",
         inline: bool = Query(False, description="Render supported files in the browser instead of downloading."),
     ) -> FileResponse:
-        att = attachment_index.get(session_id, attachment_id)
+        owner_id, _ = resolveOwnerId(session_id, chat_id)
+        att = attachment_index.get(owner_id, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="Attachment not found")
-        path = attachment_store.getPath(session_id, attachment_id)
+        path = attachment_store.getPath(owner_id, attachment_id)
         if path is None:
             raise HTTPException(status_code=404, detail="Attachment file not found")
         return FileResponse(
@@ -75,12 +88,17 @@ def createAttachmentRouter(
         )
 
     @router.delete("/{attachment_id}")
-    async def deleteAttachment(session_id: str = Query(...), attachment_id: str = "") -> dict[str, bool]:
-        att = attachment_index.get(session_id, attachment_id)
+    async def deleteAttachment(
+        session_id: str | None = Query(None),
+        chat_id: str | None = Query(None),
+        attachment_id: str = "",
+    ) -> dict[str, bool]:
+        owner_id, _ = resolveOwnerId(session_id, chat_id)
+        att = attachment_index.get(owner_id, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="Attachment not found")
         try:
-            attachment_index.delete(session_id, attachment_id)
+            attachment_index.delete(owner_id, attachment_id)
         except AttachmentStoreError as e:
             raise HTTPException(status_code=500, detail=str(e))
         return {"ok": True}

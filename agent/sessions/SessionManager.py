@@ -8,8 +8,8 @@ from agent.sessions.SessionStore import SessionStore, SessionStoreError
 class SessionManager:
     """Manages creation, switching, and lifecycle of sessions."""
 
-    def __init__(self) -> None:
-        self._store = SessionStore()
+    def __init__(self, store: SessionStore | None = None) -> None:
+        self._store = store or SessionStore()
         self._sessions: dict[str, Session] = {}
         self._current_session_id: str | None = None
         # Session-scoped stores whose data must be cascaded on delete.

@@ -23,6 +23,7 @@ class Session:
         title: str = "Default",
         workspace_path: str = "",
         compacted_up_to: int = 0,
+        approval_mode: str = "ask",
     ) -> None:
         self._session_id = session_id or str(uuid.uuid4())
         self._title = title
@@ -32,6 +33,10 @@ class Session:
         self._updated_at = datetime.now(timezone.utc)
         self._summary: Summary | None = None
         self._compacted_up_to = compacted_up_to
+        # Permission mode persisted with the session (ask/accept_edits/plan/full).
+        # Applied to the shared ApprovalManager when the session is activated, so
+        # each session remembers its own approval mode across restarts.
+        self._approval_mode = approval_mode
         # Attachment ids already presented into the conversation (once each).
         # Persisted so compaction/restart never re-inlines an attachment.
         self._presented_attachment_ids: set[str] = set()
@@ -39,6 +44,7 @@ class Session:
         # Lives on the session (per-run), not on a shared singleton, so
         # concurrent runs don't race on skill context (audit R1).
         self._selected_skill: str | None = None
+        self._skill_usage_records: list[dict] = []
 
     @property
     def session_id(self) -> str:
@@ -95,6 +101,15 @@ class Session:
         self._updated_at = datetime.now(timezone.utc)
 
     @property
+    def approval_mode(self) -> str:
+        return self._approval_mode
+
+    @approval_mode.setter
+    def approval_mode(self, value: str) -> None:
+        self._approval_mode = value
+        self._updated_at = datetime.now(timezone.utc)
+
+    @property
     def presented_attachment_ids(self) -> set[str]:
         return self._presented_attachment_ids
 
@@ -110,6 +125,13 @@ class Session:
     @selected_skill.setter
     def selected_skill(self, value: str | None) -> None:
         self._selected_skill = value
+
+    @property
+    def skill_usage_records(self) -> list[dict]:
+        return self._skill_usage_records
+
+    def addSkillUsageRecord(self, record: dict) -> None:
+        self._skill_usage_records.append(dict(record))
 
     def touch(self) -> None:
         """Update the updated_at timestamp."""

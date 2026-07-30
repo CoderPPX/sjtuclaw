@@ -22,8 +22,12 @@ if TYPE_CHECKING:
 class CommandDispatchRequest(BaseModel):
     input: str
     # Current session id, for session-scoped commands (/compact, /skill usage,
-    # /skill <task>). Optional; ignored by session-agnostic commands.
+    # /skill <task>). Optional; ignored by session-agnostic commands. For chat
+    # context, send the chat_id here with context_type="chat".
     session_id: str | None = None
+    # Whether the active context is a "session" or "chat" - needed so
+    # set_permission_mode persists the approval mode to the right owner.
+    context_type: str = "session"
 
 
 def createCommandRouter(command_registry: CommandRegistry, intent_executor=None) -> APIRouter:
@@ -42,7 +46,7 @@ def createCommandRouter(command_registry: CommandRegistry, intent_executor=None)
 
     @router.post("/dispatch")
     async def dispatchCommand(req: CommandDispatchRequest) -> dict:
-        outcome = command_registry.dispatch(req.input, req.session_id)
+        outcome = command_registry.dispatch(req.input, req.session_id, req.context_type)
         # Fulfill stateless intents server-side so every frontend shares one
         # execution path (no per-frontend Intent->action reimplementation).
         # UI-specific intents (create_session dialog, skill_run stream) stay as
@@ -50,7 +54,11 @@ def createCommandRouter(command_registry: CommandRegistry, intent_executor=None)
         if (outcome.kind == "intent" and outcome.intent is not None
                 and intent_executor is not None
                 and intent_executor.canFulfill(outcome.intent.kind)):
-            outcome = intent_executor.fulfill(outcome.intent)
+            outcome = intent_executor.fulfill(
+                outcome.intent,
+                owner_id=req.session_id,
+                owner_type=req.context_type,
+            )
         return outcome.toDict()
 
     return router

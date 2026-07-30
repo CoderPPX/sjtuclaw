@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from agent.shell import isShellAvailable
 
 CONFIG_PATH = Path("config/runtime.json")
 
@@ -48,12 +49,49 @@ class RuntimeConfig:
             )
         self._keep_recent_turns = keep
 
+        target_ratio = data.get("compaction_target_ratio", 0.8)
+        if (
+            not isinstance(target_ratio, (int, float))
+            or isinstance(target_ratio, bool)
+            or not 0.5 <= float(target_ratio) < 1.0
+        ):
+            raise RuntimeConfigError(
+                "'compaction_target_ratio' must be a number from 0.5 (inclusive) "
+                "to 1.0 (exclusive)"
+            )
+        self._compaction_target_ratio = float(target_ratio)
+
+        tool_result_budget = data.get("max_tool_result_context_tokens", 8192)
+        if not isinstance(tool_result_budget, int) or tool_result_budget < 128:
+            raise RuntimeConfigError(
+                "'max_tool_result_context_tokens' must be an integer >= 128"
+            )
+        self._max_tool_result_context_tokens = tool_result_budget
+
         max_per_turn = data.get("max_tool_calls_per_turn", 5)
         if not isinstance(max_per_turn, int) or max_per_turn < 1:
             raise RuntimeConfigError(
                 "'max_tool_calls_per_turn' must be a positive integer"
             )
         self._max_tool_calls_per_turn = max_per_turn
+
+        # Shell is optional: when absent, ShellManager auto-discovers the
+        # platform default. When present it must name a shell actually
+        # installed on this platform (probed via agent.shell discovery) -
+        # a misconfigured shell fails fast rather than silently falling back.
+        shell = data.get("shell")
+        if shell is not None:
+            if not isinstance(shell, str) or not shell.strip():
+                raise RuntimeConfigError(
+                    "'shell' must be a non-empty string (or omitted for auto)"
+                )
+            shell = shell.strip()
+            if not isShellAvailable(shell):
+                raise RuntimeConfigError(
+                    f"configured shell '{shell}' is not available on this "
+                    f"platform; remove the 'shell' field for auto-discovery"
+                )
+        self._shell = shell
 
     def reload(self) -> None:
         """Re-read config/runtime.json from disk (used by Settings)."""
@@ -68,6 +106,16 @@ class RuntimeConfig:
         return self._keep_recent_turns
 
     @property
+    def compaction_target_ratio(self) -> float:
+        """Post-compaction target as a fraction of the trigger threshold."""
+        return self._compaction_target_ratio
+
+    @property
+    def max_tool_result_context_tokens(self) -> int:
+        """Maximum combined tool-result tokens exposed in one LLM request."""
+        return self._max_tool_result_context_tokens
+
+    @property
     def max_tool_calls_per_turn(self) -> int:
         """Max tool calls executed per single LLM turn (README §5.8: default 5).
 
@@ -75,3 +123,11 @@ class RuntimeConfig:
         bounded.
         """
         return self._max_tool_calls_per_turn
+
+    @property
+    def shell(self) -> str | None:
+        """Configured shell name, or None for platform auto-discovery.
+
+        When set, the named shell was verified installed at load time.
+        """
+        return self._shell

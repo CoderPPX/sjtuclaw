@@ -20,34 +20,56 @@ class AnthropicAdapter(ProviderAdapter):
     ) -> dict[str, Any]:
         system_parts: list[str] = []
         provider_messages: list[dict] = []
+        pending_tool_use_blocks: list[dict] = []
+        pending_tool_texts: list[str] = []
+        pending_tool_result_blocks: list[dict] = []
+
+        def flushToolUses() -> None:
+            if not pending_tool_use_blocks:
+                return
+            blocks: list[dict] = []
+            for text in pending_tool_texts:
+                blocks.append({"type": "text", "text": text})
+            blocks.extend(pending_tool_use_blocks)
+            provider_messages.append({
+                "role": "assistant",
+                "content": blocks,
+            })
+            pending_tool_use_blocks.clear()
+            pending_tool_texts.clear()
+
+        def flushToolResults() -> None:
+            if not pending_tool_result_blocks:
+                return
+            provider_messages.append({
+                "role": "user",
+                "content": list(pending_tool_result_blocks),
+            })
+            pending_tool_result_blocks.clear()
 
         for msg in messages:
             if isinstance(msg, SystemMessage):
                 system_parts.append(msg.content)
             elif isinstance(msg, ToolCallMessage):
-                blocks: list[dict] = []
-                if msg.content:
-                    blocks.append({"type": "text", "text": msg.content})
-                blocks.append({
+                flushToolResults()
+                if msg.content and msg.content not in pending_tool_texts:
+                    pending_tool_texts.append(msg.content)
+                pending_tool_use_blocks.append({
                     "type": "tool_use",
                     "id": msg.tool_call_id,
                     "name": msg.tool_name,
                     "input": msg.arguments,
                 })
-                provider_messages.append({
-                    "role": "assistant",
-                    "content": blocks,
-                })
             elif isinstance(msg, ToolResultMessage):
-                provider_messages.append({
-                    "role": "user",
-                    "content": [{
-                        "type": "tool_result",
-                        "tool_use_id": msg.tool_call_id,
-                        "content": msg.result,
-                    }],
+                flushToolUses()
+                pending_tool_result_blocks.append({
+                    "type": "tool_result",
+                    "tool_use_id": msg.tool_call_id,
+                    "content": msg.result,
                 })
             elif isinstance(msg, UserMessage) and msg.images:
+                flushToolUses()
+                flushToolResults()
                 blocks: list[dict] = []
                 for img in msg.images:
                     blocks.append({
@@ -62,7 +84,12 @@ class AnthropicAdapter(ProviderAdapter):
                     blocks.append({"type": "text", "text": msg.content})
                 provider_messages.append({"role": "user", "content": blocks})
             else:
+                flushToolUses()
+                flushToolResults()
                 provider_messages.append({"role": msg.role, "content": msg.content})
+
+        flushToolUses()
+        flushToolResults()
 
         result: dict = {"messages": provider_messages}
         if system_parts:

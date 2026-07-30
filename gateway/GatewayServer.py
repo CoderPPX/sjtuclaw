@@ -22,14 +22,16 @@ from agent.runtime.StreamEvents import (
     AssistantDoneEvent, ImageEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
 )
 from agent.sessions.SessionManager import SessionManager
+from agent.chats.ChatManager import ChatManager
 from gateway.ApprovalRouter import createApprovalRouter, createPermissionsRouter
 from gateway.AttachmentRouter import createAttachmentRouter
+from gateway.ChatRouter import createChatRouter
 from gateway.PreviewRouter import createPreviewRouter
 from gateway.SkillRouter import createSkillRouter
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.CommandRouter import createCommandRouter
 from gateway.DownloadRouter import createDownloadRouter
-from gateway.GatewaySchemas import ChatRequest, ChatResponse
+from gateway.GatewaySchemas import ChatAbortRequest, ChatRequest, ChatResponse
 from gateway.SchedulerRouter import createSchedulerRouter
 from gateway.SessionRouter import createSessionRouter
 from gateway.WorkspaceRouter import createWorkspaceRouter
@@ -92,6 +94,7 @@ def createGatewayApp(
     context_builder: Any = None,
     runtime_config: Any = None,
     model_reloader: Any = None,
+    shell_reloader: Any = None,
     workspace_manager: Any = None,
     download_registry: Any = None,
     approval_manager: Any = None,
@@ -100,6 +103,7 @@ def createGatewayApp(
     scheduler_manager: Any = None,
     preview_service: Any = None,
     skill_registry: Any = None,
+    chat_manager: ChatManager | None = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -116,7 +120,7 @@ def createGatewayApp(
         return {"status": "ok"}
 
     @app.post("/chat/abort")
-    async def abortChat(req: ChatRequest) -> dict[str, Any]:
+    async def abortChat(req: ChatAbortRequest) -> dict[str, Any]:
         """Signal the agent loop for *session_id* to abort cooperatively.
 
         Does NOT kill threads — it sets a threading.Event that the loop
@@ -124,21 +128,32 @@ def createGatewayApp(
         turns, during approval wait).  The streaming /chat/stream request
         for this session will return shortly after, with any remaining
         tool calls marked as aborted."""
-        agent_runtime.abort(req.session_id)
+        agent_runtime.abort(req.owner_id)
         return {"ok": True}
 
     # Non-streaming chat (backward compatible)
     @app.post("/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:
         try:
-            reply = agent_runtime.run(req.session_id, req.message, skill_name=req.skill)
+            if req.context_type == "chat":
+                if chat_manager is None:
+                    raise RuntimeError("Chat manager is not configured")
+                reply = agent_runtime.runChat(req.owner_id, req.message)
+            else:
+                reply = agent_runtime.run(
+                    req.owner_id, req.message, skill_name=req.skill
+                )
             return ChatResponse(
                 assistant_message=reply,
-                session_id=req.session_id,
+                session_id=req.owner_id if req.context_type == "session" else "",
+                chat_id=req.owner_id if req.context_type == "chat" else "",
+                context_type=req.context_type,
             )
         except Exception as e:
             return ChatResponse(
-                session_id=req.session_id,
+                session_id=req.owner_id if req.context_type == "session" else "",
+                chat_id=req.owner_id if req.context_type == "chat" else "",
+                context_type=req.context_type,
                 error=str(e),
             )
 
@@ -157,7 +172,19 @@ def createGatewayApp(
 
             def runInThread() -> None:
                 try:
-                    agent_runtime.runStream(req.session_id, req.message, onEvent, skill_name=req.skill)
+                    if req.context_type == "chat":
+                        if chat_manager is None:
+                            raise RuntimeError("Chat manager is not configured")
+                        agent_runtime.runChatStream(
+                            req.owner_id, req.message, onEvent
+                        )
+                    else:
+                        agent_runtime.runStream(
+                            req.owner_id,
+                            req.message,
+                            onEvent,
+                            skill_name=req.skill,
+                        )
                 except Exception as exc:
                     loop.call_soon_threadsafe(
                         queue.put_nowait, {"error": str(exc)}
@@ -190,6 +217,8 @@ def createGatewayApp(
 
     # Session routes
     app.include_router(createSessionRouter(session_manager, workspace_manager))
+    if chat_manager is not None:
+        app.include_router(createChatRouter(chat_manager))
 
     # Workspace routes (path validation for the session-creation flow)
     app.include_router(createWorkspaceRouter())
@@ -228,6 +257,8 @@ def createGatewayApp(
 
     # Config routes (Settings UI: models/runtime/personalize)
     from gateway.ConfigRouter import ConfigRouter
-    app.include_router(ConfigRouter(context_builder, runtime_config, model_reloader).createRouter())
+    app.include_router(ConfigRouter(
+        context_builder, runtime_config, model_reloader, shell_reloader
+    ).createRouter())
 
     return app
