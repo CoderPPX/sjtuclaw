@@ -1,0 +1,11 @@
+{
+  "default_theme": "linen",
+  "themes": [
+    {"id": "linen",     "name": "Linen",     "tone": "light", "desc": "Warm editorial paper with oxblood accents.",   "swatches": ["#f2ede3", "#fffdf8", "#9c4b35", "#20211e"]},
+    {"id": "gallery",   "name": "Gallery",   "tone": "light", "desc": "Museum white, mineral grey, and quiet forest.", "swatches": ["#f3f4ef", "#ffffff", "#3f6558", "#1c2420"]},
+    {"id": "frost",     "name": "Frost",     "tone": "light", "desc": "Cool daylight with precise cobalt details.",    "swatches": ["#edf2f6", "#fbfdff", "#315f91", "#172431"]},
+    {"id": "nocturne",  "name": "Nocturne",  "tone": "dark",  "desc": "Deep ink, porcelain type, and mint signal.",    "swatches": ["#090c0c", "#121716", "#a4e8cb", "#ecf3ef"]},
+    {"id": "aubergine", "name": "Aubergine", "tone": "dark",  "desc": "Plum-black atmosphere with orchid light.",      "swatches": ["#130e16", "#1d1621", "#d7a9ea", "#f4ecf5"]},
+    {"id": "graphite",  "name": "Graphite",  "tone": "dark",  "desc": "Warm carbon with amber instrument light.",      "swatches": ["#11110f", "#1b1a17", "#e8aa69", "#f0ece4"]}
+  ]
+}

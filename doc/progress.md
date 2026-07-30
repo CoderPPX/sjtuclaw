@@ -1499,16 +1499,490 @@ WebGUI (`app/webgui/index.html`) 此前用 `@babel/standalone` 在浏览器里**
 ## 飞书机器人入口（app.feishu）
 
 ### 目标
-新增第四入口「飞书机器人」，复用 AgentRuntime.runStream。方案 `plans/feishu-adapter.md`，调研见飞书/QQ/微信总结。
+新增第四入口「飞书机器人」，当前复用 `AgentRuntime.runChatStream`。
 
-### 实现
-- `app/feishu/`：`lark.ws.Client` WebSocket 长连接收消息（免公网）；`FeishuSessionStore` chat_id->session_id 持久化；`FeishuSender` 发/patch 互动卡片、发图、下载图；`FeishuBot` onMessage -> 图片下载+附件(M1 多模态) + runStream + on_event 卡片 patch 流式(0.8s 节流) + ImageEvent 生成图回发。
-- `__main__`：buildRuntime + loadFeishuConfig + 审批 full(auto, unattended) + bot.run。
-- 配置 `config/feishu.json`(gitignore)+`.example.json`（带字段注释）；requirements 加 `lark-oapi`。
+### 实现（已迁移至 Chat）
+- `app/feishu/`：`lark.ws.Client` WebSocket 长连接收消息（免公网）；`FeishuChatStore` 将飞书 conversation ID 映射到 workspace-free Chat；`FeishuSender` 发/patch 互动卡片、发图、下载图；`FeishuBot` 使用 `runChatStream`，图片进入 Chat 附件。
+- `__main__`：buildRuntime + getChatManager + loadFeishuConfig + 审批 full(auto, unattended) + bot.run。
+- Chat 不暴露 workspace、文件、shell、skill 或 scheduler 工具，只允许附件与水源工具；full 模式仅自动批准白名单内需要审批的操作。
+- 配置 `config/feishu.json`(gitignore)+`.example.json`；不再需要 `workspace_dir`；requirements 包含 `lark-oapi`。
 
 ### 验证
-- 14 离线测试（config 抛错、session 映射、card JSON、on_event 节流/flush/图），共 276 全过。
+- 离线测试覆盖 config 抛错、Chat 映射、`runChatStream`、card JSON、on_event 节流/flush/图。
 - 在线验收需用户填 app_id/app_secret（见 `doc/feishu-adapter.md`）；我无飞书账号无法在线测。
 
 ### 提交
 `01a6729`（adapter）+ 后续 docs 提交。
+## Chat：无 workspace 的纯对话域
+
+### 目标
+- 新增与 Session 平级的 Chat；只允许对话、附件与 Shuiyuan。
+- Chat 不绑定 workspace，不允许文件 read/write/update、shell、skills 或 scheduler。
+- Pet 改用 Chat；WebGUI 支持 Chat/Session 双模式。
+
+### 实现
+- 新增 `agent/chats/{Chat,ChatStore,ChatManager}.py`，持久化到 `data/chats/`，JSON 不含 workspace。
+- `AgentRuntime` 新增 `runChat/runChatStream`。Chat 工具定义按白名单过滤，并在执行入口二次校验，伪造工具调用也无法进入审批或执行器。
+- 新增 `/chats` CRUD；`/chat`、`/chat/stream`、`/chat/abort` 支持 `context_type=chat`；附件和预览 API 支持 `chat_id`。
+- Pet 改存 `data/pet_chat.json` 并调用 `runChatStream`，移除 pet workspace。
+- WebGUI 新增 Chat/Session 模式切换、无 workspace 的 Chat 创建流程、权限边界提示；Chat 模式隐藏 skills/tasks/slash commands，保留附件、预览、Shuiyuan 和审批 UI。
+- 方案：`prompts/Chat.md`；架构：`doc/architecture-chat.md`；API：`doc/api-reference-chat.md`。
+
+### 验证
+- 新增 10 项 Chat 专项测试：持久化/CRUD、Gateway 路由、工具可见性、伪造调用拒绝、附件工具执行、Session 回归、Pet worker。
+- 隔离目录执行 `python -m unittest discover`：**410 测试全过**。
+- `npm run build:webgui` 成功；`app/webgui/app.js` 已更新。
+- Runtime/Gateway 组合根 smoke：`GET /chats` 与 `GET /sessions` 均为 200。
+- Headless Chrome 验证桌面 Session/Chat 与 390px 移动端 Chat 均正常渲染，模式切换、权限徽标和响应式折叠无溢出。
+
+## 可配置 Shell + 平台发现 + Web GUI 选择器
+
+### 目标
+把 shell 从硬编码 `bash` 改为 Runtime 可配置项；按平台真实探测可用 shell
+（unix: bash/sh/zsh/dash/fish + `/etc/shells`；windows: cmd/powershell/pwsh）；
+在 Web GUI Runtime 设置页提供带补全的 shell 选择器。配置指定的 shell 未安装
+时抛 `RuntimeConfigError`（遵循项目"配置读取失败必须抛明确异常"规则，不静默回退）。
+
+> 这是 Step8 审计里 deferred 的 ShellRunner 平台抽象（原 `RunCommandTool`
+> 硬编码 `bash`、脚本用 `source`/`declare -px`）。本次落地。
+
+### 实现
+- **新模块 `agent/shell/ShellProfiles.py`**（leaf 包，无 in-agent 依赖，被
+  `agent.context` 与 `agent.tools` 共用，无环）：
+  - `ShellProfile` ABC + 三个实现：`PosixShellProfile`（`. env.sh` 恢复、
+    `export -p` 捕获，POSIX 可移植，bash/zsh/sh/dash 通用）、`CmdShellProfile`
+    （`call env.bat` 恢复、`set > env.raw` 捕获、`finalizeEnv` 转成 `@set "K=V"`）、
+    `PowerShellProfile`（JSON 往返：`ConvertFrom-Json` 恢复、`Get-ChildItem env:`
+    + `ConvertTo-Json` 捕获）。
+  - `discoverShells()`：unix 走 `shutil.which` + `/etc/shells`；nt 走
+    `SystemRoot\System32\cmd.exe` + `shutil.which` 探 powershell/pwsh。
+  - `defaultShell()`、`isShellAvailable(name)`、`resolveShell(name|None)`。
+- **`agent/tools/WorkspaceTools.py`**：`ShellManager(shell_name=None)` 持有
+  `ShellProfile`；env 文件后缀按 family（`.sh`/`.bat`/`.json`）；新增
+  `runCommand(state, command, timeout)` 封装 wrapper 写文件 + subprocess +
+  cwd 解析 + `finalizeEnv`，`RunCommandTool.execute` 调用它（接口签名不变）；
+  新增 `setShell(name)`（重 resolve 并清空所有 per-session shell，因 env 格式
+  跨 family 不兼容）、`configuredShell()`、`availableShells()`、`shellFamily()`。
+  wrapper 写到 `data/shells/<sid>/wrapper<suffix>`，每条命令重写。
+- **`agent/context/RuntimeConfig.py`**：新增可选 `shell` 字段。存在则必须非空
+  str 且 `isShellAvailable` 通过，否则 `RuntimeConfigError`；缺省 None=自动发现。
+  向后兼容现有 runtime.json。`shell` property（无括号访问，同其它字段）。
+- **`config/runtime.example.json`**：加 `"shell": "bash"`。
+- **`app/runtime/__init__.py`**：`buildRuntime` 传 `rc.shell` 给 ShellManager；
+  新增 `reloadShell()`（镜像 `reloadModels`：reload RuntimeConfig + `setShell`）；
+  `buildGatewayApp` 传 `shell_reloader=reloadShell`。
+- **`gateway/ConfigRouter.py`**：`RuntimeConfigPayload` 加 `shell: str|None`；
+  `putRuntime` 写后 reload，shell 变更时调 `shell_reloader`；reload 抛错改 400
+  返回明细（不再静默吞）。新增 `GET /config/shells` 返回 `[{name,path,family,version}]`。
+- **`gateway/GatewayServer.py`**：`createGatewayApp` 加 `shell_reloader` 形参，
+  传给 `ConfigRouter`。
+- **`app/webgui/app.jsx` RuntimeTab**：fetch `/config/shells`；shell 字段用
+  `<input list="shell-list">` + `<datalist>`（浏览器原生补全="选项补全"），
+  选项显示 `name - path [family]`；空串归一为 null（auto）；保存失败展示 400
+  detail。`npm run build:webgui` 重建 `app/webgui/app.js`。
+
+### 验证
+- 新增 `tests/test_shell_profiles.py`（discovery + 三类 profile wrapper 内容 +
+  cmd finalizeEnv 转换 + 模拟 windows 发现 + ShellManager setShell/run_command）。
+- 新增 `tests/test_runtime_config_shell.py`（shell 可选/有效/未安装抛错/空串/
+  非串/reload 生效）。
+- `tests/test_step8_tools.py` 全部通过（默认 shell 下 run_command/env 持久化/
+  cwd 边界/lazy restore 回归）。
+- 隔离目录执行 `python -m unittest discover`：**447 测试全过**。
+- `npm run build:webgui` 成功；打包后 `app/webgui/app.js` 含 shell 选择器。
+- Smoke：`discoverShells()` 本机返回 bash/zsh/sh/dash/rbash/screen/tmux；
+  `ShellManager()` auto=bash、`ShellManager("sh")`=sh；`GET /config/shells` 200。
+
+### 注意事项
+- POSIX 路径在本机可实跑验证；cmd/powershell 仅靠构造正确性 + 单元断言
+  （无 Windows 环境实跑）。powershell env 用 JSON 往返避免引号转义地狱。
+- 切换 shell 会清空现存 per-session shell（env 格式不兼容），活跃 session 需
+  重新 `new_shell`——UI/文档已说明。
+- `shell` 为可选字段，现有 runtime.json 无需改动即可继续工作。
+- 架构：`doc/architecture-shell.md`；API：`doc/api-reference-shell.md`。
+
+## 桌宠：默认浅色主题 + 默认右上角位置
+
+### 目标
+- 桌宠默认使用浅色主题（保留 nocturne 深色作为可选项）。
+- 桌宠默认出现在屏幕右上角；拖动后记住位置，下次启动恢复。
+
+### 实现
+- **`app/pet/Theme.py`**：改为数据驱动调色板。`_LIGHT`（默认）与 `_NOCTURNE`
+  两个调色板 dict，`setTheme(name)` 重绑模块级颜色常量；新增
+  `availableThemes()`/`currentTheme()`。各调色板新增 `ACCENT_RGB`/`GLOW_RGB`/
+  `INK_RGB` 元组供 `_ChatCard` 绘制 glow/hairline 用。`globalQss()`/
+  `documentStyleSheet()` 在调用时读取当前调色板。`pre` 代码块背景从硬编码
+  `#0c100f` 改为 `{SURFACE_SOFT}`，浅色下文字才可见。
+- **`app/pet/ChatBubble.py`**：`_ChatCard.paintEvent` 的 glow（mint/indigo）、
+  hairline、流式光标颜色从硬编码 rgb 改为调色板常量（`ACCENT_RGB`/`GLOW_RGB`/
+  `INK_RGB`/`ACCENT`）。
+- **`app/pet/PetConfig.py`**：`PetSettings` 加 `theme: str = "light"` 与
+  `position: list[int] | None = None`；`loadPetSettings` 校验 position。
+- **`app/pet/PetWindow.py`**：新增 `moved = pyqtSignal(QPoint)`，拖动释放
+  （X11 `move()` 与 Wayland `startSystemMove` 均覆盖）时发出新位置。
+- **`app/pet/PetApp.py`**：`_placeWindow()` 启动时恢复已保存位置，否则默认
+  屏幕右上角（`right - width - 20, top + 20`）；`_onPetMoved` 持久化位置；
+  `_toggleChat` 给聊天气泡 x 加上右边缘 clamp，避免宠物贴右时气泡溢出。
+- **`app/pet/SettingsDialog.py`**：新增「外观」tab，主题选择器（浅色/深色），
+  提示"切换后重启生效"；`_collectPet` 带上 theme 与 position。
+- **`app/pet/__main__.py`**：`setTheme(loadPetSettings().theme)` 在导入 PetApp
+  之前执行（ChatBubble 在导入时绑定 Theme 颜色常量，必须先选好调色板）；
+  主题切换重启生效。
+
+### 验证
+- offscreen 跑 `python -m app.pet`：buildRuntime 通过，打印"桌宠已启动"并进入
+  exec（timeout 124=正常）。
+- smoke：默认 `theme=light`；窗口位置 (659,20)=屏幕右上角（799-120-20, 0+20）。
+- nocturne 路径：settings 设 nocturne 后按 `__main__` 导入顺序，ChatBubble 绑定
+  的 `ASST_BUBBLE=#141a18`、`ACCENT_RGB=(164,232,203)` 即 nocturne 值。
+- `python -m unittest discover`：447 测试全过。
+
+### 注意
+- 主题为"重启生效"（非实时切换）：ChatBubble 在导入时按值绑定颜色常量，
+  `setTheme` 必须先于 PetApp 导入。实时切换需改为 `Theme.X` 动态访问 +
+  重新渲染所有气泡，本次未做。
+- 位置持久化在 `data/pet_settings.json`；首次启动无文件=默认右上角。
+
+## MCP 客户端接入（agent/integrations/mcp/）
+
+### 目标
+让 sjtuclaw agent 能加载外部 MCP server（stdio/sse/streamable_http），把其工具
+自动注册为 sjtuclaw `Tool`，统一经 `ToolExecutor` 调度。此前 `mcp/` 目录只是
+Skill 根，无真 MCP 客户端。移植自 sjtu-agent `extensions/mcp_client.py`。
+
+### 实现
+- **`agent/integrations/mcp/MCPConfig.py`**：`MCPServerConfig`（id/enabled/transport
+  stdio|sse|streamable_http/command/args/env/cwd/url/headers/timeout/call_timeout/
+  sse_read_timeout/safety 默认 shell）+ `loadMCPConfig()` 读 `config/mcp.json`
+  （`{"servers":{id:{...}}}`）。缺失返 []（可选配置）；存在但 malformed/字段非法
+  抛 `MCPConfigError`（严格，符合项目配置纪律）。enabled=False 过滤。
+- **`agent/integrations/mcp/MCPClient.py`**：同步适配异步 `mcp` SDK。
+  - `_runAsync(coro_factory)`：无运行循环则 `asyncio.run`；有（被 async 上下文
+    调用）则守护线程跑独立 loop + Queue 回传结果。
+  - `_openSession(server)`：async context manager，按 transport 走
+    stdio/sse/streamable_http，`ClientSession.initialize()`。短生命周期（每次
+    discover/call 开新 session）。
+  - `discoverTools()` -> `list[MCPToolInfo]`：每个 enabled server `list_tools()`，
+    `public_name = mcp__{sanitize(server)}__{sanitize(tool)}`；失败 server 生成
+    `__status__` 合成工具报告原因。缓存结果。
+  - `callTool(public_name, args)` -> `MCPToolResult`：查 meta，开短 session
+    `call_tool(..., read_timeout_seconds=...)`，content 聚合，`isError`->`ok`。
+  - `_sanitize`：非字母数字下划线->`_`。
+- **`agent/integrations/mcp/MCPToolAdapter.py`**：`MCPToolAdapter(Tool)` 包装一个
+  `MCPToolInfo`；`definition` 返回 `ToolDefinition(safety_level=server.safety
+  默认 shell)`；`execute` 调 `MCPClient.callTool` -> `ToolResult`。
+- **`app/runtime/__init__.py`**：buildRuntime 里水源注册段后加 MCP 注册：
+  `loadMCPConfig()` -> `if servers: MCPClient(servers).discoverTools()` -> 逐个
+  `register(MCPToolAdapter(...))`，stderr 打印工具数/server 数。MCP 工具
+  **Session-only**（不动 `CHAT_ALLOWED_TOOL_NAMES`）。
+- **`config/mcp.example.json`**：示例（stdio filesystem + streamable_http）。
+
+### 验证
+- 新增 `tests/test_mcp_client.py`（16 项）：`_sanitize`、`loadMCPConfig`
+  （缺失/enabled 过滤/http 解析/非法 transport 与 safety 抛错/坏 JSON 抛错）、
+  `_runAsync`（无循环 + 有循环两条路径）、`discoverTools`（命名/schema/失败
+  server->status 合成工具，用 mock async session 不起真实子进程）、`callTool`
+  （ok/error/未知工具）、`MCPToolAdapter`（definition safety/execute ok+error）。
+- 隔离目录 `python -m unittest discover`：**463 测试全过**（+16）。
+- buildRuntime smoke：无 `config/mcp.json` 时 MCP 块优雅跳过（26 个已注册工具，
+  0 个 mcp 工具），启动正常。
+- `mcp` 1.28.1 已装，无需 pip。
+
+### 注意
+- MCP 工具默认 `safety=shell`（外部命令不可信，走 ApprovalManager）；config 里
+  per-server `safety` 可覆盖为 `read_only`/`write`。
+- MCP/Canvas 工具 Session-only，不进 Chat 白名单（Chat=轻量对话+附件+水源）。
+- 短生命周期 session 模式（每次 call 开新 session）避免长驻子进程的已知 bug。
+- 失败 server 不静默丢弃，生成 `__status__` 工具让 agent 报告原因。
+- 本次只做 MCP **客户端**（接入外部 server）；未做 MCP server（暴露 sjtuclaw 工具）。
+- 架构：`doc/architecture-mcp.md`；API：`doc/api-reference-mcp.md`。
+
+## Canvas LMS 工具集（agent/integrations/canvas/）
+
+### 目标
+让 sjtuclaw agent 能查 SJTU Canvas（oc.sjtu.edu.cn）课程/作业/通告/测验/待办/文件
+并下载文件到 workspace。镜像 `agent/integrations/shuiyuan/` 结构，移植自 sjtu-agent
+`canvas_client.py`（requests->httpx，精简掉重型 normalize，agent 直接读紧凑 JSON）。
+
+### 实现
+- **`agent/integrations/canvas/CanvasConfig.py`**：`CanvasConfig`（base_url 默认
+  `https://oc.sjtu.edu.cn`、token）+ `hasToken`（空/`YOUR_` 前缀视为无）+
+  `loadCanvasConfig()`（缺失返默认）+ `saveCanvasConfig()`。
+- **`agent/integrations/canvas/CanvasClient.py`**：httpx + Bearer token 的精简 REST 客户端。
+  - `CanvasError(code, message, status_code)`；token 缺失抛 `missing_token`。
+  - `_getJson` / `_getAllPages`（解析 `Link` 头 `rel=next` 分页，封顶 20 页；
+    httpx 无 `response.links`，自写 `_nextLink`）。跟随 next 链时 `params=None`
+    保留 URL 自带 query（`params={}` 会清空 query，已修）。
+  - 方法（返回紧凑字段 dict）：`listCourses`、`listAssignments`、
+    `listAnnouncements`、`listQuizzes`、`getTodo`、`listFolders`、`listFiles`、
+    `getFile`、`downloadFile`（流式 8192 分块）、`getCourseUpdates`（聚合）。
+  - `__init__` 接受可选 `transport`（注入 httpx.MockTransport 供测试）。
+- **`agent/integrations/canvas/CanvasTools.py`**：8 个 `Tool` 子类镜像 ShuiyuanTools：
+  `ListCoursesTool`/`ListAssignmentsTool`/`ListAnnouncementsTool`/
+  `ListQuizzesTool`/`GetTodoTool`/`ListFilesTool`/`GetCourseUpdatesTool`
+  （均 `read_only`）+ `DownloadFileTool`（`write`，用 `WorkspaceManager` 的
+  `PathResolver` 把 `target_path` 解析到 workspace 内并校验，拒绝绝对/穿越/
+  符号链接逃逸）。错误（CanvasError/PathResolverError/参数错）->
+  `ToolResult(is_error=True)`。
+- **`app/runtime/__init__.py`**：buildRuntime 里 MCP 段后加 Canvas 注册：
+  `loadCanvasConfig()` -> `if hasToken: CanvasClient(...) -> 注册 8 工具`，
+  stderr 打印；无 token 打印提示。Canvas 工具 Session-only。
+  - **修复**：补 `import sys`（Shuiyuan else 块的 `file=sys.stderr` 之前因
+    有 API key 未触发，是潜在 bug；Canvas else 触发后暴露，已修）。
+- **`config/canvas.example.json`**：`{"base_url":"https://oc.sjtu.edu.cn","token":""}`。
+
+### 验证
+- 新增 `tests/test_canvas.py`（13 项）：`CanvasConfig`（缺失/有效/占位 token）、
+  `CanvasClient`（httpx.MockTransport 测 listCourses 分页、401->invalid_token、
+  listAssignments、getFile+downloadFile 流式）、`CanvasTools`（ListCoursesTool
+  ok+error、DownloadFileTool 落盘到 workspace sub/、拒绝 `../` 穿越、无 workspace
+  报错）。
+- 隔离目录 `python -m unittest discover`：**476 测试全过**（+13）。
+- buildRuntime smoke：无 canvas.json 时 Canvas 块优雅跳过（26 工具，0 canvas）；
+  Shuiyuan 有 key 时 9 个水源工具正常注册。
+- token 用户手填（Canvas profile > Settings > Approved Integrations），**绕开
+  jAccount SSO**；不接 phycai/aihaoke/icourse 爬虫。
+
+### 注意
+- Canvas 工具 Session-only（不进 Chat 白名单）。
+- `downloadFile` 用鉴权 client 流式下载（Canvas CDN URL 可能需 Bearer）；
+  目标路径强制在 workspace 内（PathResolver 沙箱）。
+- 精简设计：返回紧凑字段而非 sjtu-agent 的全量 normalize，让 agent 自行解读。
+- 架构：`doc/architecture-canvas.md`；API：`doc/api-reference-canvas.md`。
+
+## 重构：外部集成归到 agent/integrations/，删除 finance
+
+### 目标
+`agent/` 语义过载（混了核心 runtime 机器与外部服务集成）。把外部集成统一归到
+`agent/integrations/`，与核心机器分开；master 上的空 `agent/finance/`（WIP 已在
+stash@{0}）删除。
+
+### 实现
+- `git mv`：`agent/{shuiyuan,canvas,mcp}` -> `agent/integrations/{shuiyuan,canvas,mcp}`
+  （git 识别为 rename，历史保留）。
+- 新增 `agent/integrations/__init__.py`（包标记 + 说明）。
+- 全量 sed 更新 import：`agent.shuiyuan`->`agent.integrations.shuiyuan`、
+  `agent.canvas`->`agent.integrations.canvas`、`agent.mcp`->`agent.integrations.mcp`
+  （`.py` 文件）+ 路径引用（`agent/mcp/`->`agent/integrations/mcp/` 等，`.md` 文件）。
+- 删除 `agent/finance/`（仅 `__pycache__`，无 .py、无引用、未跟踪；WIP 在 stash）。
+
+### 验证
+- `python -m unittest discover`：**476 测试全过**（行为不变）。
+- buildRuntime smoke：26 工具（9 水源 + 17 内置），canvas/mcp 无配置时跳过，正常。
+- 现在结构清晰：`agent/` = 核心机器（runtime/context/tools/sessions/chats/providers/
+  scheduler/approval/attachments/memory/persistence/workspace/skills/documents），
+  `agent/integrations/` = 外部服务连接器（shuiyuan/canvas/mcp）。
+
+## 重命名 shuiyuan-mcp skill 并移除 mcp/ Skill 根
+
+`mcp/shuiyuan-mcp` 是个纯 prompt 的 SKILL.md（教 LLM 用原生水源工具），与 MCP 协议
+无关，`-mcp` 后缀误导；且 `mcp/` Skill 根名与 `agent/integrations/mcp/` 真 MCP 客户端
+撞名。整合到主 skill 根：
+- `git mv mcp/shuiyuan-mcp skills/shuiyuan`；frontmatter `name: shuiyuan-mcp`->`shuiyuan`。
+- SkillLoader 移除 `MCP_ROOT`，只扫 `skills/`（`skillNames`/`skillDirectory`）。
+- 删空 `mcp/` 根；测试 `SkillLoaderMcpScanTest`->`SkillLoaderDiscoveryTest`
+  （删 `test_mcp_root_constant_exists`，保留发现测试，断言改 `shuiyuan`）。
+- prompts/shuiyuan/*.md 引用 `shuiyuan-mcp`->`shuiyuan`（顺带修 community-reading-plan
+  里 `skills/shuiyuan-mcp/references` 的错误路径）。
+- 全量 476 测试通过；SkillLoader 发现 `shuiyuan` skill 于 `skills/shuiyuan`。
+
+## 修复 Session 无法正确解析 PDF（读取链路接入 DocumentParser）
+
+### 问题
+Session 里读取 PDF 走的是死路：ContextBuilder 把模型导向 `read_attachment`，
+但 `ReadAttachmentTool` 见 `application/pdf` 非文本 MIME 直接返回 "binary, not
+decoded" 并改指 `copy_attachment_to_workspace`+`read_file`；而 `ReadFileTool` 对
+原始 PDF 字节 `decode("utf-8", errors="replace")`，输出 `%PDF-1.7...` 乱码。
+`DocumentParser`（pdfplumber，实测能干净提取文本）只接到了 webgui 预览面板
+（`DocumentPreviewService`），从未进入 LLM 可调用的读取链路。复现：同一份含关键词
+`WATERMELON` 的 PDF，`read_attachment`/`read_file` 都看不到关键词，直接喂
+`DocumentParser` 则正常。
+
+### 修复
+- **主修（读取链路）**：`ReadAttachmentTool` / `ReadFileTool` 新增可选
+  `document_parser: DocumentParser | None = None`。对 PDF/DOCX/XLSX（新助手
+  `_isDocument` + `_DOCUMENT_EXT`）调用 `parser.parseAttachment(...)` 返回结构化
+  文本（`_formatParsedDocument` 按 max_bytes 截断），解析失败回退为错误/原行为。
+  `buildRuntime` 把已有的 `_document_parser` 注入两个工具。无 parser 时保持原
+  "binary, not decoded" / UTF-8 解码行为（向后兼容测试与 CLI）。
+- **次修（路由误判）**：`DocumentParser._pdfNeedsMultimodal` 移除
+  `average_chars < 40` 子句。短但干净的文本层（幻灯片标题、稀疏页）不应被强转
+  OCR；扫描件（0 字符）仍由 `blank_ratio >= 0.5` 捕获走 OCR。此前该子句使短文本
+  PDF 在无 multimodal backend 时直接抛 `requires automatic OCR fallback`。
+
+### 文件
+- `agent/documents/DocumentParser.py`：移除 `average_chars` 路由子句。
+- `agent/tools/WorkspaceTools.py`：导入 DocumentParser；新增 `_DOCUMENT_EXT`、
+  `_isDocument`、`_formatParsedDocument`；两个工具构造器加 `document_parser` 参数
+  与解析分支。
+- `app/runtime/__init__.py`：`ReadFileTool`/`ReadAttachmentTool` 注入 `_document_parser`。
+- `tests/test_read_document_tools.py`（新）：read_attachment/read_file 解析 PDF +
+  向后兼容 + 文本文件仍走解码。
+- `tests/test_document_preview_m2.py`：`test_pdf_auto_short_clean_text_stays_local`
+  路由回归。
+
+### 验证
+- 全量 **480 测试通过**（+5 新测试），无回归。
+- 复现脚本：注入 parser 后 `read_attachment`/`read_file` 均返回 `WATERMELON`；
+  `auto` 路由对短文本 PDF 走 `local`；无 parser 时仍回退 "binary, not decoded"。
+
+---
+
+## webgui / webserver UI 风格外置到 config/（独立文件）
+
+### 背景
+- webgui 与 webserver 共用同一套 SPA（`app/webserver/server.py` 只 serve
+  `app/webgui/index.html`），主题元数据写死在前端 `THEMES` 数组，颜色在
+  `app.css` 的 `[data-theme]` 块，默认 `nocturne`，用户选择存 localStorage。
+- 要"分别配置"需区分入口：桌面 `?entry=webgui`，浏览器默认 `webserver`。
+
+### 实现（scope = 主题列表 + 默认；颜色仍留 app.css）
+- `app/webgui/UiConfig.py`：`UiTheme`/`UiConfig` dataclass +
+  `loadUiConfig(entry)`（读 `config/{entry}.json`，缺失返默认，损坏抛
+  `UiConfigError`）+ `defaultUiConfig()`（6 主题回退，与 app.jsx 同步）。
+- `config/webgui.example.json`（默认 `linen`）+ `config/webserver.example.json`
+  （默认 `nocturne`）入库；本地同名 `.json` 覆盖（`config/*.json` 被 gitignore，
+  遵循项目约定）。
+- `app/webserver/server.py`：`_renderIndex(entry)` 把 `loadUiConfig` 结果
+  序列化为 `<script>window.__UI_CONFIG__=...</script>` 注入 index.html 的
+  `</head>` 前；`/`、`/ui`、404 fallback 改用 `HTMLResponse`（原
+  `FileResponse`）并按 `?entry=` 选配置；配置出错注入 `null`，SPA 回退。
+- `app/webgui/app.jsx`：`THEMES` 改为从 `window.__UI_CONFIG__` 派生（缺失
+  回退 `FALLBACK_THEMES`），新增 `DEFAULT_THEME`；`normalizeTheme` 回退改
+  `DEFAULT_THEME`。UITab/主题切换按钮等引用 `THEMES` 不变。已用
+  `./scripts/build-webgui.sh` 重建 `app.js`。
+- `app/webgui/__main__.py`：桌面 URL 改 `/?entry=webgui`。
+
+### 设计要点
+- 服务端注入而非 client fetch：无主题闪烁，app.jsx 改动最小（`THEMES` 仍是
+  const，仅来源变为注入配置）。未加 `/config/ui` 端点（注入已满足，YAGNI）。
+- 缺失 `.json` -> 回退 `.example.json`（入库，开箱即用 per-entry 默认）；两者皆无
+  -> 硬编码默认；损坏 -> 抛错（项目约定）。
+
+### 验证
+- `tests/test_ui_config.py`（10 测试）：loader 默认/自定义/损坏/非法 entry +
+  `_renderIndex` 按入口注入 + 出错注 `null`。
+- 全量 **490 测试通过**（+10），无回归。
+
+---
+
+## CLI Ctrl+C：单击 abort，双击退出
+
+### 背景
+- Runtime 的 abort 是协作式取消：`AgentRuntime.abort(session_id)` 设置每个
+  session/chat 的 abort event，agent loop 在 LLM 回合边界、工具执行前后、approval
+  等待中检查并收尾。
+- Web UI 已有 `/chat/abort` 入口，但 Textual CLI 原先把 `Ctrl+C` 直接绑定为
+  `quit`，运行中无法先请求 abort。
+
+### 实现
+- `app/cli/app.py`
+  - `Ctrl+C` 绑定文案改为 `Abort / Quit`。
+  - 新增 `_abort_or_quit()`：
+    - 没有正在运行的 chat/session 时直接退出。
+    - 正在运行时第一次 `Ctrl+C` 调用 `runtime.abort(session_id)`，状态切到
+      `aborting`，并提示 1.5 秒内再次按 `Ctrl+C` 可退出。
+    - 1.5 秒窗口内第二次 `Ctrl+C` 直接退出 CLI。
+  - `send_chat()` 开始和 `on_chat_finished_msg()` 完成时重置 abort 状态。
+  - `ApprovalModal` 增加 `Ctrl+C` 绑定，弹窗抢焦点时也会触发同一套 abort/quit
+    逻辑并关闭弹窗。
+  - help 文案更新为 `Ctrl+C abort/quit`。
+- `tests/test_cli_abort.py`
+  - 覆盖第一次 `Ctrl+C` 只 abort、第二次退出、超时后再次 abort、空闲时直接退出。
+
+### 验证
+- `python -m py_compile app/cli/app.py`
+- `python -m unittest tests.test_cli_abort tests.test_chat tests.test_command_families`
+  通过 **38 测试**。
+- `python -m unittest discover -s tests` 通过 **504 测试**。
+- `git diff --check` 通过。
+
+---
+
+## per-context approval mode 持久化（session + chat）
+
+### 背景
+- `permission mode`（ask/accept_edits/plan/full）原是全局共享、且不持久化：`setPermissionMode`
+  只改内存，重启丢失。pet 有自己的 `approval_mode` 设置，但 session/chat 没有。
+- 用户要求 session 和 chat 的 approval 都持久化；pet 是 chat、无须 approval；飞书聊天走同一
+  chat 持久化机制、无须单独处理。采用 per-context 持久化（避免全局 file 互相 clobber）。
+
+### 实现
+- `Session`/`Chat` 各加 `approval_mode` 字段（默认 `ask`），存入 `SessionStore`/`ChatStore`
+  的 json（`toDict`/`fromDict` 加字段；旧文件回退 `ask`）。
+- `AgentRuntime._prepare`/`_prepareChat` 激活时 `_applyApprovalMode(ctx.approval_mode)` 把当前
+  context 的模式套用到共享 `ApprovalManager`（仅 in-memory，不写全局 config）。
+- `IntentExecutor.fulfill(intent, owner_id, owner_type)` 新增上下文参数；构造函数加
+  `chat_manager`。`set_permission_mode`（`/approval <mode>`）除内存套用外，把模式写回当前
+  session/chat 的 `approval_mode` 并 `save`（per-context 持久化）。
+- `CommandDispatchRequest` 加 `context_type`；`CommandRouter` 传 `owner_id`/`owner_type` 给
+  `fulfill`；CLI `fulfill` 传当前 `session_id`；`IntentExecutor` 构造点（runtime/cli）注入
+  `chat_manager`。
+- webgui `changeMode` 发 `session_id` + `context_type`（修正参数名遮蔽 `mode`）。
+- 飞书：`FeishuChatStore.getOrCreate` 把 chat 的 `approval_mode` 设为 `full`（无人值守 bot，
+  走同一 chat 持久化，无须单独持久化代码）。
+- `setPermissionMode` 本身不变（仍是 in-memory setter）——持久化由 context 承担。
+
+### 设计要点
+- per-context：每个 session/chat json 存自己的模式，激活时套用。feishu 的 `full` 存在它自己
+  的 chat json，不污染 webgui 的 session/chat；pet（chat、无 approval）有 mode 但不用。
+- 无 `persist=False` 特例：持久化统一走 context，pet/feishu 无单独代码路径。
+- 旧 session/chat 文件无 `approval_mode` 字段 -> 回退 `ask`（向后兼容）。
+
+### 验证
+- `tests/test_approval_mode_persistence.py`（7 测试）：store 持久化 + 旧文件回退 + IntentExecutor
+  per-context 写回（session/chat/无 owner）。
+- 全量 **526 测试通过**（+7），无回归。
+
+---
+
+## memory 加 name 字段；add/delete/list 按 name 操作
+
+### 改动
+- `Memory` 加 `name` 字段（默认 `""`，向后兼容旧文件）+ `name` property。
+- `MemoryStore.add(name, content)`（原 `add(content)`）；新增 `findByName(name)`；
+  `_saveSingle`/`_loadSingle` 持久化 `name`（旧文件回退 `""`）。
+- `/memory` 命令（MemoryCommands）：
+  - `add <name> <content>`--首 token 为 name，其余为 content；缺一报错。
+  - `list`--每行 `name  id  content`（同时列出 name 和 id）。
+  - `delete <name>`（默认按 name）或 `delete --id <id>`（按 id）。按 name 命中多个时报错并
+    提示用 `--id` 消歧；无命中报错。
+
+### 设计要点
+- name 是短标签，便于 `delete <name>`；id 仍可用于消歧（`--id`）。
+- 不强制 name 唯一--重复时 delete-by-name 报歧义并提示 id。
+- ContextBuilder 的 `[Memory] {content}` 注入不变（未要求改）。
+
+### 验证
+- `tests/test_command_families.py` MemoryCommandTest：add(name,content)、list 含 name+id、
+  delete by name、`delete --id`、歧义 name 报错、add 缺 name/content 报错。
+- 全量 **528 测试通过**（+2），无回归。
+
+---
+
+## /task slash 命令（web UI + CLI 共享，name-based 管理）
+
+### 改动
+- 新增 `/task` 命令族（`TaskCommands.py`），注册到 `CommandRegistry`--web UI 的 slash
+  弹窗和 CLI 自动发现，无须改前端/CLI 代码。
+  - `add <name> --cron "<expr>" <prompt>`（recurring）或 `--at "<iso>" <prompt>`（one-shot）。
+  - `list`--列出当前 owner 的 task（`name  id  schedule  status`）。
+  - `delete <name>`（默认按 name）或 `delete --id <id>`；同名多个报歧义并提示 `--id`。
+- task 已有 `name` 字段（创建时必填）、list 已返回 name+id--本次补齐 name-based delete +
+  slash 命令入口（之前只走 webgui 面板 / `/tasks` HTTP）。
+- owner-scoped：`/task` 按 `parsed.session_id` + `parsed.context_type` 限定作用域，只
+  操作当前 session/chat 的 task，不跨 owner。
+- `ParsedCommand` 加 `context_type` 字段；`CommandRegistry.dispatch(input, session_id,
+  context_type)` 透传；`CommandRouter` 把 `req.context_type` 传入（CLI 默认 session）。
+
+### 设计要点
+- 与 `/memory` 同构：name 为主标识，`--id` 消歧，owner-scoped 查找。
+- task 走 HTTP/UI 已有（webgui 面板按 id 删仍可用）；slash 命令是补充入口，主要服务 CLI
+  与 web UI 的 slash 弹窗。
+- webgui slash 弹窗本身是 session-only，`context_type` 默认 `session`，与 task 作用域一致。
+
+### 验证
+- `tests/test_task_commands.py`（7 测试）：add(cron/at)、list(name+id+owner-scoped)、
+  delete by name、`--id`、歧义报错、缺 schedule 报错、无 owner 报错。
+- 全量 **535 测试通过**（+7），无回归。

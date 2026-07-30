@@ -35,7 +35,7 @@
 - `config/models.json`：从 Step0 开始使用，包含 `default` 和 `models` 字典。
 - `config/system_prompt.md`：Step3 引入，缺失报错。
 - `config/soul.md`：Step3 引入，缺失报错。
-- `config/runtime.json`：Step4 引入，包含 `context_compaction_threshold`, `keep_recent_turns`；Step5 扩展添加 `max_tool_iterations`。
+- `config/runtime.json`：包含 `context_compaction_threshold`、`keep_recent_turns`、`compaction_target_ratio`、`max_tool_result_context_tokens`、`max_tool_calls_per_turn` 和可选 `shell`。压缩以 token 为主，`keep_recent_turns` 是尽力保留的软目标。
 - 所有配置加载失败均需给出清晰错误提示。
 
 ## 注意事项

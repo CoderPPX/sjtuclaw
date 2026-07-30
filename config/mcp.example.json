@@ -1,0 +1,17 @@
+{
+  "servers": {
+    "filesystem": {
+      "enabled": false,
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/allow"],
+      "safety": "shell"
+    },
+    "example-http": {
+      "enabled": false,
+      "transport": "streamable_http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "safety": "read_only"
+    }
+  }
+}

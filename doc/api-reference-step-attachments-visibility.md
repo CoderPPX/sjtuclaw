@@ -62,5 +62,5 @@
 ## 未改动接口（仍生效）
 - `AttachmentRouter`：`POST /attachments`、`GET /attachments`、`GET /attachments/{id}`、`DELETE /attachments/{id}`。
 - `AttachmentIndex`（`AttachmentService` 实现）：`createAttachment`/`list`/`get`/`loadContent`/`delete`，持久化到 `data/sessions/<sid>/attachments/`（字节）+ `index.json`（元数据）。
-- `read_attachment` 工具（`agent/tools/WorkspaceTools.py:ReadAttachmentTool`，注册于 `app/runtime/__init__.py:132`）：`attachment_id` 入参，返回文本内容或二进制摘要。
+- `read_attachment` 工具（`agent/tools/WorkspaceTools.py:ReadAttachmentTool`，注册于 `app/runtime/__init__.py:132`）：`attachment_id` 入参，返回文本内容；PDF/DOCX/XLSX 经 `DocumentParser` 解析为文本（构造器 `ReadAttachmentTool(attachment_service, document_parser=None)`），其他二进制返回摘要。
 - `FileCommands.buildFileCommands`：`/file <path>` -> 读文件 -> `createAttachment(source=file_command, original_path=path)`。
