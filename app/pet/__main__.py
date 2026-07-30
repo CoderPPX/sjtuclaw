@@ -1,9 +1,8 @@
 """SJTUClaw desktop pet entry point. Run with ``python -m app.pet``.
 
 A standalone PyQt6 app: a frameless transparent always-on-top mascot that
-floats on the KDE Plasma desktop. Click to open a chat bubble; the pet reuses
-the shared AgentRuntime (same session/tool/multimodal stack as the other
-entry points). Approvals run in unattended auto-approve mode (v1).
+floats on the KDE Plasma desktop. Click to open a chat bubble; the pet uses
+the shared workspace-free Chat runtime. Approvals follow the pet setting.
 """
 
 from __future__ import annotations
@@ -18,19 +17,25 @@ if _PROJECT_ROOT not in sys.path:
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from app.runtime import (  # noqa: E402
-    buildRuntime, getRuntime, getSessionManager,
+    buildRuntime, getRuntime, getChatManager,
 )
-from app.pet.PetApp import PetApp  # noqa: E402
+from app.pet.Theme import appFont, globalQss, setTheme  # noqa: E402
+from app.pet.PetConfig import loadPetSettings  # noqa: E402
 
 
 def main() -> int:
     buildRuntime(interactive=False)
-    # Approval mode is applied by PetApp from pet_settings.json (default full /
-    # unattended - the pet has no approval UI).
+    # Apply the configured theme BEFORE importing PetApp/ChatBubble: those
+    # modules bind Theme's colour constants at import time, so the palette must
+    # be selected first. Theme changes apply on next launch. Default is light.
+    setTheme(loadPetSettings().theme)
+    from app.pet.PetApp import PetApp  # noqa: E402
 
     app = QApplication(sys.argv)
     app.setApplicationName("SJTUClaw Pet")
-    PetApp(getRuntime(), getSessionManager())
+    app.setFont(appFont())
+    app.setStyleSheet(globalQss())
+    PetApp(getRuntime(), getChatManager())
     print("SJTUClaw 桌宠已启动。单击角色打开聊天，右键或托盘菜单可设置/退出。", file=sys.stderr)
     return app.exec()
 

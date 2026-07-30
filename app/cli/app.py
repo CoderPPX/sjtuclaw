@@ -6,14 +6,15 @@ lives here. Chat runs via AgentRuntime.runStream in a worker thread; slash
 commands via the Runtime CommandRegistry; approvals via ApprovalManager
 (interactive=False, so approvals arrive as events the TUI renders).
 
-Layout (Claude Code / Codex style - single column):
-  Header (brand · provider · session) · Conversation · [palette] · Status | Input
+Layout:
+  Floating masthead · Asymmetric transcript · Command palette · Input island
 """
 
 from __future__ import annotations
 
 import json
 import os
+from time import monotonic
 from typing import Any
 
 from rich.text import Text
@@ -30,7 +31,8 @@ from agent.runtime.StreamEvents import (
     AssistantDoneEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
 )
 from app.cli.widgets import (
-    BottomArea, CommandPalette, ConversationLog, InputBar, EMBER, MUTED, PANEL, PAPER, PETROL,
+    BottomArea, CommandPalette, ConversationLog, InputBar,
+    CYAN, EMBER, GOLD, INK, MUTED, PANEL, PANEL_RAISED, PAPER, PETROL, SHELL,
 )
 
 
@@ -103,31 +105,39 @@ class ApprovalModal(ModalScreen):
     BINDINGS = [
         Binding("y", "approve", "Approve"),
         Binding("n,escape", "reject", "Reject"),
+        Binding("ctrl+c", "abort", "Abort"),
     ]
 
     def __init__(self, approval_id: str, tool_name: str,
-                 arguments: dict, risk_hint: str, on_decision) -> None:
+                 arguments: dict, risk_hint: str, on_decision, on_abort) -> None:
         super().__init__()
         self._approval_id = approval_id
         self._tool_name = tool_name
         self._arguments = arguments
         self._risk_hint = risk_hint
         self._on_decision = on_decision
+        self._on_abort = on_abort
 
     def compose(self) -> ComposeResult:
         args = json.dumps(self._arguments, ensure_ascii=False, indent=2)
         if len(args) > 800:
             args = args[:800] + "\n…"
         children = [
-            Static(Text("Approval required", style=f"{EMBER} bold")),
-            Static(Text(f"🔧 {self._tool_name}", style=f"{PETROL} bold")),
-            Static(Text(args, style=MUTED)),
+            Static(
+                Text("SECURITY GATE  /  ACTION REQUIRED", style=f"{EMBER} bold"),
+                id="approval-eyebrow",
+            ),
+            Static(Text(self._tool_name, style=f"{PAPER} bold"), id="approval-tool"),
+            Static(Text(args, style=CYAN), id="approval-arguments"),
         ]
         if self._risk_hint:
-            children.append(Static(Text(f"⚠ {self._risk_hint}", style=EMBER)))
+            children.append(Static(
+                Text(f"RISK  /  {self._risk_hint}", style=EMBER),
+                id="approval-risk",
+            ))
         children.append(Horizontal(
-            Button("Approve (y)", id="approve", variant="success"),
-            Button("Reject (n)", id="reject", variant="error"),
+            Button("APPROVE  Y", id="approve"),
+            Button("REJECT  N", id="reject"),
             id="approval-actions",
         ))
         yield Container(*children, id="approval-modal")
@@ -141,6 +151,10 @@ class ApprovalModal(ModalScreen):
     def action_reject(self) -> None:
         self._decide(False)
 
+    def action_abort(self) -> None:
+        self._on_abort()
+        self.dismiss(None)
+
     def _decide(self, approved: bool) -> None:
         self._on_decision(self._approval_id, approved, self._tool_name)
         self.dismiss(None)
@@ -151,33 +165,222 @@ class ApprovalModal(ModalScreen):
 
 CSS = f"""
 Screen {{
+    background: {INK};
     color: {PAPER};
 }}
 #header {{
-    height: 1; dock: top;
-    padding: 0 1; color: {PETROL};
+    height: 3;
+    dock: top;
+    margin: 1 2 0 2;
+    padding: 0 1;
+    background: {PANEL};
+    border: round {SHELL};
 }}
-#header .meta {{ color: {MUTED}; }}
-#conversation {{ padding: 0 1; }}
+#brand {{
+    width: 17;
+    content-align: left middle;
+    color: {PETROL};
+    text-style: bold;
+}}
+#header-context {{
+    width: 1fr;
+    content-align: left middle;
+    color: {PAPER};
+    text-overflow: ellipsis;
+}}
+#header-model {{
+    width: auto;
+    max-width: 30;
+    padding: 0 1;
+    content-align: right middle;
+    color: {CYAN};
+    text-style: bold;
+}}
+#conversation {{
+    padding: 1 3 1 3;
+    scrollbar-size: 1 1;
+    scrollbar-color: {PETROL} {PANEL};
+    scrollbar-color-hover: {CYAN} {PANEL};
+}}
+.welcome-shell {{
+    height: auto;
+    margin: 1 4 1 0;
+    padding: 0;
+    color: {PAPER};
+}}
+.message-shell {{
+    height: auto;
+    margin: 1 1 0 1;
+    padding: 0;
+    background: {PANEL};
+    border: round {SHELL};
+}}
+.user-message {{
+    margin-left: 8;
+    background: #0c191a;
+}}
+.assistant-message {{
+    margin-right: 6;
+}}
+.tool-message, .result-message {{
+    margin-left: 3;
+    margin-right: 3;
+    background: #111720;
+}}
+.tool-chain-message {{
+    height: auto;
+    margin: 1 3 0 3;
+    padding: 0 1;
+    background: #101923;
+    border: round {SHELL};
+    color: {PAPER};
+}}
+.tool-chain-message:focus {{
+    border: round {PETROL};
+}}
+.tool-chain-body {{
+    padding: 1 0 0 0;
+}}
+.error-message {{
+    margin-left: 3;
+    margin-right: 3;
+    background: #1b1012;
+}}
+.system-message {{
+    height: auto;
+    margin: 1 3 0 3;
+    padding: 0 1;
+    color: {MUTED};
+}}
+BottomArea {{
+    padding: 0 2 1 2;
+    background: {INK};
+}}
 #palette {{
-    padding: 0 1; height: 0; max-height: 8;
+    height: 0;
+    max-height: 10;
+    margin: 0 0 1 0;
+    padding: 1 2;
+    background: {PANEL_RAISED};
+    border: round {SHELL};
+    color: {PAPER};
 }}
-#bottom-row {{
-    height: 3; border-top: solid #2a3340;
+#status-row {{
+    height: 1;
+    margin: 0 1;
 }}
 #status {{
-    width: 22; padding: 1 1; color: {MUTED};
-    border-right: solid #2a3340;
+    width: 18;
+    color: {PETROL};
+    text-style: bold;
 }}
-#prompt-glyph {{ width: 2; color: {PETROL}; padding: 1 0 0 0; }}
-#msg-input {{ border: none; }}
-#msg-input:focus {{ border: none; }}
+#key-hints {{
+    width: 1fr;
+    content-align: right middle;
+    color: {MUTED};
+}}
+#input-bar {{
+    height: 3;
+    margin-top: 1;
+    padding: 0 1;
+    background: {PANEL_RAISED};
+    border: round {SHELL};
+}}
+#input-bar:focus-within {{
+    border: round {PETROL};
+    background: #101d25;
+}}
+#prompt-glyph {{
+    width: 4;
+    padding: 0 0 0 1;
+    content-align: left middle;
+    color: {PETROL};
+}}
+#send-hint {{
+    width: 10;
+    content-align: right middle;
+    color: {MUTED};
+}}
+#msg-input {{
+    height: 1;
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: {PAPER};
+}}
+#msg-input:focus {{
+    border: none;
+    background: transparent;
+}}
+Input > .input--placeholder {{
+    color: {MUTED};
+}}
+ApprovalModal {{
+    align: center middle;
+    background: #03060a 88%;
+}}
 #approval-modal {{
-    align: center middle; width: 70; height: auto; max-height: 80%;
-    background: {PANEL}; border: solid {EMBER}; padding: 1 2;
+    width: 76;
+    max-width: 92%;
+    height: auto;
+    max-height: 86%;
+    background: {PANEL_RAISED};
+    border: heavy {EMBER};
+    padding: 1 2 2 2;
 }}
-#approval-actions {{ height: 3; align-horizontal: center; padding: 1 0; }}
-#approval-actions Button {{ margin: 0 1; }}
+#approval-eyebrow {{
+    height: 2;
+    color: {EMBER};
+}}
+#approval-tool {{
+    height: 2;
+    color: {PAPER};
+    text-style: bold;
+}}
+#approval-arguments {{
+    height: auto;
+    max-height: 18;
+    padding: 1 2;
+    background: {PANEL};
+    border-left: thick {CYAN};
+    color: {CYAN};
+}}
+#approval-risk {{
+    height: auto;
+    margin-top: 1;
+    padding: 1;
+    background: #241416;
+    color: {EMBER};
+}}
+#approval-actions {{
+    height: 4;
+    align-horizontal: right;
+    padding-top: 1;
+}}
+#approval-actions Button {{
+    min-width: 16;
+    margin-left: 1;
+    border: none;
+    text-style: bold;
+}}
+#approve {{
+    background: {PETROL};
+    color: {INK};
+}}
+#approve:hover, #approve:focus {{
+    background: {CYAN};
+    color: {INK};
+}}
+#reject {{
+    background: {PANEL};
+    color: {EMBER};
+    border: tall {EMBER};
+}}
+#reject:hover, #reject:focus {{
+    background: #2b1518;
+    color: {PAPER};
+}}
 """
 
 
@@ -190,17 +393,25 @@ class SjtuclawApp(App):
     BINDINGS = [
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+l", "clear_conversation", "Clear"),
+        Binding("ctrl+o", "toggle_tool_calls", "Toggle tools"),
         Binding("f1", "help", "Help"),
-        Binding("ctrl+c", "quit", "Quit"),
+        Binding("ctrl+c", "quit", "Abort / Quit"),
         Binding("up", "palette_up", show=False, priority=True),
         Binding("down", "palette_down", show=False, priority=True),
         Binding("tab", "palette_accept", show=False, priority=True),
     ]
 
-    def __init__(self, session_id: str, workspace: str, runtime_bundle) -> None:
+    def __init__(
+        self,
+        session_id: str,
+        workspace: str,
+        runtime_bundle,
+        default_session_name: str = "CLI",
+    ) -> None:
         super().__init__()
         self.session_id = session_id
         self.workspace = workspace
+        self.default_session_name = default_session_name
         b = runtime_bundle
         self.runtime = b["runtime"]
         self.session_manager = b["session_manager"]
@@ -215,27 +426,40 @@ class SjtuclawApp(App):
         self._current_bubble = None
         self._chat_running = False
         self._status = "idle"
+        self._abort_requested = False
+        self._last_ctrl_c_at = 0.0
+        self._ctrl_c_exit_window = 1.5
 
     # ── layout ──────────────────────────────────────────────────────────
 
     def compose(self) -> ComposeResult:
-        # Header (dock top) · Conversation (fills) · BottomArea (dock bottom).
-        # BottomArea is a Vertical with dock:bottom; height:auto so it sizes to
-        # its children instead of filling the screen.  It holds the palette
-        # (height 0 idle, auto when visible) above the status|input row.
-        yield Static(self._header_text(), id="header")
+        yield Horizontal(
+            Static("◈  SJTUCLAW", id="brand"),
+            Static("", id="header-context"),
+            Static("", id="header-model"),
+            id="header",
+        )
         yield ConversationLog(id="conversation")
         yield BottomArea()
 
     def on_mount(self) -> None:
+        if self.session_id:
+            session = self.session_manager.loadOrGet(self.session_id)
+            if session is not None:
+                self._apply_approval_mode(session.approval_mode)
         self._refresh_header()
         self._refresh_status()
         self.query_one("#msg-input", Input).focus()
-        self.conversation.add_system(
-            f"SJTUClaw CLI ready. workspace={self.workspace}  model={self.model_name}\n"
-            f"Permission mode: {self.approval_manager.permission_mode}.  "
-            f"Type / for commands. F1 for help."
+        self.conversation.add_welcome(
+            self.workspace,
+            self.model_name,
+            self.approval_manager.permission_mode,
         )
+        if not self.session_id:
+            self.conversation.add_system(
+                "No session selected. Use /session list, then "
+                "/session switch <name> (or /session switch --id <id>)."
+            )
 
     @property
     def conversation(self) -> ConversationLog:
@@ -255,19 +479,34 @@ class SjtuclawApp(App):
         session = self.session_manager.loadOrGet(self.session_id)
         return session.title if session else "-"
 
-    def _header_text(self) -> str:
-        return (f"🦞 SJTUClaw   Provider: {self.model_name}   "
-                f"Session: {self._session_title()}")
-
     def _refresh_header(self) -> None:
         try:
-            self.query_one("#header", Static).update(self._header_text())
+            context = Text()
+            context.append("SESSION  ", style=MUTED)
+            context.append(self._session_title(), style=PAPER)
+            model = Text()
+            model.append("● ", style=PETROL)
+            model.append(str(self.model_name).upper(), style=CYAN)
+            self.query_one("#header-context", Static).update(context)
+            self.query_one("#header-model", Static).update(model)
         except Exception:
             pass
 
     def _refresh_status(self) -> None:
         try:
-            self.query_one("#status", Static).update(self._status)
+            states = {
+                "idle": ("●", "READY", PETROL),
+                "streaming": ("◌", "THINKING", CYAN),
+                "approval": ("◆", "REVIEW", GOLD),
+            }
+            glyph, label, color = states.get(
+                self._status,
+                ("◇", self._status.upper(), MUTED),
+            )
+            status = Text()
+            status.append(f"{glyph} ", style=f"bold {color}")
+            status.append(label, style=f"bold {color}")
+            self.query_one("#status", Static).update(status)
         except Exception:
             pass
 
@@ -276,6 +515,12 @@ class SjtuclawApp(App):
     def send_chat(self, text: str, skill_name: str | None = None) -> None:
         if self._chat_running or not text.strip():
             return
+        if not self.session_id:
+            self.conversation.add_error(
+                "No active session. Use /session switch <name> or /session new first."
+            )
+            return
+        self._reset_abort_request()
         self._chat_running = True
         self._status = "streaming"
         self._refresh_status()
@@ -342,7 +587,7 @@ class SjtuclawApp(App):
         self._refresh_status()
         self.push_screen(ApprovalModal(
             msg.approval_id, msg.tool_name, msg.arguments, msg.risk_hint,
-            self._resolve_approval,
+            self._resolve_approval, self._abort_or_quit,
         ))
 
     def _resolve_approval(self, approval_id: str, approved: bool, tool_name: str) -> None:
@@ -355,6 +600,7 @@ class SjtuclawApp(App):
 
     def on_chat_finished_msg(self, msg: ChatFinishedMsg) -> None:
         self._chat_running = False
+        self._reset_abort_request()
         self._status = "idle"
         self._refresh_status()
         try:
@@ -462,8 +708,8 @@ class SjtuclawApp(App):
             return
 
         if k == "create_session":
-            ws = getattr(intent, "workspace", None) or os.getcwd()
-            name = getattr(intent, "name", None) or "CLI"
+            ws = getattr(intent, "workspace", None) or self.workspace or os.getcwd()
+            name = getattr(intent, "name", None) or self.default_session_name
             try:
                 self._create_session(ws, name)
             except Exception as e:
@@ -478,7 +724,9 @@ class SjtuclawApp(App):
             return
 
         if self.intent_executor.canFulfill(k):
-            result = self.intent_executor.fulfill(intent)
+            result = self.intent_executor.fulfill(
+                intent, owner_id=self.session_id, owner_type="session",
+            )
             if result.kind == "error":
                 self.conversation.add_error(result.message)
                 return
@@ -488,6 +736,17 @@ class SjtuclawApp(App):
             if k == "switch_session" and r.get("session_id"):
                 self.session_id = r["session_id"]
                 self._reload_conversation()
+            elif k == "delete_session" and r.get("session_id") == self.session_id:
+                deleted_lines = list(r.get("lines", []) or [])
+                self.session_id = ""
+                self._apply_approval_mode("ask")
+                self.conversation.clear_all()
+                self.conversation.add_system(
+                    "Deleted active session: " + " · ".join(str(x) for x in deleted_lines)
+                )
+                self.conversation.add_system(
+                    "No session selected. Use /session list, then /session switch <name>."
+                )
             self._refresh_header()
             return
 
@@ -499,15 +758,28 @@ class SjtuclawApp(App):
             self.workspace_manager.ensureBound(session.session_id, ws)
         self.session_id = session.session_id
         self.workspace = ws
+        self._apply_approval_mode(session.approval_mode)
         self.conversation.clear_all()
-        self.conversation.add_system(f"new session {self.session_id[:8]} @ {ws}")
+        self.conversation.add_system(
+            f"new session {self.session_id[:8]} @ {ws}"
+            f" · approval {self.approval_manager.permission_mode}"
+        )
         self._refresh_header()
+
+    def _apply_approval_mode(self, mode: str) -> None:
+        """Activate a session's persisted approval mode immediately."""
+        try:
+            self.approval_manager.setPermissionMode(mode)
+        except ValueError:
+            self.approval_manager.setPermissionMode("ask")
 
     def _reload_conversation(self) -> None:
         self.conversation.clear_all()
         session = self.session_manager.loadOrGet(self.session_id)
         if session is None:
             return
+        self.workspace = session.workspace_path
+        self._apply_approval_mode(session.approval_mode)
         for m in session.conversation.getMessages():
             t = getattr(m, "_type", None) or getattr(m, "role", "")
             if t == "user":
@@ -526,19 +798,54 @@ class SjtuclawApp(App):
                     str(getattr(m, "result", getattr(m, "content", ""))),
                     bool(getattr(m, "is_error", False)),
                 )
-        self.conversation.add_system(f"switched to session {self.session_id[:8]}")
+        self.conversation.add_system(
+            f"switched to session {self.session_id[:8]}"
+            f" · approval {self.approval_manager.permission_mode}"
+        )
         self._refresh_header()
 
     # ── app-wide actions ────────────────────────────────────────────────
+
+    def _reset_abort_request(self) -> None:
+        self._abort_requested = False
+        self._last_ctrl_c_at = 0.0
+
+    def _abort_or_quit(self) -> None:
+        if not self._chat_running or not self.session_id:
+            self.exit()
+            return
+
+        now = monotonic()
+        if self._abort_requested and now - self._last_ctrl_c_at <= self._ctrl_c_exit_window:
+            self.exit()
+            return
+
+        self._abort_requested = True
+        self._last_ctrl_c_at = now
+        self.runtime.abort(self.session_id)
+        self._status = "aborting"
+        self._refresh_status()
+        self.conversation.add_system(
+            "Abort requested. Press Ctrl+C again within 1.5s to quit."
+        )
+
+    def action_quit(self) -> None:
+        self._abort_or_quit()
 
     def action_new_session(self) -> None:
         if self._chat_running:
             self.conversation.add_system("finish or abort the current run first.")
             return
-        self._create_session(os.getcwd(), "CLI")
+        self._create_session(
+            self.workspace or os.getcwd(),
+            self.default_session_name,
+        )
 
     def action_clear_conversation(self) -> None:
         self.conversation.clear_all()
+
+    def action_toggle_tool_calls(self) -> None:
+        self.conversation.toggle_tool_chains()
 
     def action_help(self) -> None:
         self.conversation.add_system("── commands ──")
@@ -548,6 +855,6 @@ class SjtuclawApp(App):
             params = " ".join((p.flag or p.name) for p in ci.params)
             self.conversation.add_system(f"/{ci.name} {params}".strip())
         self.conversation.add_system(
-            "── keys ──  Ctrl+N new · Ctrl+L clear · F1 help · Ctrl+C quit · "
+            "── keys ──  Ctrl+N new · Ctrl+L clear · Ctrl+O tools · F1 help · Ctrl+C abort/quit · "
             "/ commands · Tab complete"
         )

@@ -1,20 +1,19 @@
 """SJTUClaw Textual CLI entry point. Run with ``python -m app.cli``.
 
 Builds the Runtime (interactive=False, so approvals arrive as events the TUI
-renders rather than blocking on input()), creates a session bound to a
-workspace, and launches the Textual app.
+renders rather than blocking on input()) and launches the Textual app without
+creating or selecting a session. The user explicitly switches or creates one.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import sys
 
 from app.runtime import (
-    buildRuntime, getApprovalManager, getCommandRegistry, getMemoryStore,
-    getModelName, getRuntime, getSchedulerManager, getSessionManager,
-    getSkillRegistry, getWorkspaceManager,
+    buildRuntime, getApprovalManager, getChatManager, getCommandRegistry,
+    getMemoryStore, getModelName, getRuntime, getSchedulerManager,
+    getSessionManager, getSkillRegistry, getWorkspaceManager,
 )
 from app.runtime.commands.IntentExecutor import IntentExecutor
 from app.cli.app import SjtuclawApp
@@ -28,7 +27,7 @@ def build_bundle() -> dict:
         "session_manager": sm,
         "approval_manager": am,
         "command_registry": getCommandRegistry(),
-        "intent_executor": IntentExecutor(sm, approval_manager=am),
+        "intent_executor": IntentExecutor(sm, getChatManager(), approval_manager=am),
         "scheduler_manager": getSchedulerManager(),
         "memory_store": getMemoryStore(),
         "skill_registry": getSkillRegistry(),
@@ -44,26 +43,23 @@ def main() -> int:
     )
     parser.add_argument(
         "--workspace", "-w", default=None,
-        help="Workspace path (default: current directory).",
+        help="Default workspace for a manually created session (does not create one).",
     )
-    parser.add_argument("--name", default="CLI", help="Session title.")
+    parser.add_argument(
+        "--name",
+        default="CLI",
+        help="Default title for a manually created session.",
+    )
     args = parser.parse_args()
 
     workspace = args.workspace or os.getcwd()
 
     buildRuntime(interactive=False)
-    sm = getSessionManager()
-    wm = getWorkspaceManager()
-    try:
-        session = sm.new(workspace_path=workspace, title=args.name)
-        wm.ensureBound(session.session_id, workspace)
-    except ValueError as e:
-        print(f"Cannot start session: {e}", file=sys.stderr)
-        return 1
-
     app = SjtuclawApp(
-        session_id=session.session_id, workspace=workspace,
+        session_id="",
+        workspace=workspace,
         runtime_bundle=build_bundle(),
+        default_session_name=args.name,
     )
     app.run()
     return 0

@@ -17,7 +17,7 @@ if _PROJECT_ROOT not in sys.path:
 
 from app.runtime import (  # noqa: E402
     buildRuntime, getApprovalManager, getAttachmentIndex,
-    getRuntime, getSessionManager,
+    getRuntime, getChatManager,
 )
 from app.feishu.FeishuBot import FeishuBot  # noqa: E402
 from app.feishu.FeishuConfig import loadFeishuConfig  # noqa: E402
@@ -33,16 +33,17 @@ def main(argv: list[str] | None = None) -> None:
 
     buildRuntime(interactive=False)
 
-    # v1: unattended auto-approve. The bot has no approval UI; write/shell tools
-    # run directly (mode=full). Upgrade to card-button approval in v2.
+    # Chat still filters workspace/file/shell/skill tools. Full mode applies to
+    # allowed write tools such as Shuiyuan actions.
     am = getApprovalManager()
     am.interactive = False
     am.setPermissionMode("full")
 
     config = loadFeishuConfig()
-    bot = FeishuBot(config, getRuntime(), getSessionManager(), getAttachmentIndex())
+    bot = FeishuBot(config, getRuntime(), getChatManager(), getAttachmentIndex())
     print(
         "SJTUClaw Feishu bot starting (long-connection; no public IP needed). "
+        "Context: Chat (no workspace/file/shell tools). "
         "Approvals: auto (full mode). Ctrl+C to stop.",
         file=sys.stderr,
     )

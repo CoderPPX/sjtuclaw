@@ -4,14 +4,13 @@ const { useState, useEffect, useRef, useCallback, useReducer } = React;
 const API = "";
 marked.setOptions({ breaks: true, gfm: true });
 
-const SKILLS = [
-  { name:"course-report", desc:"Draft a course paper or lab report." },
-  { name:"material-summary", desc:"Summarize notes and research material." },
-  { name:"presentation-outline", desc:"Outline a talk or slide deck." },
-];
-
 function fmtSize(n) { if(n<1024)return n+" B"; if(n<1048576)return (n/1024).toFixed(1)+" KB"; return (n/1048576).toFixed(1)+" MB"; }
 function short(id) { return id ? id.slice(0,8) : ""; }
+function contextId(item, mode) { return item ? (mode === "chat" ? item.chat_id : item.session_id) : ""; }
+function ownerKey(mode, id) { return id ? `${mode}:${id}` : ""; }
+function ownerQuery(mode, id) {
+  return (mode === "chat" ? "chat_id=" : "session_id=") + encodeURIComponent(id || "");
+}
 function isNativePreview(att) {
   if (!att) return false;
   const mime = (att.mime_type || "").toLowerCase();
@@ -59,10 +58,10 @@ function msgReducer(msgs, action) {
       if (next.length && next[next.length - 1].type === "assistant" && !(next[next.length - 1].content||"").trim()) {
         next.pop();
       }
-      next.push({ type:"tool_call", tool_name:action.tool_name, arguments:action.arguments });
+      next.push({ type:"tool_call", tool_call_id:action.tool_call_id, tool_name:action.tool_name, arguments:action.arguments });
       return next;
     }
-    case "add-result": return [...msgs, { type:"tool_result", tool_name:action.tool_name, result:action.result, is_error:!!action.is_error }];
+    case "add-result": return [...msgs, { type:"tool_result", tool_call_id:action.tool_call_id, tool_name:action.tool_name, result:action.result, is_error:!!action.is_error }];
     case "add-image": return [...msgs, { type:"image", attachment_id:action.attachment_id, filename:action.filename, mime_type:action.mime_type }];
     case "add-error": return [...msgs, { type:"error", content:action.content }];
     case "add-cmd": return [...msgs, { type:"cmd", result:action.result }];
@@ -141,10 +140,115 @@ function ToolDisclosure({ kind, toolName, text, isError=false }) {
   );
 }
 
-function ConversationAttachment({ att, meta, sessionId, onPreview }) {
+function isToolMessage(msg) {
+  return msg && (msg.type === "tool_call" || msg.type === "tool_result");
+}
+
+function buildToolSteps(events) {
+  const steps = [];
+  const byId = new Map();
+  for (const ev of events) {
+    const id = ev.tool_call_id || "";
+    if (ev.type === "tool_call") {
+      const step = { id: id || `tool-${steps.length}`, call: ev, result: null };
+      steps.push(step);
+      if (id) byId.set(id, step);
+      continue;
+    }
+    let step = id ? byId.get(id) : null;
+    if (!step) step = steps.find(item => item.call && !item.result);
+    if (!step) {
+      step = { id: id || `result-${steps.length}`, call: null, result: ev };
+      steps.push(step);
+      if (id) byId.set(id, step);
+    } else {
+      step.result = ev;
+    }
+  }
+  return steps;
+}
+
+function groupToolRuns(messages) {
+  const out = [];
+  let buffer = [];
+  const flush = () => {
+    if (!buffer.length) return;
+    if (buffer.length >= 2) {
+      out.push({
+        type: "tool_group",
+        steps: buildToolSteps(buffer),
+        raw: buffer,
+      });
+    } else {
+      out.push(buffer[0]);
+    }
+    buffer = [];
+  };
+  for (const msg of messages) {
+    if (isToolMessage(msg)) {
+      buffer.push(msg);
+    } else {
+      flush();
+      out.push(msg);
+    }
+  }
+  flush();
+  return out;
+}
+
+function toolGroupCopyText(group) {
+  return JSON.stringify((group.steps||[]).map(step => ({
+    tool_name: (step.call && step.call.tool_name) || (step.result && step.result.tool_name) || "",
+    tool_call_id: (step.call && step.call.tool_call_id) || (step.result && step.result.tool_call_id) || "",
+    arguments: step.call ? step.call.arguments : null,
+    result: step.result ? step.result.result : null,
+    is_error: !!(step.result && step.result.is_error),
+  })), null, 2);
+}
+
+function ToolGroup({ group }) {
+  const steps = group.steps || [];
+  const errors = steps.filter(step => step.result && step.result.is_error).length;
+  const stepCount = steps.length;
+  return (
+    <StepFrame kind="tool_group" copyText={toolGroupCopyText(group)}>
+      <details className={"tool-chain"+(errors?" error":"")}>
+        <summary>
+          <span className="tool-chain-called">Called {stepCount} {stepCount===1?"tool":"tools"}</span>
+          <span className="tool-chain-arrow">⌄</span>
+        </summary>
+        <div className="tool-chain-core">
+          {steps.map((step, index) => {
+            const call = step.call;
+            const result = step.result;
+            const toolName = (call && call.tool_name) || (result && result.tool_name) || "tool";
+            const args = call ? asCopyText(call.arguments || {}) : "";
+            const output = result ? asCopyText(result.result) : "Waiting for result...";
+            return (
+              <div className={"tool-chain-row"+(result && result.is_error ? " error" : "")} key={(step.id||toolName)+"-"+index}>
+                <div className="tool-chain-index">{String(index + 1).padStart(2, "0")}</div>
+                <div className="tool-chain-detail">
+                  <div className="tool-chain-row-head">
+                    <span>{toolName}</span>
+                    {result && <small>{result.is_error ? "failed" : "returned"}</small>}
+                    {!result && <small>pending</small>}
+                  </div>
+                  {call && <ToolDisclosure kind="call" toolName={toolName} text={args}/>}
+                  <ToolDisclosure kind="result" toolName={toolName} text={output} isError={!!(result && result.is_error)}/>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </details>
+    </StepFrame>
+  );
+}
+
+function ConversationAttachment({ att, meta, ownerId, ownerType, onPreview }) {
   const canPreview = att && att.attachment_id && isNativePreview(att);
   const downloadUrl = att && att.attachment_id
-    ? API+"/attachments/"+att.attachment_id+"?session_id="+encodeURIComponent(sessionId||"")
+    ? API+"/attachments/"+att.attachment_id+"?"+ownerQuery(ownerType, ownerId)
     : "";
   return (
     <div className={"attach-record"+(canPreview?" previewable":"")}>
@@ -162,7 +266,7 @@ function ConversationAttachment({ att, meta, sessionId, onPreview }) {
 }
 
 /* ── Step component ──────────────────────────────────────────────── */
-function Step({ msg, streaming, sessionId, onPreviewImage }) {
+function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
   const t = msg.type;
   if (t === "user") return <StepFrame kind="user" copyText={msg.content}><div className="user-prompt">{msg.content}</div></StepFrame>;
   if (t === "assistant") return (
@@ -182,8 +286,8 @@ function Step({ msg, streaming, sessionId, onPreviewImage }) {
   }
   if (t === "image") {
     const att = {attachment_id:msg.attachment_id, filename:msg.filename||"generated", mime_type:msg.mime_type||"image/png"};
-    const inlineUrl = API+"/attachments/"+msg.attachment_id+"?session_id="+encodeURIComponent(sessionId||"")+"&inline=true";
-    const downloadUrl = API+"/attachments/"+msg.attachment_id+"?session_id="+encodeURIComponent(sessionId||"");
+    const inlineUrl = API+"/attachments/"+msg.attachment_id+"?"+ownerQuery(ownerType, ownerId)+"&inline=true";
+    const downloadUrl = API+"/attachments/"+msg.attachment_id+"?"+ownerQuery(ownerType, ownerId);
     return (
       <StepFrame kind="image" copyText={att.filename}>
         <div className="conversation-image">
@@ -203,7 +307,7 @@ function Step({ msg, streaming, sessionId, onPreviewImage }) {
   if (t === "uploaded") {
     const att = msg.attachment || {filename:msg.filename};
     return <StepFrame kind="user" copyText={msg.filename}>{att.attachment_id
-      ? <ConversationAttachment att={att} sessionId={sessionId} onPreview={onPreviewImage}/>
+      ? <ConversationAttachment att={att} ownerId={ownerId} ownerType={ownerType} onPreview={onPreviewImage}/>
       : <div className="uploaded">{msg.filename}</div>}</StepFrame>;
   }
   if (t === "system") {
@@ -215,7 +319,7 @@ function Step({ msg, streaming, sessionId, onPreviewImage }) {
     const filename = m ? m[1] : firstLine.replace(/^\[Attachment id=[^\]]*\]\s*/, "");
     const meta = m ? (m[2] + " bytes · " + m[3] + " · " + m[4]) : "";
     const att = {attachment_id:idMatch ? idMatch[1] : "", filename, mime_type:m ? m[3] : ""};
-    return <StepFrame kind="user" copyText={filename}><ConversationAttachment att={att} meta={meta} sessionId={sessionId} onPreview={onPreviewImage}/></StepFrame>;
+    return <StepFrame kind="user" copyText={filename}><ConversationAttachment att={att} meta={meta} ownerId={ownerId} ownerType={ownerType} onPreview={onPreviewImage}/></StepFrame>;
   }
   return null;
 }
@@ -234,6 +338,172 @@ function fmtTime(iso) {
   if (!iso) return "";
   try { const d = new Date(iso); return d.toLocaleString(undefined, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"}); }
   catch (e) { return iso; }
+}
+
+function fmtTaskTime(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(undefined, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
+  } catch (e) { return iso; }
+}
+
+const WEEKDAYS = [
+  { value:"1", short:"Mon", long:"Monday" },
+  { value:"2", short:"Tue", long:"Tuesday" },
+  { value:"3", short:"Wed", long:"Wednesday" },
+  { value:"4", short:"Thu", long:"Thursday" },
+  { value:"5", short:"Fri", long:"Friday" },
+  { value:"6", short:"Sat", long:"Saturday" },
+  { value:"0", short:"Sun", long:"Sunday" },
+];
+
+function pad2(n) { return String(n).padStart(2, "0"); }
+
+function localDateInputValue(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+}
+
+function localTimeInputValue(d) {
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function isoWithLocalOffset(d) {
+  const offset = -d.getTimezoneOffset();
+  const sign = offset >= 0 ? "+" : "-";
+  const abs = Math.abs(offset);
+  return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:00${sign}${pad2(Math.floor(abs/60))}:${pad2(abs%60)}`;
+}
+
+function localDateTimeToIso(date, time) {
+  const value = new Date(`${date}T${time || "00:00"}:00`);
+  if (Number.isNaN(value.getTime())) return { error:"Choose a valid date and time." };
+  if (value.getTime() <= Date.now()) return { error:"One-shot tasks must be scheduled in the future." };
+  return { iso: isoWithLocalOffset(value) };
+}
+
+function defaultTaskDraft() {
+  const nextHour = new Date(Date.now() + 60 * 60 * 1000);
+  nextHour.setMinutes(0, 0, 0);
+  return {
+    name:"",
+    prompt:"",
+    kind:"once",
+    once_date: localDateInputValue(nextHour),
+    once_time: localTimeInputValue(nextHour),
+    repeat_mode:"daily",
+    interval:"15",
+    daily_time:"09:00",
+    weekly_days:["1"],
+    weekly_time:"09:00",
+    monthly_day:"1",
+    monthly_time:"09:00",
+    advanced_cron:"",
+  };
+}
+
+function presetOnceTime(preset) {
+  const d = new Date();
+  if (preset === "hour") d.setHours(d.getHours() + 1, 0, 0, 0);
+  if (preset === "today") d.setHours(18, 0, 0, 0);
+  if (preset === "tonight") d.setHours(21, 0, 0, 0);
+  if (preset === "tomorrow") { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); }
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+  return { once_date: localDateInputValue(d), once_time: localTimeInputValue(d) };
+}
+
+function parseTaskTime(value) {
+  const m = String(value || "").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return { hour, minute };
+}
+
+function buildRecurringSchedule(d) {
+  const mode = d.repeat_mode || "daily";
+  if (mode === "minutes") {
+    const n = Number(d.interval);
+    if (!Number.isInteger(n) || n < 1 || n > 59) return { error:"Minute interval must be between 1 and 59." };
+    return { cron: n === 1 ? "* * * * *" : `*/${n} * * * *`, label: n === 1 ? "Every minute" : `Every ${n} minutes` };
+  }
+  if (mode === "hours") {
+    const n = Number(d.interval);
+    if (!Number.isInteger(n) || n < 1 || n > 23) return { error:"Hour interval must be between 1 and 23." };
+    return { cron: n === 1 ? "0 * * * *" : `0 */${n} * * *`, label: n === 1 ? "Every hour" : `Every ${n} hours` };
+  }
+  if (mode === "daily" || mode === "weekdays") {
+    const t = parseTaskTime(d.daily_time);
+    if (!t) return { error:"Choose a valid daily time." };
+    return {
+      cron: `${t.minute} ${t.hour} * * ${mode === "weekdays" ? "1-5" : "*"}`,
+      label: mode === "weekdays" ? `Weekdays at ${d.daily_time}` : `Daily at ${d.daily_time}`,
+    };
+  }
+  if (mode === "weekly") {
+    const t = parseTaskTime(d.weekly_time);
+    if (!t) return { error:"Choose a valid weekly time." };
+    const days = Array.isArray(d.weekly_days) ? d.weekly_days : [];
+    if (days.length === 0) return { error:"Pick at least one weekday." };
+    const ordered = WEEKDAYS.filter(day => days.includes(day.value));
+    const labelDays = ordered.map(day => day.short).join(", ");
+    return { cron: `${t.minute} ${t.hour} * * ${ordered.map(day => day.value).join(",")}`, label: `Weekly on ${labelDays} at ${d.weekly_time}` };
+  }
+  if (mode === "monthly") {
+    const t = parseTaskTime(d.monthly_time);
+    const day = Number(d.monthly_day);
+    if (!t) return { error:"Choose a valid monthly time." };
+    if (!Number.isInteger(day) || day < 1 || day > 31) return { error:"Monthly day must be between 1 and 31." };
+    return { cron: `${t.minute} ${t.hour} ${day} * *`, label: `Monthly on day ${day} at ${d.monthly_time}` };
+  }
+  const cron = String(d.advanced_cron || "").trim();
+  if (!cron) return { error:"Advanced cron cannot be empty." };
+  if (cron.split(/\s+/).length !== 5) return { error:"Cron must have five fields." };
+  return { cron, label:`Cron · ${cron}` };
+}
+
+function taskPreview(d) {
+  if (d.kind === "once") {
+    if (!d.once_date || !d.once_time) return { text:"Pick a date and time for a one-time run.", muted:true };
+    const out = localDateTimeToIso(d.once_date, d.once_time);
+    if (out.error) return { text:out.error, error:true };
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "local time";
+    return { text:`Will run once on ${fmtTaskTime(out.iso)} (${tz}).` };
+  }
+  const out = buildRecurringSchedule(d);
+  if (out.error) return { text:out.error, error:true };
+  return { text:`${out.label} · cron ${out.cron}` };
+}
+
+function describeCron(expr) {
+  const cron = String(expr || "").trim();
+  const parts = cron.split(/\s+/);
+  if (parts.length !== 5) return cron || "Cron";
+  const [minute, hour, day, month, weekday] = parts;
+  if (cron === "* * * * *") return "Every minute";
+  if (/^\*\/\d+$/.test(minute) && hour === "*" && day === "*" && month === "*" && weekday === "*") return `Every ${minute.slice(2)} minutes`;
+  if (minute === "0" && hour === "*" && day === "*" && month === "*" && weekday === "*") return "Every hour";
+  if (minute === "0" && /^\*\/\d+$/.test(hour) && day === "*" && month === "*" && weekday === "*") return `Every ${hour.slice(2)} hours`;
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && weekday === "*") return `Daily at ${pad2(hour)}:${pad2(minute)}`;
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && weekday === "1-5") return `Weekdays at ${pad2(hour)}:${pad2(minute)}`;
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && /^[0-6](,[0-6])*$/.test(weekday)) {
+    const labelDays = weekday.split(",").map(v => (WEEKDAYS.find(day => day.value === v) || {}).short || v).join(", ");
+    return `Weekly on ${labelDays} at ${pad2(hour)}:${pad2(minute)}`;
+  }
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && /^\d+$/.test(day) && month === "*" && weekday === "*") return `Monthly on day ${day} at ${pad2(hour)}:${pad2(minute)}`;
+  return `Cron · ${cron}`;
+}
+
+function describeTaskSchedule(t) {
+  if (t && t.one_shot) return `Once · ${fmtTaskTime(t.run_at)}`;
+  return describeCron(t ? t.cron_expression : "");
+}
+
+function taskFilterQuery(targetMode, ownerId) {
+  if (!ownerId) return "";
+  return (targetMode === "chat" ? "?chat_id=" : "?session_id=") + encodeURIComponent(ownerId);
 }
 
 // Phase 3: rich per-tool rendering of what the approval will do (replaces the
@@ -288,33 +558,50 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint }) {
   return (<div className="ad"><pre className="ad-code">{JSON.stringify(a, null, 2)}</pre></div>);
 }
 
-function Hero({ onPick }) { return (
-  <div className="empty">
-    <section className="hero-copy">
-      <div className="hero-mark"><span className="hero-mark-dot"></span>AGENT WORKSPACE · 01</div>
-      <h1 className="hero-thesis">A quieter place for <em>ambitious work.</em></h1>
-      <p className="hero-sub">Give your agent a workspace and an outcome. It can reason across sessions, use tools, shape files, and return with work you can inspect.</p>
-      <div className="hero-proof" aria-label="Core capabilities">
-        <span>Persistent memory</span>
-        <span>Tool orchestration</span>
-        <span>Scheduled work</span>
+function Hero({ onStart }) { return (
+  <div className="empty session-empty">
+    <section className="hero-copy session-hero-copy">
+      <div className="hero-mark"><span className="hero-mark-dot"></span>WORKSPACE READY · 01</div>
+      <h1 className="hero-thesis">Begin with <em>a clear outcome.</em></h1>
+      <p className="hero-sub">Open a workspace, describe what should change, and review every result in one focused session.</p>
+      <div className="session-hero-actions">
+        <button className="hero-primary" onClick={onStart}>
+          <span>Start a Session</span>
+          <span className="hero-primary-icon" aria-hidden="true">↗</span>
+        </button>
+        <span className="session-hero-note">Workspace-bound · approval-aware</span>
       </div>
     </section>
-    <section className="hero-skills" aria-label="Starter skills">
-      <div className="hero-skills-head">
-        <span>Start from a playbook</span>
-        <small>Choose a direction. Refine it in conversation.</small>
+    <section className="session-signal" aria-label="Session readiness">
+      <div className="session-signal-core">
+        <div className="session-signal-index">01 / READY</div>
+        <div className="session-signal-orbit" aria-hidden="true">
+          <span></span><i></i>
+        </div>
+        <p>One workspace.<em>One objective.</em></p>
+        <div className="session-signal-status"><span></span>Awaiting direction</div>
       </div>
-      {SKILLS.map((s, i) => (
-        <button key={s.name} className="skill-card" onClick={() => onPick(s.name)}>
-          <span className="sk-index">0{i + 1}</span>
-          <span className="sk-copy">
-            <strong className="sk-name">{s.name}</strong>
-            <span className="sk-desc">{s.desc}</span>
-          </span>
-          <span className="sk-arrow" aria-hidden="true">↗</span>
-        </button>
-      ))}
+    </section>
+  </div>);}
+
+function ChatHero() { return (
+  <div className="empty chat-empty">
+    <section className="hero-copy chat-hero-copy">
+      <div className="hero-mark"><span className="hero-mark-dot"></span>PURE CONVERSATION · 02</div>
+      <h1 className="hero-thesis">Talk freely. Keep the <em>workspace closed.</em></h1>
+      <p className="hero-sub">Chat is a quiet conversation surface with attachments and Shuiyuan access. It cannot read project files, write to a workspace, or open a shell.</p>
+      <div className="hero-proof" aria-label="Chat boundaries">
+        <span>Persistent dialogue</span>
+        <span>Attachments</span>
+        <span>Shuiyuan</span>
+      </div>
+    </section>
+    <section className="chat-boundary" aria-label="Chat security boundary">
+      <div className="chat-boundary-index">CHAT / ZERO WORKSPACE</div>
+      <div className="chat-boundary-orbit" aria-hidden="true"><span></span><i></i><i></i></div>
+      <h2>Conversation without project authority.</h2>
+      <p>Upload context when you choose. Files outside this chat remain unavailable.</p>
+      <div className="chat-boundary-tags"><span>NO SHELL</span><span>NO FILE I/O</span><span>NO SKILLS</span></div>
     </section>
   </div>);}
 
@@ -472,27 +759,130 @@ function ModelsTab() {
 }
 
 /* ── Settings: Runtime tab ────────────────────────────────────────── */
+const RUNTIME_NUMERIC_RULES = {
+  context_compaction_threshold: {
+    label:"Context Compaction Threshold", integer:true, min:1,
+    requirement:"a positive integer",
+  },
+  keep_recent_turns: {
+    label:"Keep Recent Turns", integer:true, min:1,
+    requirement:"a positive integer",
+  },
+  compaction_target_ratio: {
+    label:"Compaction Target Ratio", integer:false, min:0.5, maxExclusive:1,
+    requirement:"a number from 0.5 (inclusive) to 1.0 (exclusive)",
+  },
+  max_tool_result_context_tokens: {
+    label:"Tool Result Context Budget", integer:true, min:128,
+    requirement:"an integer greater than or equal to 128",
+  },
+  max_tool_calls_per_turn: {
+    label:"Max Tool Calls Per Turn", integer:true, min:1,
+    requirement:"a positive integer",
+  },
+};
+
+function runtimeDraft(config) {
+  const draft = {...config};
+  Object.keys(RUNTIME_NUMERIC_RULES).forEach(key => {
+    draft[key] = config[key] == null ? "" : String(config[key]);
+  });
+  return draft;
+}
+
+function parseRuntimeDraft(draft) {
+  const body = {...draft};
+  for (const [key, rule] of Object.entries(RUNTIME_NUMERIC_RULES)) {
+    const raw = String(draft[key] ?? "").trim();
+    const value = raw === "" ? NaN : Number(raw);
+    const invalid = !Number.isFinite(value)
+      || (rule.integer && !Number.isInteger(value))
+      || value < rule.min
+      || (rule.maxExclusive != null && value >= rule.maxExclusive);
+    if (invalid) {
+      return {error:`${rule.label} must be ${rule.requirement}.`};
+    }
+    body[key] = value;
+  }
+  body.shell = draft.shell && String(draft.shell).trim()
+    ? String(draft.shell).trim()
+    : null;
+  return {body};
+}
+
+function RuntimeNumberField({label, value, onValueChange, hint, step="1", min}) {
+  return (
+    <div className="settings-field"><label>{label}</label>
+      <input type="number" step={step} min={min} value={value}
+             onChange={e=>onValueChange(e.target.value)}/>
+      {hint && <div className="settings-note">{hint}</div>}
+    </div>
+  );
+}
+
 function RuntimeTab() {
-  const [vals, setVals] = useState({context_compaction_threshold:4000, keep_recent_turns:8, max_tool_iterations:10});
+  const [vals, setVals] = useState(() => runtimeDraft({
+    context_compaction_threshold:4000,
+    keep_recent_turns:8,
+    compaction_target_ratio:0.8,
+    max_tool_result_context_tokens:8192,
+    max_tool_calls_per_turn:5,
+    shell:null,
+  }));
+  const [shells, setShells] = useState([]);
   const [flash, setFlash] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { fetch(API+"/config/runtime").then(r=>r.json()).then(setVals).catch(()=>{}); }, []);
+  useEffect(() => { fetch(API+"/config/runtime").then(r=>r.json()).then(c=>setVals(runtimeDraft(c))).catch(()=>{}); }, []);
+  useEffect(() => { fetch(API+"/config/shells").then(r=>r.json()).then(setShells).catch(()=>{}); }, []);
   const save = async () => {
+    const parsed = parseRuntimeDraft(vals);
+    if (parsed.error) {
+      setFlash(parsed.error);
+      setTimeout(()=>setFlash(""), 5000);
+      return;
+    }
     setSaving(true);
-    try { await fetch(API+"/config/runtime", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(vals)});
-      setFlash("Saved — runtime.json updated (applied immediately)."); setTimeout(()=>setFlash(""), 3000);
+    const body = parsed.body;
+    try {
+      const r = await fetch(API+"/config/runtime", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+      if (!r.ok) {
+        let detail = ""; try { detail = (await r.json()).detail || ""; } catch(_) {}
+        setFlash("Save failed" + (detail ? ": " + detail : "")); setTimeout(()=>setFlash(""), 5000);
+      } else {
+        setVals(runtimeDraft(body));
+        setFlash("Saved — runtime.json updated (applied immediately)."); setTimeout(()=>setFlash(""), 3000);
+      }
     } catch(e) { setFlash("Save failed"); } setSaving(false);
   };
-  const NumField = ({label, k, hint}) => (
-    <div className="settings-field"><label>{label}</label>
-      <input type="number" value={vals[k]} onChange={e=>setVals({...vals, [k]:parseInt(e.target.value)||0})}/>
-      {hint && <div className="settings-note">{hint}</div>}
-    </div>);
+  const setNumber = (key, value) => {
+    setVals(current=>({...current, [key]:value}));
+  };
   return (
     <div>
       <div className="settings-section-label">Runtime (config/runtime.json)</div>
-      <NumField label="Context Compaction Threshold" k="context_compaction_threshold" hint="Token count above which old turns are summarized."/>
-      <NumField label="Keep Recent Turns" k="keep_recent_turns" hint="Number of complete turns kept verbatim during compaction."/>
-      <NumField label="Max Tool Iterations" k="max_tool_iterations" hint="Maximum tool-call loop iterations before aborting."/>
+      <RuntimeNumberField label="Context Compaction Threshold" value={vals.context_compaction_threshold}
+        onValueChange={value=>setNumber("context_compaction_threshold", value)} min="1"
+        hint="Token count above which old turns are summarized."/>
+      <RuntimeNumberField label="Keep Recent Turns" value={vals.keep_recent_turns}
+        onValueChange={value=>setNumber("keep_recent_turns", value)} min="1"
+        hint="Number of complete turns kept verbatim during compaction."/>
+      <RuntimeNumberField label="Compaction Target Ratio" value={vals.compaction_target_ratio}
+        onValueChange={value=>setNumber("compaction_target_ratio", value)} step="0.05" min="0.5"
+        hint="After compaction, target this fraction of the threshold (0.5–0.99)."/>
+      <RuntimeNumberField label="Tool Result Context Budget" value={vals.max_tool_result_context_tokens}
+        onValueChange={value=>setNumber("max_tool_result_context_tokens", value)} min="128"
+        hint="Maximum combined tool-result tokens sent in one model request; full results stay in history."/>
+      <RuntimeNumberField label="Max Tool Calls Per Turn" value={vals.max_tool_calls_per_turn}
+        onValueChange={value=>setNumber("max_tool_calls_per_turn", value)} min="1"
+        hint="Maximum tool calls accepted from one model response."/>
+      <div className="settings-field">
+        <label>Shell</label>
+        <input list="shell-list" value={vals.shell || ""} placeholder="(auto - platform default)"
+               onChange={e=>setVals({...vals, shell:e.target.value})}/>
+        <datalist id="shell-list">
+          {shells.map(s => <option key={s.name} value={s.name}>{s.name} - {s.path} [{s.family}]</option>)}
+        </datalist>
+        <div className="settings-note">Shell for run_command/new_shell (Session only). Empty = auto. Discovered: {shells.map(s=>s.name).join(", ") || "none"}.</div>
+      </div>
       <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving}>Save</button></div>
       {flash && <div className="settings-note" style={{color:"var(--petrol)"}}>{flash}</div>}
     </div>
@@ -523,7 +913,9 @@ function PersonalizeTab() {
 }
 
 /* ── Settings: UI tab (themes) ────────────────────────────────────── */
-const THEMES = [
+// Fallback themes used when no config is injected (or config is null). Kept in
+// sync with DEFAULT_THEMES in app/webgui/UiConfig.py.
+const FALLBACK_THEMES = [
   {id:"linen", tone:"light", name:"Linen", desc:"Warm editorial paper with oxblood accents.", swatches:["#f2ede3","#fffdf8","#9c4b35","#20211e"]},
   {id:"gallery", tone:"light", name:"Gallery", desc:"Museum white, mineral grey, and quiet forest.", swatches:["#f3f4ef","#ffffff","#3f6558","#1c2420"]},
   {id:"frost", tone:"light", name:"Frost", desc:"Cool daylight with precise cobalt details.", swatches:["#edf2f6","#fbfdff","#315f91","#172431"]},
@@ -531,6 +923,16 @@ const THEMES = [
   {id:"aubergine", tone:"dark", name:"Aubergine", desc:"Plum-black atmosphere with orchid light.", swatches:["#130e16","#1d1621","#d7a9ea","#f4ecf5"]},
   {id:"graphite", tone:"dark", name:"Graphite", desc:"Warm carbon with amber instrument light.", swatches:["#11110f","#1b1a17","#e8aa69","#f0ece4"]},
 ];
+// The WebServer injects window.__UI_CONFIG__ per entry (config/webgui.json for
+// the desktop, config/webserver.json for the browser) so each can default to a
+// different theme. Falls back to FALLBACK_THEMES + nocturne when absent/null.
+const UI_CONFIG = (typeof window !== "undefined" && window.__UI_CONFIG__) || null;
+const THEMES = (UI_CONFIG && Array.isArray(UI_CONFIG.themes) && UI_CONFIG.themes.length)
+  ? UI_CONFIG.themes : FALLBACK_THEMES;
+const DEFAULT_THEME = (() => {
+  const d = (UI_CONFIG && UI_CONFIG.default_theme) ? UI_CONFIG.default_theme : "nocturne";
+  return THEMES.some(t => t.id === d) ? d : "nocturne";
+})();
 
 const LEGACY_THEME_MAP = {
   dark:"nocturne", light:"linen", "dark-plus":"graphite", monokai:"graphite",
@@ -538,9 +940,10 @@ const LEGACY_THEME_MAP = {
   "github-dark":"nocturne", nord:"nocturne", "solarized-dark":"nocturne",
   catppuccin:"aubergine",
 };
-function normalizeTheme(value) {
+function normalizeTheme(value, themes) {
+  const list = themes || THEMES;
   const mapped = LEGACY_THEME_MAP[value] || value;
-  return THEMES.some(t => t.id === mapped) ? mapped : "nocturne";
+  return list.some(t => t.id === mapped) ? mapped : DEFAULT_THEME;
 }
 
 function UITab({theme, setTheme}) {
@@ -568,13 +971,13 @@ function UITab({theme, setTheme}) {
 
 /* ── Settings dialog (4 tabs) ─────────────────────────────────────── */
 /* ── Attachment preview (image / PDF native + parsed paged preview) ─────── */
-function ParsedPreview({ att, sessionId }) {
+function ParsedPreview({ att, ownerId, ownerType }) {
   const [manifest, setManifest] = useState(null);
   const [page, setPage] = useState(1);
   const [pageData, setPageData] = useState(null);
   const [error, setError] = useState("");
   const base = API + "/attachments/" + att.attachment_id;
-  const q = "session_id=" + encodeURIComponent(sessionId);
+  const q = ownerQuery(ownerType, ownerId);
 
   useEffect(() => {
     let cancelled = false;
@@ -598,13 +1001,13 @@ function ParsedPreview({ att, sessionId }) {
       } catch (e) { setError("加载预览失败: " + e); }
     })();
     return () => { cancelled = true; };
-  }, [att.attachment_id, sessionId]);
+  }, [att.attachment_id, ownerId, ownerType]);
 
   useEffect(() => {
     if (!manifest || page < 1 || page > (manifest.page_count || 0)) { setPageData(null); return; }
     fetch(base + "/preview/pages/" + page + "?" + q).then(r => r.json())
       .then(d => setPageData(d)).catch(() => setPageData(null));
-  }, [manifest, page, att.attachment_id, sessionId]);
+  }, [manifest, page, att.attachment_id, ownerId, ownerType]);
 
   if (error) return <div style={{color:"#d44", padding:"16px"}}>{error}</div>;
   if (!manifest) return <div style={{padding:"24px", color:"#888"}}>解析中…（扫描件多模态 OCR 可能需要一些时间）</div>;
@@ -627,9 +1030,9 @@ function ParsedPreview({ att, sessionId }) {
   );
 }
 
-function AttachmentPreviewPanel({ att, attachments, sessionId, onSelect, onClose }) {
-  const rawUrl = API + "/attachments/" + att.attachment_id + "?session_id=" + encodeURIComponent(sessionId) + "&inline=true";
-  const downloadUrl = API + "/attachments/" + att.attachment_id + "?session_id=" + encodeURIComponent(sessionId);
+function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect, onClose }) {
+  const rawUrl = API + "/attachments/" + att.attachment_id + "?" + ownerQuery(ownerType, ownerId) + "&inline=true";
+  const downloadUrl = API + "/attachments/" + att.attachment_id + "?" + ownerQuery(ownerType, ownerId);
   const mime = att.mime_type || "";
   const isImg = mime.startsWith("image/");
   const isPdf = mime.includes("pdf") || /\.pdf$/i.test(att.filename || "");
@@ -666,10 +1069,10 @@ function AttachmentPreviewPanel({ att, attachments, sessionId, onSelect, onClose
         {isImg
           ? <img src={rawUrl} alt={att.filename}/>
           : isPdf
-            ? (showTabs && tab === "parsed" ? <ParsedPreview att={att} sessionId={sessionId}/>
+            ? (showTabs && tab === "parsed" ? <ParsedPreview att={att} ownerId={ownerId} ownerType={ownerType}/>
                : <iframe src={rawUrl+"#toolbar=1&navpanes=0"} title={att.filename}></iframe>)
             : hasParsed
-              ? <ParsedPreview att={att} sessionId={sessionId}/>
+              ? <ParsedPreview att={att} ownerId={ownerId} ownerType={ownerType}/>
               : <a href={rawUrl} target="_blank" rel="noreferrer">Download {att.filename}</a>}
       </div>
     </aside>
@@ -710,21 +1113,50 @@ function SettingsDialog({ onClose, theme, setTheme }) {
     </div>
   );
 }
-/* ── Rename dialog ───────────────────────────────────────────────── */
-function RenameDialog({ session, onRename, onClose }) {
-  const [name, setName] = useState(session ? session.title : "");
+/* ── Conversation dialogs ────────────────────────────────────────── */
+function RenameDialog({ item, mode, onRename, onClose }) {
+  const [name, setName] = useState(item ? item.title : "");
+  const ownerId = contextId(item, mode);
   const ref = useRef(null);
   useEffect(() => { if (ref.current) ref.current.focus(); }, []);
   return (
     <div className="overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
       <div className="dialog">
-        <div className="dialog-title">Rename Session</div>
+        <div className="dialog-title">Rename {mode === "chat" ? "Chat" : "Session"}</div>
         <input ref={ref} value={name} onChange={e => setName(e.target.value)}
-               onKeyDown={e => { if (e.key==="Enter" && name.trim()) { onRename(session.session_id, name.trim()); onClose(); } }} />
+               onKeyDown={e => { if (e.key==="Enter" && name.trim()) { onRename(ownerId, name.trim()); onClose(); } }} />
         <div className="dialog-row">
           <button className="dialog-cancel" onClick={onClose}>Cancel</button>
-          <button className="dialog-confirm" onClick={() => { onRename(session.session_id, name.trim()); onClose(); }}
-                  disabled={!name.trim() || name.trim() === session?.title}>Confirm</button>
+          <button className="dialog-confirm" onClick={() => { onRename(ownerId, name.trim()); onClose(); }}
+                  disabled={!name.trim() || name.trim() === item?.title}>Confirm</button>
+        </div>
+      </div>
+    </div>);}
+
+function NewChatDialog({ onCreate, onClose }) {
+  const [name, setName] = useState("New Chat");
+  const [creating, setCreating] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => { if (ref.current) { ref.current.focus(); ref.current.select(); } }, []);
+  const create = async () => {
+    if (!name.trim() || creating) return;
+    setCreating(true);
+    try { await onCreate(name.trim()); onClose(); }
+    finally { setCreating(false); }
+  };
+  return (
+    <div className="overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
+      <div className="dialog chat-dialog">
+        <div className="chat-dialog-kicker">ZERO WORKSPACE</div>
+        <div className="dialog-title">Start a Chat</div>
+        <p className="chat-dialog-copy">A persistent conversation with attachments and Shuiyuan access only.</p>
+        <input ref={ref} value={name} onChange={e => setName(e.target.value)}
+          onKeyDown={e => { if (e.key==="Enter") create(); }} />
+        <div className="dialog-row">
+          <button className="dialog-cancel" onClick={onClose}>Cancel</button>
+          <button className="dialog-confirm" onClick={create} disabled={!name.trim() || creating}>
+            {creating ? "Creating…" : "Create Chat"}
+          </button>
         </div>
       </div>
     </div>);}
@@ -872,19 +1304,25 @@ function CommandPopup({items, selected, onSelect, popupRef}) {
 
 /* ── App ──────────────────────────────────────────────────────────── */
 function App() {
+  const [mode, setModeState] = useState(() => localStorage.getItem("sjtuclaw-context-mode") === "chat" ? "chat" : "session");
   const [sessions, setSessions] = useState([]);
-  const [currentId, setCurrentId] = useState("");
+  const [chats, setChats] = useState([]);
+  const [currentByMode, setCurrentByMode] = useState({session:"", chat:""});
+  const currentId = currentByMode[mode] || "";
+  const currentKey = ownerKey(mode, currentId);
+  const [runsByOwner, setRunsByOwner] = useState({});
+  const currentRun = runsByOwner[currentKey] || null;
+  const pendingApproval = currentRun?.pendingApproval || null;
+  const loading = !!currentRun;
+  const streaming = currentRun?.status === "streaming";
   const [messages, dispatchMsg] = useReducer(msgReducer, []);
   // Textarea is UNCONTROLLED: React must not own its value, otherwise during
   // IME composition a streaming/upload re-render triggers updateWrapper to
   // reset node.value back to stale state, killing the fcitx5 candidate.
   const [hasText, setHasText] = useState(false);
   const taRef = useRef(null);
-  const [loading, setLoading] = useState(false);
-  const [streaming, setStreaming] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [toast, setToast] = useState("");
-  const [pendingApproval, setPendingApproval] = useState(null); // {approval_id, tool_name, arguments}
   const [rejecting, setRejecting] = useState(false); // reject form expanded?
   const [rejectDraft, setRejectDraft] = useState(""); // user's reject reason
   const [permMode, setPermMode] = useState("ask"); // permission mode (Phase 2)
@@ -895,14 +1333,14 @@ function App() {
   const [history, setHistory] = useState([]); // approvals from GET /approvals
   const [showTasks, setShowTasks] = useState(false); // scheduler task panel
   const [tasks, setTasks] = useState([]);
-  const [taskDraft, setTaskDraft] = useState({name:"", prompt:"", kind:"cron", schedule:""});
+  const [taskDraft, setTaskDraft] = useState(defaultTaskDraft);
   const [taskRuns, setTaskRuns] = useState({}); // task_id -> runs[] (expanded)
-  const [ctxMenu, setCtxMenu] = useState(null); // { sessionId, x, y } or null
+  const [ctxMenu, setCtxMenu] = useState(null); // { ownerId, mode, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showWorkspace, setShowWorkspace] = useState(false);
+  const [showNewChat, setShowNewChat] = useState(false);
   const [previewAtt, setPreviewAtt] = useState(null);
-  const [pendingSkill, setPendingSkill] = useState(null);
   const [theme, setThemeState] = useState(() => normalizeTheme(localStorage.getItem("sjtuclaw-theme")));
   const [dropActive, setDropActive] = useState(false);
   const [uploading, setUploading] = useState(0); // 0=done, 0-100=percent
@@ -910,23 +1348,28 @@ function App() {
   const composingRef = useRef(false);
   const menuRef = useRef(null);
   const dropCounter = useRef(0);
+  const taskStatusRef = useRef({});
+  const taskRefreshPendingRef = useRef(false);
+  const currentKeyRef = useRef(currentKey);
   const [cmd, setCmd] = useState({open:false, items:[], replaceFrom:0, selected:0});
   const [wsInit, setWsInit] = useState(null); // {path, name} prefill for the WorkspaceDialog
   const cmdTimer = useRef(null);
   const cmdPopupRef = useRef(null);
   const dispatchingRef = useRef(false); // re-entry guard for slash dispatch (across the async boundary)
 
-  useEffect(() => { loadSessions(); loadPermissions(); }, []);
+  useEffect(() => { loadSessions(); loadChats(); loadPermissions(); }, []);
   // On first load, auto-select the most recently updated session so the
   // previous conversation history is shown (and scrolled to the end).
   useEffect(() => {
-    if (currentId || sessions.length === 0) return;
-    const last = sessions.slice().sort(
+    const items = mode === "chat" ? chats : sessions;
+    if (currentId || items.length === 0) return;
+    const last = items.slice().sort(
       (a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")),
     )[0];
-    if (last && last.session_id) switchSession(last.session_id);
+    const id = contextId(last, mode);
+    if (id) switchContext(id, mode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions, currentId]);
+  }, [sessions, chats, currentId, mode]);
   // Apply theme on mount + persist to localStorage
   const setTheme = useCallback((t) => {
     const next = normalizeTheme(t);
@@ -941,11 +1384,15 @@ function App() {
   useEffect(() => {
     const el = convRef.current;
     if (!el) return;
+    if (!currentId && messages.length === 0) {
+      el.scrollTop = 0;
+      return;
+    }
     // Defer one frame so newly loaded/streamed messages are laid out before
     // scrolling to the end of the last conversation.
     const raf = requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
     return () => cancelAnimationFrame(raf);
-  }, [messages, loading, streaming]);
+  }, [messages, loading, streaming, currentId]);
   useEffect(() => {
     if (!ctxMenu) return;
     const h = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setCtxMenu(null); };
@@ -955,6 +1402,26 @@ function App() {
 
   const flash = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(""), 4500); }, []);
   const showNotice = useCallback((msg) => { setNotice(msg); setTimeout(() => setNotice(""), 4500); }, []);
+  const setOwnerRun = useCallback((key, patch) => {
+    if (!key) return;
+    setRunsByOwner(prev => {
+      const existing = prev[key] || {};
+      return {...prev, [key]: {...existing, ...patch}};
+    });
+  }, []);
+  const clearOwnerRun = useCallback((key) => {
+    if (!key) return;
+    setRunsByOwner(prev => {
+      if (!prev[key]) return prev;
+      const next = {...prev};
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    currentKeyRef.current = currentKey;
+  }, [currentKey]);
 
   // Phase 3: live countdown for the pending approval banner. At 0 the server
   // has expired the request (waitForDecision returns 'expired'), so clear the
@@ -962,6 +1429,8 @@ function App() {
   // runtime already gave up on.
   useEffect(() => {
     if (!pendingApproval) { setApprovalCountdown(0); return; }
+    const approvalKey = currentKey;
+    const approvalId = pendingApproval.approval_id;
     let remaining = permTimeout || 300;
     setApprovalCountdown(remaining);
     const id = setInterval(() => {
@@ -969,7 +1438,11 @@ function App() {
       setApprovalCountdown(remaining);
       if (remaining <= 0) {
         clearInterval(id);
-        setPendingApproval(null);
+        setRunsByOwner(prev => {
+          const run = prev[approvalKey];
+          if (!run || run.pendingApproval?.approval_id !== approvalId) return prev;
+          return {...prev, [approvalKey]: {...run, pendingApproval:null, status:"streaming"}};
+        });
         setRejecting(false);
         setRejectDraft("");
         showNotice("Approval timed out - claw was told it expired.");
@@ -977,7 +1450,7 @@ function App() {
     }, 1000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingApproval, permTimeout, showNotice]);
+  }, [currentKey, pendingApproval, permTimeout, showNotice]);
 
   // Mirror of ApprovalManager._signature: the string an allow/deny rule pattern
   // is matched against (Phase 2 "always allow" derives an exact-match pattern).
@@ -1004,10 +1477,23 @@ function App() {
   const loadPermissions = useCallback(async () => {
     try {
       const d = await api("/permissions");
-      if (d && d.mode) setPermMode(d.mode);
       if (d && typeof d.timeout_seconds === "number") setPermTimeout(d.timeout_seconds);
     } catch (e) { /* permissions optional; ignore */ }
   }, [api]);
+
+  const restorePermissionMode = useCallback(async () => {
+    if (!currentId) {
+      setPermMode("ask");
+      return;
+    }
+    const base = mode === "chat" ? "/chats/" : "/sessions/";
+    try {
+      const item = await api(base + currentId);
+      setPermMode(item.approval_mode || "ask");
+    } catch (e) {
+      setPermMode("ask");
+    }
+  }, [api, currentId, mode]);
 
   const openHistory = useCallback(async () => {
     setShowHistory(true);
@@ -1018,29 +1504,43 @@ function App() {
   // ── Scheduled tasks (scheduler via Gateway /tasks) ──────────────────────
   const openTasks = useCallback(async () => {
     setShowTasks(true);
-    try { const d = await api("/tasks"); setTasks(Array.isArray(d) ? d : []); }
+    const qs = taskFilterQuery(mode, currentId);
+    try { const d = await api("/tasks"+qs); setTasks(Array.isArray(d) ? d : []); }
     catch (e) { setTasks([]); }
-  }, [api]);
+  }, [api, currentId, mode]);
 
   const createTask = useCallback(async () => {
-    if (!currentId) { flash("Create a session first."); return; }
+    if (!currentId) { flash("Tasks require an active Session or Chat."); return; }
     const d = taskDraft;
-    if (!d.name.trim() || !d.schedule.trim()) { flash("Name and schedule are required."); return; }
-    const body = {session_id: currentId, name: d.name.trim(), prompt: d.prompt.trim() || d.name.trim()};
-    if (d.kind === "cron") body.cron_expression = d.schedule.trim();
-    else body.run_at = d.schedule.trim();
+    if (!d.name.trim()) { flash("Task name is required."); return; }
+    const body = {
+      name: d.name.trim(),
+      prompt: d.prompt.trim() || d.name.trim(),
+    };
+    if (mode === "chat") body.chat_id = currentId;
+    else body.session_id = currentId;
+    if (d.kind === "once") {
+      if (!d.once_date || !d.once_time) { flash("Choose a date and time."); return; }
+      const out = localDateTimeToIso(d.once_date, d.once_time);
+      if (out.error) { flash(out.error); return; }
+      body.run_at = out.iso;
+    } else {
+      const out = buildRecurringSchedule(d);
+      if (out.error) { flash(out.error); return; }
+      body.cron_expression = out.cron;
+    }
     try {
       const r = await fetch(API+"/tasks", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
-      if (!r.ok) { const e = await r.json().catch({}); flash("Create failed: "+(e.detail||r.status)); return; }
-      setTaskDraft({name:"", prompt:"", kind:"cron", schedule:""});
-      const d2 = await api("/tasks"); setTasks(Array.isArray(d2) ? d2 : []);
+      if (!r.ok) { const e = await r.json().catch(()=>({})); flash("Create failed: "+(e.detail||r.status)); return; }
+      setTaskDraft(defaultTaskDraft());
+      await openTasks();
     } catch (e) { flash("Couldn't create the task."); }
-  }, [api, currentId, taskDraft, flash]);
+  }, [currentId, taskDraft, flash, mode, openTasks]);
 
   const cancelTask = useCallback(async (tid) => {
-    try { await fetch(API+"/tasks/"+tid, {method:"DELETE"}); const d = await api("/tasks"); setTasks(Array.isArray(d) ? d : []); }
+    try { await fetch(API+"/tasks/"+tid, {method:"DELETE"}); await openTasks(); }
     catch (e) { flash("Couldn't cancel the task."); }
-  }, [api, flash]);
+  }, [flash, openTasks]);
 
   const triggerTaskNow = useCallback(async (tid) => {
     try { await fetch(API+"/tasks/"+tid+"/trigger", {method:"POST"}); showNotice("Task triggered - run will appear in its history shortly."); }
@@ -1053,17 +1553,25 @@ function App() {
     catch (e) { flash("Couldn't load run history."); }
   }, [api, taskRuns, flash]);
 
-  const changeMode = useCallback(async (mode) => {
-    setPermMode(mode);
+  const changeMode = useCallback(async (permMode) => {
+    setPermMode(permMode);
     try {
       // Dispatch /approval <mode> so the backend command path is the single
-      // source of truth (shared with the slash-command popup).
-      const r = await fetch(API+"/commands/dispatch", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({input:"/approval "+mode})});
+      // source of truth (shared with the slash-command popup). Send the active
+      // context (session_id + context_type) so the backend persists the mode
+      // to the right session/chat (per-context approval mode).
+      const r = await fetch(API+"/commands/dispatch", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({input:"/approval "+permMode, session_id:currentId||null, context_type:mode})});
       if (!r.ok) throw new Error("HTTP "+r.status);
       const outcome = await r.json();
-      if (outcome.kind === "error") { flash(outcome.message || "Couldn't switch mode."); loadPermissions(); }
-    } catch(e) { flash("Couldn't switch permission mode."); loadPermissions(); }
-  }, [flash, loadPermissions]);
+      if (outcome.kind === "error") {
+        flash(outcome.message || "Couldn't switch mode.");
+        restorePermissionMode();
+      }
+    } catch(e) {
+      flash("Couldn't switch permission mode.");
+      restorePermissionMode();
+    }
+  }, [flash, restorePermissionMode, currentId, mode]);
 
   const alwaysAllow = async () => {
     if (!pendingApproval) return;
@@ -1083,7 +1591,12 @@ function App() {
   const resolveApproval = async (decision, reason) => {
     if (!pendingApproval) return;
     const aid = pendingApproval.approval_id;
-    setPendingApproval(null);
+    const key = currentKey;
+    setRunsByOwner(prev => {
+      const run = prev[key];
+      if (!run || run.pendingApproval?.approval_id !== aid) return prev;
+      return {...prev, [key]: {...run, pendingApproval:null, status:"streaming"}};
+    });
     setRejecting(false);
     setRejectDraft("");
     try {
@@ -1098,59 +1611,169 @@ function App() {
     try { const d=await api("/sessions"); if (Array.isArray(d)) setSessions(d); } catch (e) { flash("Couldn't reach the gateway."); }
   }, [api, flash]);
 
-  const refreshMessages = useCallback(async (id) => {
-    try { const s=await api("/sessions/"+id); dispatchMsg({type:"set", msgs:Array.isArray(s.messages)?s.messages:[]}); }
-    catch(e){}
-  }, [api]);
+  const loadChats = useCallback(async () => {
+    try { const d=await api("/chats"); if (Array.isArray(d)) setChats(d); } catch (e) { flash("Couldn't load chats."); }
+  }, [api, flash]);
 
-  const startSession = useCallback(() => { setWsInit(null); setShowWorkspace(true); }, []);
+  const refreshMessages = useCallback(async (id, targetMode=mode) => {
+    const base = targetMode === "chat" ? "/chats/" : "/sessions/";
+    try {
+      const item=await api(base+id);
+      if (currentKeyRef.current === ownerKey(targetMode, id)) {
+        dispatchMsg({type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
+      }
+    }
+    catch(e){}
+  }, [api, mode]);
+
+  useEffect(() => {
+    if (!currentId) {
+      taskStatusRef.current = {};
+      return;
+    }
+    let cancelled = false;
+    const pollTasks = async () => {
+      try {
+        const d = await api("/tasks"+taskFilterQuery(mode, currentId));
+        if (cancelled) return;
+        const list = Array.isArray(d) ? d : [];
+        if (showTasks) setTasks(list);
+
+        const prev = taskStatusRef.current || {};
+        const next = {};
+        let shouldRefreshMessages = false;
+        for (const task of list) {
+          const tid = task.task_id;
+          const status = task.status || "waiting";
+          next[tid] = status;
+          const old = prev[tid];
+          if (!old || old === status) continue;
+          if (status === "queued") {
+            showNotice(`Task queued: ${task.name}`);
+          } else if (status === "running") {
+            showNotice(`Task started: ${task.name}`);
+          } else if (status === "completed") {
+            showNotice(`Task completed: ${task.name}`);
+            shouldRefreshMessages = true;
+          } else if (status === "failed") {
+            flash(`Task failed: ${task.name}`);
+            shouldRefreshMessages = true;
+          }
+        }
+        taskStatusRef.current = next;
+
+        if (shouldRefreshMessages) {
+          if (!loading && !streaming && !pendingApproval) {
+            await refreshMessages(currentId, mode);
+            if (mode === "chat") await loadChats();
+            else await loadSessions();
+          } else {
+            taskRefreshPendingRef.current = true;
+          }
+        }
+      } catch (e) {
+        /* task polling is a convenience layer; keep the chat UI quiet on loss */
+      }
+    };
+    pollTasks();
+    const id = setInterval(pollTasks, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [
+    api, currentId, mode, showTasks, loading, streaming, pendingApproval,
+    refreshMessages, loadChats, loadSessions, showNotice, flash,
+  ]);
+
+  useEffect(() => {
+    if (!taskRefreshPendingRef.current || loading || streaming || pendingApproval || !currentId) return;
+    taskRefreshPendingRef.current = false;
+    refreshMessages(currentId, mode);
+    if (mode === "chat") loadChats();
+    else loadSessions();
+  }, [loading, streaming, pendingApproval, currentId, mode, refreshMessages, loadChats, loadSessions]);
+
+  const startContext = useCallback(() => {
+    if (mode === "chat") setShowNewChat(true);
+    else { setWsInit(null); setShowWorkspace(true); }
+  }, [mode]);
 
   const onSessionCreated = async (s) => {
     setSessions(p => [...p, s]);
-    await switchSession(s.session_id);
-    if (pendingSkill && taRef.current) {
-      taRef.current.value = "Use the "+pendingSkill+" skill to help me: ";
-      setHasText(true);
-      taRef.current.focus();
-    }
-    setPendingSkill(null);
+    await switchContext(s.session_id, "session");
   };
 
-  const switchSession = async (id) => {
+  const switchContext = async (id, targetMode=mode) => {
     setCtxMenu(null);
-    if (id === currentId) return;
+    if (id === currentByMode[targetMode] && targetMode === mode) return;
+    const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     // Defer setCurrentId until the session validates; a 404 (typo / stale id)
     // must leave the UI on the previous session, not a phantom one.
     try {
-      const s = await api("/sessions/"+id);
+      const item = await api(base+id);
       setPreviewAtt(null);
-      setCurrentId(id);
-      dispatchMsg({type:"set", msgs:Array.isArray(s.messages)?s.messages:[]});
-      loadAttachments(id);
-    } catch(e) { flash("Couldn't load this session."); }
+      setModeState(targetMode);
+      localStorage.setItem("sjtuclaw-context-mode", targetMode);
+      setCurrentByMode(prev => ({...prev, [targetMode]: id}));
+      setPermMode(item.approval_mode || "ask");
+      setRejecting(false);
+      setRejectDraft("");
+      dispatchMsg({type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
+      loadAttachments(id, targetMode);
+    } catch(e) { flash(`Couldn't load this ${targetMode}.`); }
   };
 
-  const renameSession = async (sid, newName) => {
+  const changeContextMode = async (targetMode) => {
+    if (targetMode === mode) return;
+    setShowTasks(false);
+    setPreviewAtt(null);
+    setAttachments([]);
+    setModeState(targetMode);
+    localStorage.setItem("sjtuclaw-context-mode", targetMode);
+    const items = targetMode === "chat" ? chats : sessions;
+    let id = currentByMode[targetMode];
+    if (!id && items.length) {
+      const last = items.slice().sort(
+        (a,b) => String(b.updated_at||"").localeCompare(String(a.updated_at||"")),
+      )[0];
+      id = contextId(last, targetMode);
+    }
+    if (id) await switchContext(id, targetMode);
+    else {
+      setPermMode("ask");
+      setRejecting(false);
+      setRejectDraft("");
+      dispatchMsg({type:"set", msgs:[]});
+    }
+  };
+
+  const renameContext = async (ownerId, newName, targetMode=mode) => {
+    const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     try {
-      await api("/sessions/"+sid, { method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify({title:newName}) });
-      setSessions(p => p.map(s => s.session_id===sid ? {...s, title:newName} : s));
+      await api(base+ownerId, { method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify({title:newName}) });
+      if (targetMode === "chat") setChats(p => p.map(c => c.chat_id===ownerId ? {...c, title:newName} : c));
+      else setSessions(p => p.map(s => s.session_id===ownerId ? {...s, title:newName} : s));
       setCtxMenu(null);
     } catch(e) { flash("Couldn't rename. The name might be taken."); }
   };
 
-  const deleteSession = async (sid, ev) => {
+  const deleteContext = async (ownerId, targetMode=mode, ev) => {
     ev && ev.stopPropagation();
     setCtxMenu(null);
+    const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     try {
-      await api("/sessions/"+sid, { method:"DELETE" });
-      setSessions(p => p.filter(s => s.session_id!==sid));
-      if (currentId===sid) {
-        setCurrentId("");
+      await api(base+ownerId, { method:"DELETE" });
+      if (targetMode === "chat") setChats(p => p.filter(c => c.chat_id!==ownerId));
+      else setSessions(p => p.filter(s => s.session_id!==ownerId));
+      if (currentByMode[targetMode]===ownerId) {
+        setCurrentByMode(prev => ({...prev, [targetMode]:""}));
         setPreviewAtt(null);
         setAttachments([]);
+        setPermMode("ask");
         dispatchMsg({type:"set", msgs:[]});
       }
-    } catch(e) { flash("Couldn't delete that session."); }
+    } catch(e) { flash(`Couldn't delete that ${targetMode}.`); }
   };
 
   /* ── Session creation (shared by the dialog and /session new) ─────── */
@@ -1163,9 +1786,20 @@ function App() {
     return s;
   };
 
+  const createChat = async (title) => {
+    const r = await fetch(API+"/chats", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({title: title || "New Chat"})});
+    if (!r.ok) throw new Error("HTTP "+r.status);
+    const chat = await r.json();
+    setChats(p => [...p, chat]);
+    await switchContext(chat.chat_id, "chat");
+    return chat;
+  };
+
   /* ── Slash commands (Runtime-owned: complete + dispatch via Gateway) ── */
   const scheduleComplete = (v) => {
     if (cmdTimer.current) clearTimeout(cmdTimer.current);
+    if (mode === "chat") { setCmd({open:false, items:[], replaceFrom:0, selected:0}); return; }
     if (!v.startsWith("/")) { setCmd({open:false, items:[], replaceFrom:0, selected:0}); return; }
     cmdTimer.current = setTimeout(() => doComplete(v), 120);
   };
@@ -1191,6 +1825,11 @@ function App() {
     if (taRef.current) taRef.current.focus();
   };
   const dispatchSlashCommand = async (text) => {
+    const commandName = text.trim().split(/\s+/, 1)[0].toLowerCase();
+    if (mode === "chat" && commandName !== "/compact") {
+      flash("Only /compact is available in Chat; other slash commands and skills require a Session.");
+      return;
+    }
     if (dispatchingRef.current) return;
     dispatchingRef.current = true;
     // Clear synchronously (like send) so a second Enter during the await reads
@@ -1203,7 +1842,11 @@ function App() {
       const sid = currentId || null;
       let outcome;
       try {
-        const r = await fetch(API+"/commands/dispatch", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({input:text, session_id:sid})});
+        const r = await fetch(API+"/commands/dispatch", {
+          method:"POST",
+          headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({input:text, session_id:sid, context_type:mode}),
+        });
         if (!r.ok) throw new Error("HTTP "+r.status);
         outcome = await r.json();
       } catch(e) { flash("Couldn't reach the command service."); restore(); return; }
@@ -1216,19 +1859,20 @@ function App() {
         if (ik === "list_sessions") {
           await loadSessions();
         } else if (ik === "switch_session") {
-          setCurrentId(r.session_id); await refreshMessages(r.session_id);
+          await switchContext(r.session_id, "session");
         } else if (ik === "rename_session") {
           await loadSessions();
         } else if (ik === "delete_session") {
           await loadSessions();
-          if (r.session_id === currentId) {
-            setCurrentId("");
+          if (r.session_id === currentByMode.session) {
+            setCurrentByMode(prev => ({...prev, session:""}));
             setPreviewAtt(null);
             setAttachments([]);
+            setPermMode("ask");
             dispatchMsg({type:"set", msgs:[]});
           }
         } else {
-          if (currentId) loadAttachments(currentId);  // /file etc. -> refresh chips
+          if (currentId) loadAttachments(currentId, mode);  // /file etc. -> refresh chips
         }
         dispatchMsg({type:"add-cmd", result: r});
       } else if (outcome.kind === "intent" && outcome.intent) {
@@ -1268,12 +1912,12 @@ function App() {
     const v = taRef.current ? taRef.current.value : "";
     if (!v.trim()) return;
     if (loading || dispatchingRef.current) return;  // don't dispatch/send while a chat stream or command dispatch is active
-    if (v.trim().startsWith("/")) dispatchSlashCommand(v);
+    if (v.trim().startsWith("/") && mode === "session") dispatchSlashCommand(v);
     else send(v);
   };
 
-  const loadAttachments = async (id) => {
-    try { const d=await api("/attachments?session_id="+id); if (Array.isArray(d)) setAttachments(d); } catch(e) { setAttachments([]); }
+  const loadAttachments = async (id, targetMode=mode) => {
+    try { const d=await api("/attachments?"+ownerQuery(targetMode, id)); if (Array.isArray(d)) setAttachments(d); } catch(e) { setAttachments([]); }
   };
 
   /* ── Upload (click + drag-drop) ───────────────────────────────── */
@@ -1298,10 +1942,10 @@ function App() {
       } else { flash("Upload failed."); setUploading(0); }
     };
     xhr.onerror = () => { flash("Upload failed."); setUploading(0); };
-    xhr.open("POST", API+"/attachments?session_id="+currentId+"&source="+encodeURIComponent(source||"web_upload"));
+    xhr.open("POST", API+"/attachments?"+ownerQuery(mode, currentId)+"&source="+encodeURIComponent(source||"web_upload"));
     xhr.send(fd);
     if (taRef.current) taRef.current.focus();
-  }, [currentId, flash]);
+  }, [currentId, flash, mode]);
 
   const onFileInput = (e) => { const f = e.target.files[0]; if (f) uploadFile(f, "web_upload"); e.target.value=""; };
 
@@ -1345,22 +1989,32 @@ function App() {
     try {
       await fetch(API+"/chat/abort", {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({session_id:currentId}),
+        body:JSON.stringify(mode === "chat"
+          ? {chat_id:currentId, context_type:"chat"}
+          : {session_id:currentId, context_type:"session"}),
       });
     } catch(e) { /* fire-and-forget; the stream will end on its own */ }
-  }, [currentId, loading, streaming, pendingApproval]);
+  }, [currentId, loading, streaming, pendingApproval, mode]);
 
   /* ── Streaming send ────────────────────────────────────────────── */
   const send = async (text, skillName) => {
-    if (!text || !text.trim() || loading) return;
-    if (!currentId) { flash("Create a session first (or use /session new)."); return; }
+    if (!text || !text.trim()) return;
+    const runMode = mode;
+    const runOwnerId = currentId;
+    const runKey = ownerKey(runMode, runOwnerId);
+    if (!runOwnerId) { flash(`Create a ${runMode} first.`); return; }
+    if (runsByOwner[runKey]) return;
     const body = text.trim();
+    const isViewingRun = () => currentKeyRef.current === runKey;
     dispatchMsg({type:"add", msg:{type:"user", content:body}});
     dispatchMsg({type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
     if (taRef.current) { taRef.current.value = ""; }
-    setHasText(false); setLoading(true); setStreaming(true);
+    setHasText(false);
+    setOwnerRun(runKey, {status:"streaming", mode:runMode, ownerId:runOwnerId, pendingApproval:null, startedAt:Date.now()});
     try {
-      const reqBody = {session_id:currentId, message:body, stream:true};
+      const reqBody = runMode === "chat"
+        ? {chat_id:runOwnerId, context_type:"chat", message:body, stream:true}
+        : {session_id:runOwnerId, context_type:"session", message:body, stream:true};
       if (skillName) reqBody.skill = skillName;
       const resp = await fetch(API+"/chat/stream", {
         method:"POST", headers:{"Content-Type":"application/json"},
@@ -1370,32 +2024,45 @@ function App() {
       const reader = resp.body.getReader();
       for await (const ev of parseSSE(reader)) {
         if (ev.type === "text") {
-          dispatchMsg({type:"widen", text:ev.text});
+          if (isViewingRun()) dispatchMsg({type:"widen", text:ev.text});
         } else if (ev.type === "tool_call") {
-          dispatchMsg({type:"add-tool", tool_name:ev.tool_name, arguments:ev.arguments});
+          if (isViewingRun()) dispatchMsg({type:"add-tool", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, arguments:ev.arguments});
         } else if (ev.type === "tool_result") {
-          dispatchMsg({type:"add-result", tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
+          if (isViewingRun()) dispatchMsg({type:"add-result", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
         } else if (ev.type === "done") {
           /* streaming complete */
         } else if (ev.type === "image") {
-          dispatchMsg({type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
-          setAttachments(a => [...a, {attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type, size:0}]);
+          if (isViewingRun()) {
+            dispatchMsg({type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
+            setAttachments(a => [...a, {attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type, size:0}]);
+          }
         } else if (ev.type === "error") {
-          dispatchMsg({type:"add-error", content:ev.detail});
+          if (isViewingRun()) dispatchMsg({type:"add-error", content:ev.detail});
+          else flash(`Background ${runMode} failed: ${ev.detail || "unknown error"}`);
+        } else if (ev.type === "status" && String(ev.status||"").startsWith("Compacted")) {
+          if (isViewingRun()) showNotice(ev.status);
         } else if (ev.type === "approval_required") {
-          setPendingApproval({approval_id: ev.approval_id, tool_name: ev.tool_name, arguments: ev.arguments, risk_hint: ev.risk_hint || ""});
+          setOwnerRun(runKey, {
+            status:"approval",
+            mode:runMode,
+            ownerId:runOwnerId,
+            pendingApproval:{approval_id: ev.approval_id, tool_name: ev.tool_name, arguments: ev.arguments, risk_hint: ev.risk_hint || ""},
+          });
         } else if (ev.type === "approval_auto_approved") {
           const label = ev.tool_name === "select_skill"
             ? `skill '${(ev.arguments||{}).skill_name||"?"}'`
             : ev.tool_name;
-          showNotice(`✓ Auto-approved ${label} — ${ev.reason||"by rule/mode"}`);
+          if (isViewingRun()) showNotice(`✓ Auto-approved ${label} — ${ev.reason||"by rule/mode"}`);
         }
       }
-      await loadSessions();
+      if (runMode === "chat") await loadChats();
+      else await loadSessions();
     } catch(er) {
-      dispatchMsg({type:"add-error", content:"Couldn't reach the agent. "+er.message});
+      if (isViewingRun()) dispatchMsg({type:"add-error", content:"Couldn't reach the agent. "+er.message});
+      else flash(`Background ${runMode} failed: ${er.message}`);
     } finally {
-      setLoading(false); setStreaming(false);
+      clearOwnerRun(runKey);
+      if (isViewingRun()) await refreshMessages(runOwnerId, runMode);
     }
   };
 
@@ -1441,19 +2108,16 @@ function App() {
     }
   };
 
-  const pickSkill = async (name) => {
-    if (!currentId) { setPendingSkill(name); setWsInit(null); setShowWorkspace(true); return; }
-    if (taRef.current) { taRef.current.value = "Use the "+name+" skill to help me: "; setHasText(true); taRef.current.focus(); }
-  };
-
-  const showCtx = (sid, ev) => {
+  const showCtx = (ownerId, targetMode, ev) => {
     ev.stopPropagation();
-    setCtxMenu({ sessionId: sid, x: ev.clientX, y: ev.clientY });
+    setCtxMenu({ ownerId, mode:targetMode, x:ev.clientX, y:ev.clientY });
   };
 
-  const cur = sessions.find(s => s.session_id===currentId) || null;
+  const activeItems = mode === "chat" ? chats : sessions;
+  const cur = activeItems.find(item => contextId(item, mode)===currentId) || null;
   const empty = messages.length===0 && !loading;
   const previewableAttachments = attachments.filter(isNativePreview);
+  const schedulePreview = taskPreview(taskDraft);
   const isComposing = (e) => { if (e.type==="compositionstart") composingRef.current=true; else if (e.type==="compositionend") composingRef.current=false; };
 
   return (
@@ -1464,50 +2128,76 @@ function App() {
             <span className="brand-symbol" aria-hidden="true">
               <svg viewBox="0 0 32 32" fill="none"><path d="M8 8.5 15.5 16 8 23.5M24 8.5 16.5 16l7.5 7.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/><circle cx="16" cy="16" r="2.6" fill="currentColor"/></svg>
             </span>
-            <span className="brand-copy"><strong>SJTUClaw</strong><small>Agent workspace</small></span>
+            <span className="brand-copy"><strong>SJTUClaw</strong><small>{mode === "chat" ? "Conversation layer" : "Agent workspace"}</small></span>
           </span>
+        </div>
+        <div className="mode-switch" role="tablist" aria-label="Conversation mode">
+          <button role="tab" aria-selected={mode==="chat"} className={mode==="chat"?"active":""}
+            onClick={()=>changeContextMode("chat")}><span>Chat</span><small>Zero workspace</small></button>
+          <button role="tab" aria-selected={mode==="session"} className={mode==="session"?"active":""}
+            onClick={()=>changeContextMode("session")}><span>Session</span><small>Project tools</small></button>
         </div>
         <div className="side-top">
           <button className="side-btn settings" onClick={() => setShowSettings(true)}>Settings</button>
-          <button className="side-btn new-sess" onClick={startSession}>Start a Session</button>
+          <button className={"side-btn new-sess "+(mode==="chat"?"new-chat":"")} onClick={startContext}>
+            Start a {mode === "chat" ? "Chat" : "Session"}
+          </button>
         </div>
-        <div className="drawer-label">Sessions</div>
+        <div className="drawer-label">{mode === "chat" ? "Chats" : "Sessions"} <span>{activeItems.length}</span></div>
         <div className="session-list">
-          {sessions.map(s => {
-            const wsName = s.workspace ? (s.workspace.split("/").filter(Boolean).pop() || s.workspace) : "";
+          {activeItems.map(item => {
+            const ownerId = contextId(item, mode);
+            const wsName = item.workspace ? (item.workspace.split("/").filter(Boolean).pop() || item.workspace) : "";
+            const ownerRun = runsByOwner[ownerKey(mode, ownerId)];
+            const runKind = ownerRun?.pendingApproval ? "approval" : ownerRun ? "running" : "";
             return (
-            <div key={s.session_id} className={"session"+(s.session_id===currentId?" active":"")} onClick={()=>switchSession(s.session_id)} title={s.workspace||""}>
+            <div key={ownerId} className={"session context-item "+mode+(ownerId===currentId?" active":"")}
+              onClick={()=>switchContext(ownerId, mode)} title={item.workspace||item.title}>
               <div className="session-meta">
-                <span className="session-title">{s.title}</span>
-                {wsName && <span className="session-ws">📁 {wsName}</span>}
+                <span className="session-title">{item.title}</span>
+                {mode === "chat"
+                  ? <span className="session-ws chat-capability">◌ Shuiyuan · attachments</span>
+                  : wsName && <span className="session-ws">📁 {wsName}</span>}
               </div>
-              <span className="session-id">{short(s.session_id)}</span>
-              <button className="more-btn" onClick={(e)=>{e.stopPropagation(); showCtx(s.session_id,e);}} title="More">⋯</button>
+              {ownerRun && <span className={"run-badge "+runKind}>{runKind === "approval" ? "Approval" : "Running"}</span>}
+              <span className="session-id">{short(ownerId)}</span>
+              <button className="more-btn" onClick={(e)=>showCtx(ownerId,mode,e)} title="More">⋯</button>
             </div>
             );
           })}
-          {sessions.length===0 && <div style={{padding:"8px 12px",fontSize:"12px",color:"var(--muted-2)"}}>No sessions yet.</div>}
+          {activeItems.length===0 && <div className="context-empty">No {mode === "chat" ? "chats" : "sessions"} yet.</div>}
         </div>
       </aside>
 
       {/* context menu */}
       {ctxMenu && (
         <div ref={menuRef} className="ctx-menu" style={{left:ctxMenu.x+"px",top:ctxMenu.y+"px"}}>
-          <button className="ctx-item" onClick={()=>{setCtxMenu(null); setRenameTarget(sessions.find(s=>s.session_id===ctxMenu.sessionId)||null);}}>Rename</button>
-          <button className="ctx-item danger" onClick={()=>deleteSession(ctxMenu.sessionId)}>Delete</button>
+          <button className="ctx-item" onClick={()=>{
+            const source = ctxMenu.mode === "chat" ? chats : sessions;
+            setCtxMenu(null);
+            setRenameTarget({item:source.find(x=>contextId(x,ctxMenu.mode)===ctxMenu.ownerId)||null, mode:ctxMenu.mode});
+          }}>Rename</button>
+          <button className="ctx-item danger" onClick={()=>deleteContext(ctxMenu.ownerId,ctxMenu.mode)}>Delete</button>
         </div>
       )}
-      {renameTarget && <RenameDialog session={renameTarget} onRename={renameSession} onClose={()=>setRenameTarget(null)}/>}
+      {renameTarget && renameTarget.item && <RenameDialog item={renameTarget.item} mode={renameTarget.mode}
+        onRename={(id,name)=>renameContext(id,name,renameTarget.mode)} onClose={()=>setRenameTarget(null)}/>}
+      {showNewChat && <NewChatDialog onCreate={createChat} onClose={()=>setShowNewChat(false)}/>}
       {showSettings && <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}/>}
       {showWorkspace && <WorkspaceDialog
-        onClose={()=>{setShowWorkspace(false); setWsInit(null); setPendingSkill(null);}}
+        onClose={()=>{setShowWorkspace(false); setWsInit(null);}}
         createSession={createSession}
         initialPath={wsInit ? wsInit.path : ""}
         initialTitle={wsInit ? wsInit.name : ""}/>}
 
       <main className="main" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPaste={onPaste}>
         <div className="topbar">
-          <div className="topbar-title">{cur ? cur.title : <span className="muted">No session selected</span>}</div>
+          <div className="topbar-title">{cur ? cur.title : <span className="muted">No {mode} selected</span>}</div>
+          <div className={"context-badge "+mode}>
+            <span className="context-badge-dot"></span>
+            <span>{mode === "chat" ? "Conversation" : "Workspace"}</span>
+            <small>{mode === "chat" ? "Shuiyuan + attachments" : "Full agent tools"}</small>
+          </div>
           {cur && cur.workspace && <div className="topbar-ws" title={cur.workspace}><span className="ws-glyph">📁</span><span className="ws-path">{cur.workspace}</span></div>}
           {previewableAttachments.length > 0 && (
             <button className={"files-btn"+(previewAtt?" active":"")} type="button"
@@ -1527,7 +2217,7 @@ function App() {
           </button>
           <div className={"status"+(loading?" working":"")+(toast?" error":"")}>
             <span className="status-dot"></span>
-            {streaming?"streaming":loading?"working":toast?"error":"idle"}
+            {pendingApproval?"approval":streaming?"streaming":loading?"working":toast?"error":"idle"}
           </div>
           <select className="perm-mode" value={permMode} onChange={e=>changeMode(e.target.value)}
                   title="Permission mode: how write/shell tools are approved">
@@ -1541,20 +2231,21 @@ function App() {
         </div>
         <div className={"workspace-stage"+(previewAtt?" has-preview":"")}>
           <div className="conversation" ref={convRef}>
-            <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; they will be stored in the session</div>
-            {!currentId ? <Hero onPick={pickSkill}/> : empty ? <div className="empty-mini">Send a message to start working with the agent.</div> : (
+            <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; stored only in this {mode}</div>
+            {!currentId && empty ? (mode === "chat" ? <ChatHero/> : <Hero onStart={startContext}/>) : empty ? <div className="empty-mini">{mode === "chat" ? "Start a conversation. Project files and shell stay out of reach." : "Send a message to start working with the agent."}</div> : (
               <>
-                {messages.filter(m => m && m.type).map((m,i) => {
-                  const isLast = i===messages.length-1;
+                {groupToolRuns(messages.filter(m => m && m.type)).map((m,i,grouped) => {
+                  const isLast = i===grouped.length-1;
                   const s = streaming && isLast && m.type==="assistant";
-                  return <Step key={i} msg={m} streaming={s} sessionId={currentId} onPreviewImage={setPreviewAtt}/>;
+                  if (m.type === "tool_group") return <ToolGroup key={i} group={m}/>;
+                  return <Step key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt}/>;
                 })}
-                {loading && !streaming && <Pending/>}
+                {loading && !streaming && !pendingApproval && <Pending/>}
               </>
             )}
           </div>
           {previewAtt && <AttachmentPreviewPanel att={previewAtt} attachments={attachments}
-            sessionId={currentId} onSelect={setPreviewAtt} onClose={()=>setPreviewAtt(null)}/>}
+            ownerId={currentId} ownerType={mode} onSelect={setPreviewAtt} onClose={()=>setPreviewAtt(null)}/>}
         </div>
         <div className="composer">
           {cmd.open && cmd.items.length>0 && (
@@ -1565,7 +2256,9 @@ function App() {
             <textarea ref={taRef} defaultValue=""
                       onChange={e => { setHasText(e.target.value.trim().length > 0); scheduleComplete(e.target.value); }}
                       onKeyDown={onKey} onCompositionStart={isComposing} onCompositionEnd={isComposing}
-                      placeholder={currentId?"Describe what you need done…  ·  type / for commands":"Type / for commands (e.g. /session new)"}
+                      placeholder={currentId
+                        ? (mode === "chat" ? "Write a message… attachments and Shuiyuan are available" : "Describe what you need done…  ·  type / for commands")
+                        : (mode === "chat" ? "Start a Chat to begin a workspace-free conversation" : "Type / for commands (e.g. /session new)")}
                       rows={1}/>
             <label className="attach-btn" title="Attach a file">
               <span>📎</span>
@@ -1578,7 +2271,9 @@ function App() {
               {loading||streaming||pendingApproval ? "■" : "↑"}
             </button>
           </div>
-          <div className="composer-hint">type / for commands · tab to complete · enter to send · shift+enter for a new line</div>
+          <div className="composer-hint">{mode === "chat"
+            ? "attachments + Shuiyuan · no workspace · no shell · enter to send"
+            : "type / for commands · tab to complete · enter to send · shift+enter for a new line"}</div>
         </div>
       </main>
       {toast && <div className="toast">{toast}</div>}
@@ -1642,7 +2337,7 @@ function App() {
       )}
       {showTasks && (
         <div className="hist-overlay" onClick={()=>setShowTasks(false)}>
-          <div className="hist-panel" onClick={e=>e.stopPropagation()}>
+          <div className="hist-panel tasks-panel" onClick={e=>e.stopPropagation()}>
             <div className="hist-head">
               <span>Scheduled tasks</span>
               <button className="hist-refresh" onClick={openTasks} title="Refresh">↻</button>
@@ -1651,21 +2346,144 @@ function App() {
             <div className="hist-list">
               {/* Create form */}
               <div className="task-create">
-                <input className="task-input" placeholder="Task name" value={taskDraft.name}
-                  onChange={e=>setTaskDraft(d=>({...d, name:e.target.value}))} />
-                <input className="task-input" placeholder="Prompt (what claw should do)" value={taskDraft.prompt}
-                  onChange={e=>setTaskDraft(d=>({...d, prompt:e.target.value}))} />
-                <div className="task-sched-row">
-                  <select className="task-kind" value={taskDraft.kind} onChange={e=>setTaskDraft(d=>({...d, kind:e.target.value}))}>
-                    <option value="cron">cron (recurring)</option>
-                    <option value="once">run_at (one-shot)</option>
-                  </select>
-                  <input className="task-input task-sched" value={taskDraft.schedule}
-                    placeholder={taskDraft.kind==="cron" ? "*/5 * * * *" : "2026-12-25T09:00:00+08:00"}
-                    onChange={e=>setTaskDraft(d=>({...d, schedule:e.target.value}))} />
+                <div className="task-create-inner">
+                  <div className="task-create-top">
+                    <div>
+                      <div className="task-kicker">Schedule composer</div>
+                      <div className="task-title">Create a timed run</div>
+                    </div>
+                    <div className="task-toggle" role="tablist" aria-label="Task schedule kind">
+                      <button type="button" className={taskDraft.kind==="once"?"active":""}
+                        onClick={()=>setTaskDraft(d=>({...d, kind:"once"}))}>One-shot</button>
+                      <button type="button" className={taskDraft.kind==="recurring"?"active":""}
+                        onClick={()=>setTaskDraft(d=>({...d, kind:"recurring"}))}>Recurring</button>
+                    </div>
+                  </div>
+                  <div className="task-fields">
+                    <label className="task-field wide">
+                      <span>Task name</span>
+                      <input className="task-input" placeholder="Morning Canvas digest" value={taskDraft.name}
+                        onChange={e=>setTaskDraft(d=>({...d, name:e.target.value}))} />
+                    </label>
+                    <label className="task-field wide">
+                      <span>Prompt</span>
+                      <input className="task-input" placeholder="What should claw do when this fires?" value={taskDraft.prompt}
+                        onChange={e=>setTaskDraft(d=>({...d, prompt:e.target.value}))} />
+                    </label>
+                  </div>
+                  {taskDraft.kind === "once" ? (
+                    <div className="task-once">
+                      <div className="task-grid two">
+                        <label className="task-field">
+                          <span>Date</span>
+                          <input className="task-input" type="date" value={taskDraft.once_date}
+                            onChange={e=>setTaskDraft(d=>({...d, once_date:e.target.value}))} />
+                        </label>
+                        <label className="task-field">
+                          <span>Time</span>
+                          <input className="task-input" type="time" value={taskDraft.once_time}
+                            onChange={e=>setTaskDraft(d=>({...d, once_time:e.target.value}))} />
+                        </label>
+                      </div>
+                      <div className="task-quick">
+                        {[
+                          ["hour", "In 1 hour"],
+                          ["today", "Later today"],
+                          ["tonight", "Tonight"],
+                          ["tomorrow", "Tomorrow 09:00"],
+                        ].map(([preset, label]) => (
+                          <button type="button" key={preset} onClick={()=>setTaskDraft(d=>({...d, ...presetOnceTime(preset)}))}>{label}</button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="task-recurring">
+                      <div className="task-grid two">
+                        <label className="task-field">
+                          <span>Repeat</span>
+                          <select className="task-kind" value={taskDraft.repeat_mode}
+                            onChange={e=>setTaskDraft(d=>({...d, repeat_mode:e.target.value}))}>
+                            <option value="minutes">Every N minutes</option>
+                            <option value="hours">Every N hours</option>
+                            <option value="daily">Daily</option>
+                            <option value="weekdays">Weekdays</option>
+                            <option value="weekly">Weekly</option>
+                            <option value="monthly">Monthly</option>
+                            <option value="advanced">Advanced cron</option>
+                          </select>
+                        </label>
+                        {(taskDraft.repeat_mode === "minutes" || taskDraft.repeat_mode === "hours") && (
+                          <label className="task-field">
+                            <span>Every</span>
+                            <input className="task-input" type="number" min="1"
+                              max={taskDraft.repeat_mode === "minutes" ? "59" : "23"}
+                              value={taskDraft.interval}
+                              onChange={e=>setTaskDraft(d=>({...d, interval:e.target.value}))} />
+                          </label>
+                        )}
+                        {(taskDraft.repeat_mode === "daily" || taskDraft.repeat_mode === "weekdays") && (
+                          <label className="task-field">
+                            <span>At</span>
+                            <input className="task-input" type="time" value={taskDraft.daily_time}
+                              onChange={e=>setTaskDraft(d=>({...d, daily_time:e.target.value}))} />
+                          </label>
+                        )}
+                        {taskDraft.repeat_mode === "monthly" && (
+                          <>
+                            <label className="task-field">
+                              <span>Day</span>
+                              <input className="task-input" type="number" min="1" max="31" value={taskDraft.monthly_day}
+                                onChange={e=>setTaskDraft(d=>({...d, monthly_day:e.target.value}))} />
+                            </label>
+                            <label className="task-field">
+                              <span>At</span>
+                              <input className="task-input" type="time" value={taskDraft.monthly_time}
+                                onChange={e=>setTaskDraft(d=>({...d, monthly_time:e.target.value}))} />
+                            </label>
+                          </>
+                        )}
+                        {taskDraft.repeat_mode === "advanced" && (
+                          <label className="task-field">
+                            <span>Cron</span>
+                            <input className="task-input" placeholder="*/15 * * * *" value={taskDraft.advanced_cron}
+                              onChange={e=>setTaskDraft(d=>({...d, advanced_cron:e.target.value}))} />
+                          </label>
+                        )}
+                      </div>
+                      {taskDraft.repeat_mode === "weekly" && (
+                        <>
+                          <div className="task-weekdays">
+                            {WEEKDAYS.map(day => {
+                              const active = taskDraft.weekly_days.includes(day.value);
+                              return <button type="button" key={day.value} className={active?"active":""}
+                                onClick={()=>setTaskDraft(d=>{
+                                  const curDays = Array.isArray(d.weekly_days) ? d.weekly_days : [];
+                                  const next = curDays.includes(day.value)
+                                    ? curDays.filter(v=>v!==day.value)
+                                    : [...curDays, day.value];
+                                  return {...d, weekly_days:next};
+                                })}>{day.short}</button>;
+                            })}
+                          </div>
+                          <label className="task-field compact">
+                            <span>At</span>
+                            <input className="task-input" type="time" value={taskDraft.weekly_time}
+                              onChange={e=>setTaskDraft(d=>({...d, weekly_time:e.target.value}))} />
+                          </label>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  <div className={"task-preview"+(schedulePreview.error?" error":"")+(schedulePreview.muted?" muted":"")}>
+                    <span className="task-preview-dot"></span>
+                    <span>{schedulePreview.text}</span>
+                  </div>
+                  <button className="task-create-btn" onClick={createTask}
+                          disabled={!currentId}>
+                    <span>Add task{!currentId ? " (choose a context)" : ""}</span>
+                    <i aria-hidden="true">+</i>
+                  </button>
                 </div>
-                <button className="task-create-btn" onClick={createTask}
-                        disabled={!currentId}>+ Add task{!currentId ? " (need a session)" : ""}</button>
               </div>
               {/* Task list */}
               {tasks.length === 0 && <div className="hist-empty">No scheduled tasks yet.</div>}
@@ -1676,10 +2494,10 @@ function App() {
                     <span className={"hist-status st-"+(t.status||"waiting")}>{t.status}</span>
                   </div>
                   <div className="hist-meta">
-                    {t.one_shot ? "one-shot" : "cron"} · {t.cron_expression || t.run_at}
-                    {t.next_run_at && " · next: "+fmtTime(t.next_run_at)}
+                    {describeTaskSchedule(t)}
+                    {t.next_run_at && " · next: "+fmtTaskTime(t.next_run_at)}
                   </div>
-                  <div className="hist-meta">session: {String(t.session_id||"").slice(0,8)} · {t.prompt}</div>
+                  <div className="hist-meta">{t.owner_type === "chat" ? "chat" : "session"}: {String(t.owner_id || t.session_id || "").slice(0,8)} · {t.prompt}</div>
                   <div className="task-actions">
                     <button className="task-mini" onClick={()=>triggerTaskNow(t.task_id)}>Run now</button>
                     <button className="task-mini" onClick={()=>toggleTaskRuns(t.task_id)}>{taskRuns[t.task_id] ? "Hide runs" : "Runs"}</button>

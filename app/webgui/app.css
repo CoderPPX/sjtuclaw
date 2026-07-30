@@ -336,6 +336,72 @@ button:active {
   color: var(--text-faint);
 }
 
+.mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin: 0 12px 10px;
+  padding: 5px;
+  border-radius: 20px;
+  background: var(--shell);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 0 0 5px color-mix(in srgb, var(--shell) 65%, transparent);
+}
+
+.mode-switch button {
+  display: flex;
+  min-width: 0;
+  min-height: 50px;
+  padding: 9px 11px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  border-radius: 15px;
+  color: var(--text-faint);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color 520ms var(--motion),
+    background-color 520ms var(--motion),
+    transform 520ms var(--motion),
+    box-shadow 520ms var(--motion);
+}
+
+.mode-switch button span {
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+}
+
+.mode-switch button small {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 7.5px;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+
+.mode-switch button:hover:not(:disabled) {
+  color: var(--text-soft);
+  transform: translateY(-1px);
+}
+
+.mode-switch button.active {
+  color: var(--text);
+  background: var(--surface-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 9px 22px rgba(0, 0, 0, .09);
+}
+
+.mode-switch button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
 .side-top {
   margin: 0 12px;
   padding: 7px;
@@ -403,7 +469,30 @@ button:active {
   transform: translateY(-1px);
 }
 
+.side-btn.new-sess.new-chat {
+  color: var(--text);
+  background:
+    linear-gradient(135deg, var(--accent-soft), transparent 68%),
+    var(--surface-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    inset 0 1px 0 rgba(255, 255, 255, .10);
+}
+
+.side-btn.new-sess.new-chat::before {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.side-btn.new-sess.new-chat:hover {
+  color: var(--text);
+  background: var(--surface-soft);
+}
+
 .drawer-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin: 0;
   padding: 23px 22px 9px;
   font-size: 8.5px;
@@ -412,11 +501,26 @@ button:active {
   color: var(--text-faint);
 }
 
+.drawer-label span {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  color: var(--text-soft);
+  background: var(--shell);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 8px;
+  letter-spacing: 0;
+}
+
 .session-list {
   padding: 0 12px 18px;
 }
 
 .session {
+  display: flex;
+  align-items: center;
   min-height: 58px;
   margin: 3px 0;
   padding: 10px 36px 10px 14px;
@@ -456,17 +560,69 @@ button:active {
   transform: translateY(-50%) scale(1);
 }
 
+.session.chat.active {
+  background:
+    linear-gradient(112deg, var(--accent-soft), transparent 65%),
+    var(--surface-raised);
+}
+
+.session.chat .chat-capability {
+  color: color-mix(in srgb, var(--accent) 68%, var(--text-faint));
+}
+
+.session-meta {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .session-title,
 .session.active .session-title {
   color: var(--text);
   font-size: 12.5px;
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .session-ws,
 .session-id {
   color: var(--text-faint);
   font-size: 9px;
+}
+
+.run-badge {
+  align-self: flex-start;
+  margin-top: 1px;
+  margin-right: 2px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: color-mix(in srgb, var(--accent) 76%, var(--text));
+  font-size: 8px;
+  font-weight: 650;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.run-badge.approval {
+  border-color: color-mix(in srgb, #f59e0b 34%, transparent);
+  background: color-mix(in srgb, #f59e0b 13%, transparent);
+  color: color-mix(in srgb, #f59e0b 82%, var(--text));
+}
+
+.context-empty {
+  margin: 7px 0;
+  padding: 16px 14px;
+  border-radius: 15px;
+  color: var(--text-faint);
+  background: var(--shell);
+  font-size: 10px;
+  text-align: center;
 }
 
 .session-id {
@@ -515,6 +671,51 @@ button:active {
 
 .topbar-title .muted {
   color: var(--text-faint);
+}
+
+.context-badge {
+  display: grid;
+  grid-template-columns: 7px auto;
+  align-items: center;
+  column-gap: 7px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 15px;
+  color: var(--text-soft);
+  background: var(--shell);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 0 0 4px color-mix(in srgb, var(--shell) 55%, transparent);
+}
+
+.context-badge-dot {
+  grid-row: 1 / 3;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.context-badge > span:not(.context-badge-dot) {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+
+.context-badge small {
+  color: var(--text-faint);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 7px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.context-badge.chat {
+  color: var(--accent);
+  background:
+    linear-gradient(110deg, var(--accent-soft), transparent 75%),
+    var(--shell);
 }
 
 .topbar-ws {
@@ -1013,6 +1214,14 @@ button:active {
   background: var(--accent);
 }
 
+.step-tool_group .node {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: rotate(45deg);
+}
+
 .tool-disclosure {
   width: min(100%, 760px);
   border-radius: 16px;
@@ -1116,6 +1325,169 @@ button:active {
   word-break: break-word;
   overflow: auto;
   animation: disclosureOpen 520ms var(--motion) both;
+}
+
+.tool-chain {
+  width: min(100%, 820px);
+  padding: 6px;
+  border-radius: 25px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--surface-soft) 70%, transparent), transparent),
+    var(--shell);
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--shell) 72%, transparent),
+    inset 0 0 0 1px var(--hairline);
+  overflow: hidden;
+}
+
+.tool-chain.error {
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--danger-soft) 62%, transparent), transparent),
+    var(--shell);
+}
+
+.tool-chain > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 7px 8px 7px 14px;
+  border-radius: 19px;
+  color: var(--text-soft);
+  background: var(--surface-raised);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    inset 0 1px 0 rgba(255, 255, 255, .08);
+  list-style: none;
+  cursor: pointer;
+  transition:
+    color 560ms var(--motion),
+    background-color 560ms var(--motion),
+    transform 560ms var(--motion);
+}
+
+.tool-chain > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-chain > summary:hover {
+  color: var(--text);
+  transform: translateY(-1px);
+}
+
+.tool-chain-called {
+  min-width: 0;
+  color: var(--text);
+  font-family: "IBM Plex Serif", Georgia, serif;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-chain-row-head small {
+  color: var(--text-faint);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 7.5px;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+}
+
+.tool-chain-arrow {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--shell);
+  color: var(--text-faint);
+  transition: transform 560ms var(--motion), color 560ms var(--motion);
+}
+
+.tool-chain[open] .tool-chain-arrow {
+  color: var(--accent);
+  transform: rotate(180deg);
+}
+
+.tool-chain-core {
+  margin-top: 6px;
+  padding: 12px;
+  border-radius: 19px;
+  background: var(--canvas-alt);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    inset 0 1px 0 rgba(255, 255, 255, .06);
+  animation: disclosureOpen 560ms var(--motion) both;
+}
+
+.tool-chain-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 0;
+}
+
+.tool-chain-row + .tool-chain-row {
+  box-shadow: inset 0 1px 0 var(--hairline);
+}
+
+.tool-chain-index {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 8px;
+}
+
+.tool-chain-row.error .tool-chain-index {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.tool-chain-detail {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.tool-chain-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  gap: 12px;
+}
+
+.tool-chain-row-head span {
+  min-width: 0;
+  color: var(--text);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-chain .tool-disclosure {
+  width: 100%;
+  border-radius: 13px;
+}
+
+.tool-chain .tool-disclosure summary {
+  min-height: 38px;
+  padding-block: 6px;
+}
+
+.tool-chain .tool-disclosure pre {
+  max-height: 260px;
 }
 
 .conversation-image {
@@ -1353,105 +1725,342 @@ button:active {
   background: var(--accent);
 }
 
-.hero-skills {
+.session-empty {
+  grid-template-columns: minmax(0, 1.16fr) minmax(310px, .64fr);
+  width: min(1040px, 100%);
+}
+
+.session-hero-copy {
+  max-width: 680px;
+}
+
+.session-hero-actions {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  border-radius: 29px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px 22px;
+  margin-top: 34px;
+  animation: studioRise 980ms var(--motion) 160ms both;
+}
+
+.hero-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 6px 6px 22px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--accent-ink);
+  background: var(--accent);
+  box-shadow:
+    0 0 0 6px var(--accent-soft),
+    0 16px 38px color-mix(in srgb, var(--accent) 18%, transparent);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  cursor: pointer;
+  transition: transform 700ms var(--motion), opacity 700ms var(--motion);
+}
+
+.hero-primary:hover {
+  transform: translateY(-3px);
+}
+
+.hero-primary:active {
+  transform: translateY(0) scale(.98);
+}
+
+.hero-primary-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--accent-ink) 10%, transparent);
+  font-size: 14px;
+  transition: transform 700ms var(--motion);
+}
+
+.hero-primary:hover .hero-primary-icon {
+  transform: translate(2px, -2px) scale(1.05);
+}
+
+.session-hero-note {
+  color: var(--text-faint);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 8px;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+
+.session-signal {
+  padding: 7px;
+  border-radius: 34px;
   background: var(--shell);
   box-shadow:
     inset 0 0 0 1px var(--hairline),
-    0 24px 64px rgba(0, 0, 0, .10);
+    0 28px 74px rgba(0, 0, 0, .11);
+  animation: studioRise 980ms var(--motion) 220ms both;
+}
+
+.session-signal-core {
+  position: relative;
+  display: flex;
+  min-height: 410px;
+  padding: 28px;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: 27px;
+  background:
+    radial-gradient(circle at 50% 37%, var(--accent-soft), transparent 34%),
+    var(--surface-raised);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 9%, transparent);
+  overflow: hidden;
+}
+
+.session-signal-index {
+  position: absolute;
+  top: 25px;
+  left: 27px;
+  color: var(--text-faint);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 8px;
+  letter-spacing: .16em;
+}
+
+.session-signal-orbit {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  width: 174px;
+  height: 174px;
+  border-radius: 50%;
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 0 0 24px var(--shell);
+  transform: translateX(-50%);
+}
+
+.session-signal-orbit::before,
+.session-signal-orbit::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+}
+
+.session-signal-orbit::before {
+  inset: 37px;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent);
+}
+
+.session-signal-orbit::after {
+  inset: 77px;
+  background: var(--accent);
+  box-shadow: 0 0 0 8px var(--accent-soft);
+}
+
+.session-signal-orbit span,
+.session-signal-orbit i {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.session-signal-orbit span {
+  top: 18px;
+  left: 83px;
+  background: var(--accent);
+}
+
+.session-signal-orbit i {
+  right: 18px;
+  bottom: 48px;
+  background: var(--text-faint);
+}
+
+.session-signal-core p {
+  position: relative;
+  margin: 0;
+  color: var(--text);
+  font-family: "IBM Plex Serif", Georgia, serif;
+  font-size: clamp(24px, 2.8vw, 35px);
+  line-height: 1.05;
+  letter-spacing: -.035em;
+}
+
+.session-signal-core p em {
+  display: block;
+  color: var(--accent);
+  font-weight: 400;
+}
+
+.session-signal-status {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  color: var(--text-faint);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 7.5px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.session-signal-status span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.chat-empty {
+  grid-template-columns: minmax(0, 1.12fr) minmax(330px, .78fr);
+}
+
+.chat-hero-copy {
+  max-width: 680px;
+}
+
+.chat-boundary {
+  position: relative;
+  display: flex;
+  min-height: 420px;
+  padding: 32px;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: 31px;
+  background:
+    radial-gradient(circle at 76% 22%, var(--accent-soft), transparent 34%),
+    var(--surface-raised);
+  box-shadow:
+    0 0 0 7px var(--shell),
+    inset 0 0 0 1px var(--hairline),
+    0 30px 72px rgba(0, 0, 0, .12);
+  overflow: hidden;
   animation: studioRise 980ms var(--motion) 190ms both;
 }
 
-.hero-skills-head {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 18px 18px 12px;
-}
-
-.hero-skills-head > span {
-  color: var(--text);
-  font-family: "IBM Plex Serif", Georgia, serif;
-  font-size: 18px;
-}
-
-.hero-skills-head small {
-  color: var(--text-faint);
-  font-size: 10.5px;
-}
-
-.skill-card {
-  display: grid;
-  grid-template-columns: 32px 1fr 38px;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 84px;
-  padding: 13px 13px 13px 17px;
-  border: 0;
-  border-radius: 22px;
-  color: var(--text);
-  background: var(--surface-raised);
+.chat-boundary::after {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border-radius: 24px;
   box-shadow: inset 0 0 0 1px var(--hairline);
-  text-align: left;
-  cursor: pointer;
-  transition: transform 650ms var(--motion), background-color 650ms var(--motion), box-shadow 650ms var(--motion);
+  pointer-events: none;
 }
 
-.skill-card:hover {
-  transform: translateX(-7px);
-  background: var(--surface-soft);
-  box-shadow:
-    inset 0 0 0 1px var(--hairline),
-    0 18px 42px rgba(0, 0, 0, .10);
-}
-
-.sk-index {
+.chat-boundary-index {
+  position: absolute;
+  top: 28px;
+  left: 30px;
   color: var(--text-faint);
   font-family: "IBM Plex Mono", monospace;
-  font-size: 8.5px;
-  letter-spacing: .1em;
+  font-size: 8px;
+  letter-spacing: .16em;
 }
 
-.sk-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 6px;
+.chat-boundary-orbit {
+  position: absolute;
+  top: 62px;
+  right: 38px;
+  width: 154px;
+  height: 154px;
+  border-radius: 50%;
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 0 0 22px var(--shell);
 }
 
-.sk-name {
+.chat-boundary-orbit::before,
+.chat-boundary-orbit::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+}
+
+.chat-boundary-orbit::before {
+  inset: 31px;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.chat-boundary-orbit::after {
+  inset: 67px;
+  background: var(--accent);
+  box-shadow: 0 0 0 7px var(--accent-soft);
+}
+
+.chat-boundary-orbit span,
+.chat-boundary-orbit i {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.chat-boundary-orbit span {
+  top: 17px;
+  left: 74px;
+}
+
+.chat-boundary-orbit i:first-of-type {
+  right: 14px;
+  bottom: 47px;
+}
+
+.chat-boundary-orbit i:last-of-type {
+  left: 22px;
+  bottom: 27px;
+}
+
+.chat-boundary h2 {
+  position: relative;
+  z-index: 1;
+  max-width: 330px;
+  margin: 0;
   color: var(--text);
   font-family: "IBM Plex Serif", Georgia, serif;
-  font-size: 16px;
-  font-weight: 500;
-  letter-spacing: -.015em;
+  font-size: clamp(26px, 3vw, 39px);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -.035em;
 }
 
-.sk-desc {
+.chat-boundary p {
+  position: relative;
+  z-index: 1;
+  max-width: 350px;
+  margin: 17px 0 0;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.chat-boundary-tags {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 25px;
+}
+
+.chat-boundary-tags span {
+  padding: 7px 9px;
+  border-radius: 999px;
   color: var(--text-faint);
-  font-size: 10.5px;
-  line-height: 1.45;
-}
-
-.sk-arrow {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  color: var(--accent-ink);
-  background: var(--accent);
-  font-size: 15px;
-  transition: transform 650ms var(--motion);
-}
-
-.skill-card:hover .sk-arrow {
-  transform: translate(2px, -2px) scale(1.06);
+  background: var(--shell);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 7px;
+  letter-spacing: .1em;
 }
 
 .empty-mini {
@@ -1636,6 +2245,40 @@ button:active {
 
 .dialog {
   padding: 28px;
+}
+
+.chat-dialog {
+  width: min(430px, calc(100vw - 32px));
+  padding: 34px;
+  background:
+    radial-gradient(circle at 94% 4%, var(--accent-soft), transparent 15rem),
+    var(--surface);
+}
+
+.chat-dialog-kicker {
+  margin-bottom: 12px;
+  color: var(--accent);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: .18em;
+}
+
+.chat-dialog-copy {
+  margin: 12px 0 23px;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.chat-dialog input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 15px;
+}
+
+.chat-dialog .dialog-row {
+  margin-top: 24px;
 }
 
 .dialog-title,
@@ -2026,6 +2669,215 @@ button:active {
   border-radius: 999px;
 }
 
+.tasks-panel {
+  width: min(680px, calc(100vw - 24px));
+}
+
+.task-create {
+  padding: 6px;
+  border-radius: 26px;
+  background: var(--shell);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 18px 44px rgba(0, 0, 0, .10);
+}
+
+.task-create-inner {
+  padding: 16px;
+  border-radius: 21px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--surface) 92%, var(--accent) 8%), var(--surface));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+
+.task-create-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 15px;
+}
+
+.task-kicker {
+  margin-bottom: 6px;
+  color: var(--text-faint);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+}
+
+.task-title {
+  color: var(--text);
+  font-family: "IBM Plex Serif", Georgia, serif;
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -.02em;
+}
+
+.task-toggle {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--canvas-alt);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.task-toggle button,
+.task-quick button,
+.task-weekdays button {
+  border: 0;
+  border-radius: 999px;
+  color: var(--text-soft);
+  background: transparent;
+  transition:
+    transform 520ms var(--motion),
+    color 520ms var(--motion),
+    background-color 520ms var(--motion),
+    box-shadow 520ms var(--motion);
+}
+
+.task-toggle button {
+  min-height: 32px;
+  padding: 0 13px;
+}
+
+.task-toggle button:hover,
+.task-quick button:hover,
+.task-weekdays button:hover {
+  color: var(--text);
+  background: var(--surface-soft);
+  transform: translateY(-1px);
+}
+
+.task-toggle button.active,
+.task-weekdays button.active {
+  color: var(--accent-ink);
+  background: var(--accent);
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.task-fields,
+.task-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.task-fields {
+  margin-bottom: 10px;
+}
+
+.task-grid.two {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.task-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.task-field span {
+  color: var(--text-faint);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+
+.task-field.compact {
+  margin-top: 10px;
+  max-width: 190px;
+}
+
+.task-input,
+.task-kind {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 13px;
+}
+
+.task-kind {
+  appearance: none;
+}
+
+.task-once,
+.task-recurring {
+  margin-top: 2px;
+  padding: 12px;
+  border-radius: 18px;
+  background: var(--canvas-alt);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  animation: dialogIn 560ms var(--motion) both;
+}
+
+.task-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.task-quick button {
+  min-height: 30px;
+  padding: 0 11px;
+  background: var(--surface-soft);
+}
+
+.task-weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.task-weekdays button {
+  min-width: 46px;
+  min-height: 34px;
+  padding: 0 10px;
+  background: var(--surface-soft);
+}
+
+.task-preview {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 15px;
+  color: var(--text-soft);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+  line-height: 1.35;
+}
+
+.task-preview.muted {
+  color: var(--text-faint);
+  background: var(--surface-soft);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.task-preview.error {
+  color: var(--danger);
+  background: var(--danger-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.task-preview-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 12%, transparent);
+}
+
 .task-create-btn,
 .task-mini {
   border: 0;
@@ -2035,8 +2887,82 @@ button:active {
 }
 
 .task-create-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  margin-top: 12px;
+  padding: 0 6px 0 16px;
   color: var(--accent-ink);
   background: var(--accent);
+  transition:
+    transform 560ms var(--motion),
+    background-color 560ms var(--motion),
+    opacity 560ms var(--motion);
+}
+
+.task-create-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: var(--accent-strong);
+}
+
+.task-create-btn:active:not(:disabled) {
+  transform: scale(.985);
+}
+
+.task-create-btn:disabled {
+  opacity: .55;
+}
+
+.task-create-btn i {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  font-style: normal;
+  background: color-mix(in srgb, var(--accent-ink) 13%, transparent);
+  transition: transform 560ms var(--motion), background-color 560ms var(--motion);
+}
+
+.task-create-btn:hover:not(:disabled) i {
+  transform: translateX(2px) translateY(-1px) scale(1.04);
+}
+
+.task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 11px;
+}
+
+.task-mini {
+  min-height: 31px;
+  padding: 0 11px;
+  transition: transform 500ms var(--motion), color 500ms var(--motion), background-color 500ms var(--motion);
+}
+
+.task-mini:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+.task-mini.danger:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.task-runs {
+  margin-top: 11px;
+  padding: 8px;
+  border-radius: 14px;
+  background: var(--canvas-alt);
+}
+
+.task-run + .task-run {
+  margin-top: 8px;
 }
 
 .approval-banner {
@@ -2167,6 +3093,15 @@ button:active {
     display: none;
   }
 
+  .context-badge small {
+    display: none;
+  }
+
+  .context-badge {
+    grid-template-columns: 7px auto;
+    padding-inline: 10px;
+  }
+
   .theme-quick {
     padding-right: 7px;
   }
@@ -2190,12 +3125,24 @@ button:active {
     padding-inline: 16px;
   }
 
+  .mode-switch button {
+    padding-inline: 9px;
+  }
+
+  .mode-switch button small {
+    display: none;
+  }
+
   .topbar {
     padding-inline: 15px;
   }
 
   .topbar-ws,
   .topbar .hist-btn:first-of-type {
+    display: none;
+  }
+
+  .context-badge {
     display: none;
   }
 
@@ -2211,7 +3158,8 @@ button:active {
     max-width: 620px;
   }
 
-  .hero-skills {
+  .session-signal,
+  .chat-boundary {
     width: min(560px, 100%);
   }
 
@@ -2282,6 +3230,18 @@ button:active {
     padding: 4px;
     border-radius: 16px;
     z-index: 4;
+  }
+
+  .mode-switch {
+    margin: 0 12px 9px;
+    padding: 4px;
+    border-radius: 17px;
+  }
+
+  .mode-switch button {
+    min-height: 39px;
+    padding: 7px 11px;
+    border-radius: 13px;
   }
 
   .side-btn {
@@ -2374,6 +3334,28 @@ button:active {
     display: none;
   }
 
+  .tool-chain > summary {
+    grid-template-columns: minmax(0, 1fr) 30px;
+    gap: 8px;
+  }
+
+  .tool-chain-core {
+    padding: 9px;
+  }
+
+  .tool-chain-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .tool-chain-index {
+    width: auto;
+    height: auto;
+    justify-self: start;
+    padding: 4px 8px;
+    border-radius: 999px;
+  }
+
   .attach-record {
     align-items: flex-start;
   }
@@ -2426,13 +3408,35 @@ button:active {
     gap: 8px 12px;
   }
 
-  .hero-skills {
+  .session-hero-actions {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .session-signal {
+    width: 100%;
+    border-radius: 27px;
+  }
+
+  .session-signal-core {
+    min-height: 350px;
+    border-radius: 21px;
+  }
+
+  .chat-boundary {
+    min-height: 360px;
+    padding: 25px;
     border-radius: 24px;
   }
 
-  .skill-card {
-    min-height: 78px;
-    border-radius: 19px;
+  .chat-boundary::after {
+    border-radius: 18px;
+  }
+
+  .chat-boundary-orbit {
+    right: 29px;
+    width: 132px;
+    height: 132px;
   }
 
   .composer {
@@ -2497,6 +3501,24 @@ button:active {
     width: calc(100vw - 16px);
     max-width: none;
     margin: 8px;
+  }
+
+  .task-create-top,
+  .task-grid.two {
+    grid-template-columns: 1fr;
+    flex-direction: column;
+  }
+
+  .task-toggle {
+    width: 100%;
+  }
+
+  .task-toggle button {
+    flex: 1 1 0;
+  }
+
+  .task-field.compact {
+    max-width: none;
   }
 
   .approval-banner {
