@@ -1,9 +1,9 @@
-"""Feishu bot: long-connection event listener -> AgentRuntime.runStream.
+"""Feishu bot: long-connection event listener -> AgentRuntime.runChatStream.
 
 Receives Feishu IM messages (text/image) over ``lark.ws.Client`` (no public IP
-needed), maps each chat to a SJTUClaw session, feeds the message to the shared
-runtime, and streams the assistant reply back as a patched interactive card.
-Image inputs are downloaded and registered as session attachments so the M1
+needed), maps each conversation to a workspace-free SJTUClaw Chat, feeds the
+message to the shared runtime, and streams the reply as a patched card.
+Image inputs are downloaded and registered as Chat attachments so the M1
 multimodal path binds them to the user turn.
 """
 
@@ -26,10 +26,10 @@ from agent.runtime.StreamEvents import (
     ToolCallEvent,
     ToolResultEvent,
 )
-from agent.sessions.SessionManager import SessionManager
+from agent.chats.ChatManager import ChatManager
 from app.feishu.FeishuConfig import FeishuConfig
 from app.feishu.FeishuSender import FeishuSender
-from app.feishu.FeishuSessionStore import FeishuSessionStore
+from app.feishu.FeishuChatStore import FeishuChatStore
 
 _PATCH_INTERVAL = 0.8  # seconds between card patches (Feishu rate-limit friendly)
 
@@ -41,16 +41,16 @@ class FeishuBot:
         self,
         config: FeishuConfig,
         runtime: AgentRuntime,
-        session_manager: SessionManager,
+        chat_manager: ChatManager,
         attachment_index: Any,
         sender: FeishuSender | None = None,
     ) -> None:
         self._config: FeishuConfig = config
         self._runtime: AgentRuntime = runtime
-        self._session_manager: SessionManager = session_manager
+        self._chat_manager: ChatManager = chat_manager
         self._attachment_index = attachment_index
         self._sender: FeishuSender = sender or FeishuSender(config.app_id, config.app_secret)
-        self._sessions = FeishuSessionStore()
+        self._chats = FeishuChatStore()
 
     def run(self) -> None:
         """Start the long-connection client (blocks)."""
@@ -86,30 +86,31 @@ class FeishuBot:
 
     def _handleMessage(self, event: P2ImMessageReceiveV1) -> None:
         msg = event.event.message
-        chat_id = msg.chat_id
+        feishu_chat_id = msg.chat_id
         content = json.loads(msg.content) if getattr(msg, "content", "") else {}
-        session_id = self._sessions.getOrCreate(
-            self._session_manager, chat_id, self._config.workspace_dir,
-            title=f"飞书会话 {chat_id[:8]}",
+        chat_id = self._chats.getOrCreate(
+            self._chat_manager,
+            feishu_chat_id,
+            title=f"飞书会话 {feishu_chat_id[:8]}",
         )
-        text = self._extractInput(msg, content, session_id)
+        text = self._extractInput(msg, content, chat_id)
         if not text:
             return
         state: dict[str, Any] = {
             "message_id": None,
             "buf": [],
             "last_patch": 0.0,
-            "session_id": session_id,
-            "chat_id": chat_id,
+            "owner_id": chat_id,
+            "chat_id": feishu_chat_id,
         }
 
         def on_event(ev: Any) -> None:
             self._onEvent(ev, state)
 
-        self._runtime.runStream(session_id, text, on_event)
+        self._runtime.runChatStream(chat_id, text, on_event)
         self._flush(state, final=True)  # safety net if no AssistantDone fired
 
-    def _extractInput(self, msg: Any, content: dict[str, Any], session_id: str) -> str:
+    def _extractInput(self, msg: Any, content: dict[str, Any], chat_id: str) -> str:
         msg_type = msg.message_type
         if msg_type == "text":
             return content.get("text", "")
@@ -117,7 +118,7 @@ class FeishuBot:
             image_bytes = self._sender.downloadMessageImage(msg.message_id)
             if image_bytes:
                 self._attachment_index.createAttachment(
-                    session_id=session_id, content=image_bytes,
+                    session_id=chat_id, content=image_bytes,
                     filename=f"feishu_{msg.message_id}.png", mime_type="image/png",
                     source=SOURCE_WEB_UPLOAD,
                 )
@@ -136,7 +137,7 @@ class FeishuBot:
             state["buf"].append(f"\n\n🔧 调用 `{ev.tool_name}`…")
             self._throttledPatch(state, streaming=True)
         elif isinstance(ev, ToolResultEvent):
-            # Keep the card concise; full observations stay in the session.
+            # Keep the card concise; full observations stay in the Chat.
             pass
         elif isinstance(ev, ImageEvent):
             self._sendGeneratedImage(state, ev)
@@ -172,7 +173,7 @@ class FeishuBot:
             self._sender.patchCard(state["message_id"], text, streaming=not final)
 
     def _sendGeneratedImage(self, state: dict[str, Any], ev: ImageEvent) -> None:
-        content = self._attachment_index.loadContent(state["session_id"], ev.attachment_id)
+        content = self._attachment_index.loadContent(state["owner_id"], ev.attachment_id)
         if not content:
             return
         self._sender.sendImage(state["chat_id"], content)

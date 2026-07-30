@@ -1,7 +1,7 @@
 """Pet orchestrator: pet window + chat bubble + tray + settings + runtime.
 
-Reuses the shared AgentRuntime. One session is created and persisted
-(data/pet_session.json). runStream runs on a QThread; streamed deltas are
+Reuses the shared AgentRuntime. One workspace-free Chat is persisted in
+``data/pet_chat.json``. runChatStream runs on a QThread; streamed deltas are
 emitted to the chat bubble. Pet settings (data/pet_settings.json) drive
 always-on-top, start-in-tray, animation speed, and the pet's approval mode.
 """
@@ -13,20 +13,20 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QApplication
 
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.StreamEvents import AssistantDeltaEvent
-from agent.sessions.SessionManager import SessionManager
+from agent.chats.ChatManager import ChatManager
 from app.runtime import getApprovalManager, reloadModels
 from app.pet.ChatBubble import ChatBubble
-from app.pet.PetConfig import PetSettings, loadPetSettings
+from app.pet.PetConfig import PetSettings, loadPetSettings, savePetSettings
 from app.pet.PetWindow import PetWindow
 from app.pet.SettingsDialog import SettingsDialog
 from app.pet.TrayController import TrayController
 
-PET_SESSION_FILE = Path("data/pet_session.json")
-PET_WORKSPACE = "data/pet_workspace"
+PET_CHAT_FILE = Path("data/pet_chat.json")
 
 
 class ChatWorker(QThread):
@@ -36,10 +36,10 @@ class ChatWorker(QThread):
     finished_ok = pyqtSignal()
     failed = pyqtSignal(str)
 
-    def __init__(self, runtime: AgentRuntime, session_id: str, text: str) -> None:
+    def __init__(self, runtime: AgentRuntime, chat_id: str, text: str) -> None:
         super().__init__()
         self._runtime = runtime
-        self._session_id = session_id
+        self._chat_id = chat_id
         self._text = text
 
     def run(self) -> None:
@@ -48,18 +48,18 @@ class ChatWorker(QThread):
                 if isinstance(ev, AssistantDeltaEvent) and ev.text:
                     self.delta.emit(ev.text)
 
-            self._runtime.runStream(self._session_id, self._text, on_event)
+            self._runtime.runChatStream(self._chat_id, self._text, on_event)
             self.finished_ok.emit()
         except Exception as e:  # surface to the UI
             self.failed.emit(str(e))
 
 
 class PetApp(QObject):
-    def __init__(self, runtime: AgentRuntime, session_manager: SessionManager) -> None:
+    def __init__(self, runtime: AgentRuntime, chat_manager: ChatManager) -> None:
         super().__init__()
         self._runtime = runtime
-        self._session_manager = session_manager
-        self._session_id: str = self._ensureSession()
+        self._chat_manager = chat_manager
+        self._chat_id: str = self._ensureChat()
         self._settings: PetSettings = loadPetSettings()
 
         try:
@@ -70,6 +70,8 @@ class PetApp(QObject):
         self._window = PetWindow(on_click=self._toggleChat, on_menu_action=self._menu)
         self._window.setAlwaysOnTop(self._settings.always_on_top)
         self._window.setAnimationSpeed(self._settings.animation_speed)
+        self._placeWindow()
+        self._window.moved.connect(self._onPetMoved)
         self._chat = ChatBubble(on_send=self._send)
         self._worker: ChatWorker | None = None
 
@@ -86,22 +88,24 @@ class PetApp(QObject):
             self._window.show()
             self._tray.updateVisibility(True)
 
-    def _ensureSession(self) -> str:
-        sid: str | None = None
-        if PET_SESSION_FILE.is_file():
+    def _ensureChat(self) -> str:
+        chat_id: str | None = None
+        if PET_CHAT_FILE.is_file():
             try:
-                sid = json.loads(PET_SESSION_FILE.read_text(encoding="utf-8")).get("session_id")
+                chat_id = json.loads(
+                    PET_CHAT_FILE.read_text(encoding="utf-8")
+                ).get("chat_id")
             except (OSError, ValueError, json.JSONDecodeError):
-                sid = None
-        if sid and self._session_manager.loadOrGet(sid) is not None:
-            return sid
-        Path(PET_WORKSPACE).mkdir(parents=True, exist_ok=True)
-        session = self._session_manager.new(workspace_path=PET_WORKSPACE, title="桌宠会话")
-        PET_SESSION_FILE.write_text(
-            json.dumps({"session_id": session.session_id}, ensure_ascii=False, indent=2),
+                chat_id = None
+        if chat_id and self._chat_manager.loadOrGet(chat_id) is not None:
+            return chat_id
+        chat = self._chat_manager.new(title="桌宠对话")
+        PET_CHAT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PET_CHAT_FILE.write_text(
+            json.dumps({"chat_id": chat.chat_id}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        return session.session_id
+        return chat.chat_id
 
     def _toggleChat(self) -> None:
         if self._chat.isVisible():
@@ -109,11 +113,39 @@ class PetApp(QObject):
         else:
             try:
                 geo = self._window.geometry()
-                self._chat.move(geo.x(), geo.y() + geo.height() + 6)
+                x = geo.x()
+                # Keep the chat panel on-screen when the pet hugs the right edge.
+                screen = QGuiApplication.primaryScreen()
+                if screen is not None:
+                    avail = screen.availableGeometry()
+                    x = min(x, avail.right() - self._chat.width() - 12)
+                self._chat.move(x, geo.y() + geo.height() + 6)
             except Exception:
                 pass
             self._chat.show()
             self._chat.raise_()
+
+    def _placeWindow(self) -> None:
+        """Restore the saved pet position, or default to the top-right corner."""
+        pos = self._settings.position
+        if pos and len(pos) == 2:
+            self._window.move(int(pos[0]), int(pos[1]))
+            return
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        geo = screen.availableGeometry()
+        x = geo.right() - self._window.width() - 20
+        y = geo.top() + 20
+        self._window.move(x, y)
+
+    def _onPetMoved(self, pos) -> None:
+        """Persist the pet's position after a drag (top-right default otherwise)."""
+        self._settings.position = [int(pos.x()), int(pos.y())]
+        try:
+            savePetSettings(self._settings)
+        except Exception:
+            pass
 
     def _togglePet(self) -> None:
         visible = not self._window.isVisible()
@@ -126,7 +158,7 @@ class PetApp(QObject):
         if self._worker is not None and self._worker.isRunning():
             return
         self._window.setStatus("thinking")
-        self._worker = ChatWorker(self._runtime, self._session_id, text)
+        self._worker = ChatWorker(self._runtime, self._chat_id, text)
         self._worker.delta.connect(self._chat.appendDelta)
         self._worker.finished_ok.connect(self._onDone)
         self._worker.failed.connect(self._chat.appendError)
@@ -142,19 +174,19 @@ class PetApp(QObject):
         elif action == "settings":
             self._openSettings()
         elif action == "new":
-            Path(PET_WORKSPACE).mkdir(parents=True, exist_ok=True)
-            session = self._session_manager.new(workspace_path=PET_WORKSPACE, title="桌宠会话")
-            self._session_id = session.session_id
-            PET_SESSION_FILE.write_text(
-                json.dumps({"session_id": session.session_id}, ensure_ascii=False, indent=2),
+            chat = self._chat_manager.new(title="桌宠对话")
+            self._chat_id = chat.chat_id
+            PET_CHAT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PET_CHAT_FILE.write_text(
+                json.dumps({"chat_id": chat.chat_id}, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
             try:
-                self._chat._output.clear()
+                self._chat.clear()
             except Exception:
                 pass
         elif action == "info":
-            self._chat.appendUser(f"当前 session: {self._session_id[:8]}…")
+            self._chat.appendUser(f"当前 chat: {self._chat_id[:8]}…")
 
     def _openSettings(self) -> None:
         dlg = SettingsDialog(

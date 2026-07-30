@@ -18,7 +18,6 @@ class FeishuConfigError(Exception):
 class FeishuConfig:
     app_id: str
     app_secret: str
-    workspace_dir: str = "data/feishu_workspaces"
 
 
 def loadFeishuConfig() -> FeishuConfig:
@@ -41,5 +40,4 @@ def loadFeishuConfig() -> FeishuConfig:
     return FeishuConfig(
         app_id=app_id,
         app_secret=app_secret,
-        workspace_dir=str(raw.get("workspace_dir", "data/feishu_workspaces")),
     )

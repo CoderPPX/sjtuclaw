@@ -66,6 +66,13 @@ class PetSprite(QWidget):
         blink = (self._t % 42) < 4
         cx, cy = w / 2, h / 2 + bob
 
+        # Soft ground shadow for haptic depth (shrinks as the body bobs up).
+        lift = (4 if self._status == "idle" else 8)
+        shadow_w = 44 - lift + bob
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 70))
+        p.drawEllipse(QRectF(cx - shadow_w / 2, h - 16, shadow_w, 9))
+
         # Antennae
         p.setPen(QPen(QColor("#c0392b"), 2))
         p.drawLine(QPointF(cx - 10, cy - 22), QPointF(cx - 16, cy - 34))
@@ -98,6 +105,6 @@ class PetSprite(QWidget):
 
     def _drawThinking(self, p: QPainter) -> None:
         p.setPen(QPen(QColor("#333333"), 1))
-        p.setFont(QFont("Sans", 10))
+        p.setFont(QFont("IBM Plex Sans", 10))
         p.drawText(QRectF(self.width() / 2 - 18, 6, 36, 14),
                    Qt.AlignmentFlag.AlignCenter, "…")

@@ -18,7 +18,7 @@ import time
 
 import uvicorn
 
-# Allow `python app/webgui/DesktopApp.py` (script mode) to resolve the
+# Allow `python app/webgui/__main__.py` (script mode) to resolve the
 # `app` / `agent` packages the same way `python -m app.webgui` would.
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _PROJECT_ROOT not in sys.path:
@@ -107,7 +107,7 @@ class DesktopApp(QMainWindow):
         # (composition) events to widgets that accept focus strongly.
         self._webview.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, True)
         self._webview.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._webview.setUrl(QUrl(f"http://{HOST}:{PORT}/"))
+        self._webview.setUrl(QUrl(f"http://{HOST}:{PORT}/?entry=webgui"))
 
         layout: QVBoxLayout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)

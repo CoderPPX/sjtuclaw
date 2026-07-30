@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QPoint, pyqtSignal
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QMenu, QWidget
 
@@ -17,6 +17,10 @@ from app.pet.PetSprite import PetSprite
 
 
 class PetWindow(QWidget):
+    # Emitted with the pet's new top-left after a drag ends (X11 move() or
+    # Wayland startSystemMove), so PetApp can persist the position.
+    moved = pyqtSignal(QPoint)
+
     def __init__(
         self,
         on_click: Callable[[], None],
@@ -83,6 +87,8 @@ class PetWindow(QWidget):
             )
             if not moved:
                 self._on_click()
+            else:
+                self.moved.emit(self.pos())
         self._pressed = False
         self._press_pos = None
         self._drag_offset = None
