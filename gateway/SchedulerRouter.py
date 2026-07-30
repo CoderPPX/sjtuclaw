@@ -21,7 +21,8 @@ from pydantic import BaseModel
 
 
 class CreateTaskPayload(BaseModel):
-    session_id: str
+    session_id: str | None = None
+    chat_id: str | None = None
     name: str
     prompt: str
     # Recurring (Unix cron) - mutually exclusive with run_at.
@@ -44,21 +45,32 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
     @router.get("")
     async def listTasks(
         session_id: str | None = Query(None, description="Filter by session"),
+        chat_id: str | None = Query(None, description="Filter by chat"),
     ) -> list[dict[str, Any]]:
         tasks = scheduler_manager.listTasks()
+        if session_id and chat_id:
+            raise HTTPException(status_code=400, detail="Filter by either session_id or chat_id, not both")
         if session_id:
-            tasks = [t for t in tasks if t.session_id == session_id]
+            tasks = [t for t in tasks if t.owner_type == "session" and t.session_id == session_id]
+        if chat_id:
+            tasks = [t for t in tasks if t.owner_type == "chat" and t.owner_id == chat_id]
         return [_enrich(t, scheduler_manager) for t in tasks]
 
     @router.post("")
     async def createTask(payload: CreateTaskPayload) -> dict[str, Any]:
         try:
+            if bool(payload.session_id) == bool(payload.chat_id):
+                raise ValueError("Provide exactly one of session_id or chat_id")
+            owner_type = "chat" if payload.chat_id else "session"
+            owner_id = payload.chat_id or payload.session_id
+            assert owner_id is not None
             task = scheduler_manager.createTask(
-                session_id=payload.session_id,
+                session_id=owner_id,
                 name=payload.name,
                 prompt=payload.prompt,
                 cron_expression=payload.cron_expression,
                 run_at=payload.run_at,
+                owner_type=owner_type,
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))

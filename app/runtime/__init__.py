@@ -7,6 +7,8 @@ then use the getters.
 
 from __future__ import annotations
 
+import sys
+
 from agent.documents.DocumentConfig import loadDocumentConfig
 from agent.documents.DocumentParser import DocumentParser
 from agent.documents.DocumentPreviewService import DocumentPreviewService
@@ -14,7 +16,9 @@ from agent.documents.MultimodalDocumentBackend import LLMMultimodalDocumentBacke
 from pathlib import Path
 from agent.providers.ModelLoader import loadModel
 from agent.providers.LLMClient import LLMClient
+from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
 from agent.sessions.SessionManager import SessionManager
+from agent.chats.ChatManager import ChatManager
 from agent.context.ContextBuilder import ContextBuilder
 from agent.context.RuntimeConfig import RuntimeConfig
 from agent.context.TokenEstimator import TokenEstimator
@@ -45,9 +49,17 @@ from agent.tools.WorkspaceTools import (
 )
 from agent.tools.SkillTools import SelectSkillTool
 from agent.tools.SkillResourceTools import ReadSkillResourceTool, RunSkillScriptTool
-from agent.shuiyuan.ShuiyuanConfig import loadShuiyuanConfig
-from agent.shuiyuan.ShuiyuanClient import ShuiyuanClient
-from agent.shuiyuan.ShuiyuanTools import (
+from agent.integrations.shuiyuan.ShuiyuanConfig import loadShuiyuanConfig
+from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanClient
+from agent.integrations.mcp import loadMCPConfig, MCPClient, MCPToolAdapter
+from agent.integrations.canvas import (
+    CanvasClient, loadCanvasConfig,
+    ListCoursesTool, ListAssignmentsTool, GetAssignmentDetailTool,
+    ExtractAssignmentLinksTool, ListAnnouncementsTool, ListQuizzesTool,
+    GetTodoTool, ListFilesTool, GetCourseUpdatesTool, DownloadFileTool,
+    UploadSubmissionFileTool, SubmitAssignmentTool,
+)
+from agent.integrations.shuiyuan.ShuiyuanTools import (
     CheckShuiyuanRepliesTool,
     CreateShuiyuanTopicTool,
     GetShuiyuanUserTool,
@@ -67,6 +79,7 @@ from gateway.DownloadRegistry import DownloadRegistry
 from gateway.LocalFileReader import LocalFileReader
 from app.runtime.commands import CommandRegistry, PathCompleter, buildSessionCommands
 from app.runtime.commands.MemoryCommands import buildMemoryCommands
+from app.runtime.commands.TaskCommands import buildTaskCommands
 from app.runtime.commands.CompactCommands import buildCompactCommands
 from app.runtime.commands.SkillCommands import buildSkillCommands
 from app.runtime.commands.ExitCommands import buildExitCommand
@@ -90,6 +103,7 @@ class EchoTool(Tool):
 # ── Global singletons ──────────────────────────────────────────────────────
 _runtime: AgentRuntime | None = None
 _session_manager: SessionManager | None = None
+_chat_manager: ChatManager | None = None
 _memory_store: MemoryStore | None = None
 _skill_registry: SkillRegistry | None = None
 _workspace_manager: WorkspaceManager | None = None
@@ -108,6 +122,12 @@ _model_name: str = ""
 
 
 def buildRuntime(interactive: bool = False) -> None:
+    """Initialize the Runtime with HTTPX-compatible proxy settings."""
+    with compatibleProxyEnvironment():
+        _buildRuntime(interactive)
+
+
+def _buildRuntime(interactive: bool = False) -> None:
     """Initialize all runtime components once.
 
     interactive=True puts the ApprovalManager into CLI mode: write/shell tools
@@ -115,7 +135,7 @@ def buildRuntime(interactive: bool = False) -> None:
     default (False) is web/Gateway mode, where approvals block on the
     /approvals API (README §8.5).
     """
-    global _runtime, _session_manager, _memory_store, _skill_registry
+    global _runtime, _session_manager, _chat_manager, _memory_store, _skill_registry
     global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry, _preview_service
     global _approval_manager, _scheduler_manager
     global _tool_registry, _model_name, _context_builder, _runtime_config, _command_registry
@@ -137,7 +157,7 @@ def buildRuntime(interactive: bool = False) -> None:
     cm = CompactionManager(summarizer, te, rc)
 
     _workspace_manager = WorkspaceManager()
-    _shell_manager = ShellManager()
+    _shell_manager = ShellManager(rc.shell)
     _attachment_store = AttachmentStore()
     _attachment_index = AttachmentIndex(_attachment_store)
     _multimodal_backend = LLMMultimodalDocumentBackend(
@@ -159,7 +179,7 @@ def buildRuntime(interactive: bool = False) -> None:
     _tool_registry.register(GetWorkspaceTool(_workspace_manager))
     _tool_registry.register(CurrentTimeTool())
     _tool_registry.register(ListDirTool(_workspace_manager))
-    _tool_registry.register(ReadFileTool(_workspace_manager))
+    _tool_registry.register(ReadFileTool(_workspace_manager, _document_parser))
     _tool_registry.register(CreateFileTool(_workspace_manager))
     _tool_registry.register(OverwriteFileTool(_workspace_manager))
     _tool_registry.register(EditFileTool(_workspace_manager))
@@ -167,7 +187,7 @@ def buildRuntime(interactive: bool = False) -> None:
     _tool_registry.register(NewShellTool(_workspace_manager, _shell_manager))
     _tool_registry.register(RunCommandTool(_workspace_manager, _shell_manager))
     _tool_registry.register(CopyAttachmentTool(_workspace_manager, _attachment_index))
-    _tool_registry.register(ReadAttachmentTool(_attachment_index))
+    _tool_registry.register(ReadAttachmentTool(_attachment_index, _document_parser))
     _tool_registry.register(DownloadTool(_workspace_manager, _download_registry))
 
     _skill_registry = SkillRegistry()
@@ -192,8 +212,55 @@ def buildRuntime(interactive: bool = False) -> None:
     else:
         print("[runtime] Shuiyuan API key not configured; run 'python -m app.shuiyuan' to set up.")
 
+    # MCP (Model Context Protocol) tools - register if config/mcp.json has any
+    # enabled server. Each discovered remote tool becomes a Tool via
+    # MCPToolAdapter; safety defaults to shell (external commands are untrusted)
+    # so calls go through the ApprovalManager unless a server overrides it.
+    _mcp_servers = loadMCPConfig()
+    if _mcp_servers:
+        _mcp_client = MCPClient(_mcp_servers)
+        try:
+            _mcp_tools = _mcp_client.discoverTools()
+        except Exception as exc:
+            _mcp_tools = []
+            print(f"[runtime] MCP discovery failed: {exc}", file=sys.stderr)
+        for _mcp_info in _mcp_tools:
+            _tool_registry.register(MCPToolAdapter(_mcp_client, _mcp_info))
+        print(
+            f"[runtime] MCP: {len(_mcp_tools)} tool(s) from "
+            f"{len(_mcp_servers)} server(s).",
+            file=sys.stderr,
+        )
+
+    # Canvas LMS tools - register if config/canvas.json has a token. Read-only
+    # tools list/fetch academic data and may be exposed in Chat; write tools
+    # either land files in the session workspace or submit to Canvas, so they
+    # remain Session-only through AgentRuntime's Chat allow-list.
+    _canvas_config = loadCanvasConfig()
+    if _canvas_config.hasToken:
+        _canvas_client = CanvasClient(_canvas_config.base_url, _canvas_config.token)
+        for _CT in (ListCoursesTool, ListAssignmentsTool, GetAssignmentDetailTool,
+                    ListAnnouncementsTool, ListQuizzesTool, GetTodoTool, ListFilesTool,
+                    GetCourseUpdatesTool):
+            _tool_registry.register(_CT(_canvas_client))
+        _tool_registry.register(ExtractAssignmentLinksTool(_canvas_client, client))
+        _tool_registry.register(DownloadFileTool(_canvas_client, _workspace_manager))
+        _tool_registry.register(UploadSubmissionFileTool(_canvas_client, _workspace_manager))
+        _tool_registry.register(SubmitAssignmentTool(_canvas_client))
+        print(
+            f"[runtime] Canvas tools registered "
+            f"(upload_strategy={CanvasClient.UPLOAD_STRATEGY}).",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            "[runtime] Canvas token not configured; set 'token' in config/canvas.json",
+            file=sys.stderr,
+        )
+
     executor = ToolExecutor(_tool_registry)
     _session_manager = SessionManager()
+    _chat_manager = ChatManager()
     _memory_store = MemoryStore()
 
     _runtime = AgentRuntime(
@@ -202,10 +269,11 @@ def buildRuntime(interactive: bool = False) -> None:
         tool_registry=_tool_registry, tool_executor=executor,
         runtime_config=rc, approval_manager=_approval_manager,
         workspace_manager=_workspace_manager,
+        chat_manager=_chat_manager,
     )
     _runtime.setSkillRegistry(_skill_registry)
 
-    _scheduler_manager = SchedulerManager(_runtime, _session_manager)
+    _scheduler_manager = SchedulerManager(_runtime, _session_manager, chat_manager=_chat_manager)
     _scheduler_manager.start()
     # Cascade session-scoped data on session delete (attachments, shells,
     # approvals, skill-usage, scheduler tasks) - README §2.5 lifecycle.
@@ -214,6 +282,11 @@ def buildRuntime(interactive: bool = False) -> None:
     _session_manager.registerSessionCleaner(_approval_manager)
     _session_manager.registerSessionCleaner(_runtime.usageTracker())
     _session_manager.registerSessionCleaner(_scheduler_manager)
+    # Chat has no workspace, shell, or skill state. Attachments, approvals, and
+    # Chat-owned scheduled tasks are the owner-scoped stores it can create.
+    _chat_manager.registerChatCleaner(_attachment_index)
+    _chat_manager.registerChatCleaner(_approval_manager)
+    _chat_manager.registerChatCleaner(_scheduler_manager)
 
     # Slash Command framework (Runtime-owned). PathCompleter is backed by the
     # Gateway's LocalDirectoryLister (server-side FS access only). Commands are
@@ -235,7 +308,13 @@ def buildRuntime(interactive: bool = False) -> None:
     session_completer = SessionNameCompleter(_session_manager)
     _command_registry.registerAll(buildSessionCommands(path_completer, session_completer))
     _command_registry.registerAll(buildMemoryCommands(_memory_store))
-    _command_registry.registerAll(buildCompactCommands(_session_manager, cm))
+    _command_registry.registerAll(buildTaskCommands(_scheduler_manager))
+    _command_registry.registerAll(buildCompactCommands(
+        _session_manager,
+        cm,
+        chat_manager=_chat_manager,
+        agent_runtime=_runtime,
+    ))
     _command_registry.registerAll(buildSkillCommands(_skill_registry, _runtime.usageTracker()))
     _command_registry.registerAll(buildExitCommand())
     _command_registry.registerAll(buildFileCommands(file_reader, _attachment_index, file_path_completer))
@@ -257,6 +336,10 @@ def getRuntime() -> AgentRuntime:
 def getSessionManager() -> SessionManager:
     assert _session_manager is not None
     return _session_manager
+
+def getChatManager() -> ChatManager:
+    assert _chat_manager is not None
+    return _chat_manager
 
 def getMemoryStore() -> MemoryStore:
     assert _memory_store is not None
@@ -322,6 +405,22 @@ def reloadModels() -> str:
     except Exception:
         return _model_name
 
+def reloadShell() -> str:
+    """Re-read config/runtime.json and re-resolve the active shell.
+
+    Called by the config router after the user changes the ``shell`` field.
+    Returns the resolved shell display name (or empty string on failure).
+    Existing per-session shells are reset by ShellManager.setShell since env
+    files are not portable across shell families.
+    """
+    if _shell_manager is None:
+        return ""
+    try:
+        getRuntimeConfig().reload()
+        return getShellManager().setShell(getRuntimeConfig().shell)
+    except Exception:
+        return getShellManager().configuredShell()
+
 def getToolRegistry() -> ToolRegistry:
     assert _tool_registry is not None
     return _tool_registry
@@ -351,12 +450,14 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         context_builder=getContextBuilder(),
         runtime_config=getRuntimeConfig(),
         model_reloader=reloadModels,
+        shell_reloader=reloadShell,
         workspace_manager=getWorkspaceManager(),
         download_registry=getDownloadRegistry(),
         approval_manager=getApprovalManager(),
         command_registry=getCommandRegistry(),
-        intent_executor=IntentExecutor(session_manager, approval_manager=getApprovalManager()),
+        intent_executor=IntentExecutor(session_manager, getChatManager(), approval_manager=getApprovalManager()),
         scheduler_manager=getSchedulerManager(),
         preview_service=getPreviewService(),
         skill_registry=getSkillRegistry(),
+        chat_manager=getChatManager(),
     )

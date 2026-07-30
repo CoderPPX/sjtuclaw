@@ -25,11 +25,15 @@ class MemoryStore:
     def _dir(self) -> Path:
         return self._root or MEMORY_DIR
 
-    def add(self, content: str) -> Memory:
-        """Create and persist a new memory."""
-        memory = Memory(content=content)
+    def add(self, name: str, content: str) -> Memory:
+        """Create and persist a new memory with a name."""
+        memory = Memory(content=content, name=name)
         self._saveSingle(memory)
         return memory
+
+    def findByName(self, name: str) -> list[Memory]:
+        """Return all memories whose name matches (may be more than one)."""
+        return [m for m in self.list() if m.name == name]
 
     def delete(self, memory_id: str) -> None:
         """Delete a memory by ID."""
@@ -71,6 +75,7 @@ class MemoryStore:
     def _saveSingle(self, memory: Memory) -> None:
         data = {
             "memory_id": memory.memory_id,
+            "name": memory.name,
             "content": memory.content,
             "created_at": memory.created_at.isoformat(),
         }
@@ -94,6 +99,7 @@ class MemoryStore:
                 memory_id=data["memory_id"],
                 content=data["content"],
                 created_at=created_at,
+                name=str(data.get("name", "")),
             )
         except (json.JSONDecodeError, KeyError, OSError) as e:
             raise MemoryStoreError(f"Invalid memory file {path.name}: {e}")

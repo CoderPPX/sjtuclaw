@@ -13,6 +13,7 @@ from agent.documents.DocumentPreviewService import (
     DocumentPreviewService,
     DocumentPreviewUnsupportedError,
 )
+from gateway.OwnerId import resolveOwnerId
 
 
 class PreviewPrepareRequest(BaseModel):
@@ -37,22 +38,26 @@ def createPreviewRouter(preview_service: DocumentPreviewService) -> APIRouter:
     @router.get("/{attachment_id}/preview")
     async def getPreview(
         attachment_id: str,
-        session_id: str = Query(...),
+        session_id: str | None = Query(None),
+        chat_id: str | None = Query(None),
     ) -> dict[str, Any]:
+        owner_id, _ = resolveOwnerId(session_id, chat_id)
         try:
-            return preview_service.getManifest(session_id, attachment_id)
+            return preview_service.getManifest(owner_id, attachment_id)
         except DocumentPreviewError as error:
             _raiseHttp(error)
 
     @router.post("/{attachment_id}/preview/prepare")
     async def preparePreview(
         attachment_id: str,
-        session_id: str = Query(...),
+        session_id: str | None = Query(None),
+        chat_id: str | None = Query(None),
         payload: PreviewPrepareRequest = PreviewPrepareRequest(),
     ) -> dict[str, Any]:
+        owner_id, _ = resolveOwnerId(session_id, chat_id)
         try:
             return preview_service.prepare(
-                session_id, attachment_id, force=payload.force,
+                owner_id, attachment_id, force=payload.force,
             )
         except DocumentPreviewError as error:
             _raiseHttp(error)
@@ -61,10 +66,12 @@ def createPreviewRouter(preview_service: DocumentPreviewService) -> APIRouter:
     async def getPreviewPage(
         attachment_id: str,
         page: int,
-        session_id: str = Query(...),
+        session_id: str | None = Query(None),
+        chat_id: str | None = Query(None),
     ) -> dict[str, Any]:
+        owner_id, _ = resolveOwnerId(session_id, chat_id)
         try:
-            return preview_service.getPage(session_id, attachment_id, page)
+            return preview_service.getPage(owner_id, attachment_id, page)
         except DocumentPreviewError as error:
             _raiseHttp(error)
 
@@ -72,11 +79,13 @@ def createPreviewRouter(preview_service: DocumentPreviewService) -> APIRouter:
     async def getPreviewTable(
         attachment_id: str,
         table_index: int,
-        session_id: str = Query(...),
+        session_id: str | None = Query(None),
+        chat_id: str | None = Query(None),
     ) -> dict[str, Any]:
+        owner_id, _ = resolveOwnerId(session_id, chat_id)
         try:
             return preview_service.getTable(
-                session_id, attachment_id, table_index,
+                owner_id, attachment_id, table_index,
             )
         except DocumentPreviewError as error:
             _raiseHttp(error)

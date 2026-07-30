@@ -18,8 +18,12 @@ class SchedulerTask:
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
         run_at: str | None = None,
+        owner_type: str = "session",
     ) -> None:
         self._task_id = task_id or str(uuid.uuid4())
+        if owner_type not in ("session", "chat"):
+            raise ValueError("owner_type must be 'session' or 'chat'")
+        self._owner_type = owner_type
         self._session_id = session_id
         self._name = name
         self._prompt = prompt
@@ -28,7 +32,9 @@ class SchedulerTask:
         # Either cron_expression (recurring) or run_at (one-shot) must be set.
         self._run_at = run_at
         self._enabled = enabled
-        # waiting | running | completed | failed | disabled (README §7.3).
+        # waiting | queued | running | completed | failed | disabled
+        # (README §7.3). queued means the task fired but another turn for the
+        # same Session/Chat currently holds the conversation lock.
         # A newly-created disabled task (default status "waiting") shows as
         # "disabled"; but a reloaded task keeps its terminal status (e.g. a
         # one-shot that completed then auto-disabled must stay "completed").
@@ -43,6 +49,18 @@ class SchedulerTask:
     @property
     def session_id(self) -> str:
         return self._session_id
+
+    @property
+    def owner_type(self) -> str:
+        return self._owner_type
+
+    @property
+    def owner_id(self) -> str:
+        return self._session_id
+
+    @property
+    def chat_id(self) -> str | None:
+        return self._session_id if self._owner_type == "chat" else None
 
     @property
     def name(self) -> str:
@@ -121,6 +139,9 @@ class SchedulerTask:
         return {
             "task_id": self._task_id,
             "session_id": self._session_id,
+            "owner_type": self._owner_type,
+            "owner_id": self.owner_id,
+            "chat_id": self.chat_id,
             "name": self._name,
             "prompt": self._prompt,
             "cron_expression": self._cron_expression,
@@ -138,7 +159,8 @@ class SchedulerTask:
         updated_at = datetime.fromisoformat(data["updated_at"]) if "updated_at" in data else None
         return cls(
             task_id=data["task_id"],
-            session_id=data["session_id"],
+            session_id=data.get("session_id") or data.get("owner_id") or data.get("chat_id"),
+            owner_type=data.get("owner_type", "session"),
             name=data["name"],
             prompt=data["prompt"],
             cron_expression=data.get("cron_expression"),

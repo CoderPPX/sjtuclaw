@@ -6,7 +6,7 @@ from typing import Any
 from agent.sessions.Session import Session
 from agent.context.Summary import Summary
 from agent.runtime.Messages import BaseMessage
-from agent.persistence import atomicWriteJson, readJsonFile
+from agent.persistence import atomicWriteJson, jsonFileLock, readJsonFile
 
 
 SESSION_DIR = Path("data/sessions")
@@ -45,7 +45,9 @@ class SessionStore:
             "created_at": session.created_at.isoformat(),
             "updated_at": session.updated_at.isoformat(),
             "compacted_up_to": session.compacted_up_to,
+            "approval_mode": session.approval_mode,
             "presented_attachment_ids": sorted(session.presented_attachment_ids),
+            "skill_usage": list(session.skill_usage_records),
         }
 
         if session.summary is not None and not session.summary.is_empty:
@@ -56,7 +58,8 @@ class SessionStore:
 
         path = self._sessionPath(session.session_id)
         try:
-            atomicWriteJson(path, data)
+            with jsonFileLock(path):
+                atomicWriteJson(path, data)
         except OSError as e:
             raise SessionStoreError(f"Failed to save session: {e}")
 
@@ -71,8 +74,9 @@ class SessionStore:
             raise SessionStoreError(f"Session file not found: {path}")
 
         try:
-            data = readJsonFile(path)
-        except json.JSONDecodeError as e:
+            with jsonFileLock(path, exclusive=False):
+                data = readJsonFile(path)
+        except (OSError, json.JSONDecodeError) as e:
             raise SessionStoreError(f"Invalid session file: {e}")
 
         compacted_up_to = data.get("compacted_up_to", 0)
@@ -81,6 +85,7 @@ class SessionStore:
             title=data.get("title", "Default"),
             workspace_path=data.get("workspace_path", ""),
             compacted_up_to=compacted_up_to,
+            approval_mode=data.get("approval_mode", "ask"),
         )
 
         # Load messages as Protocol Messages
@@ -114,16 +119,22 @@ class SessionStore:
         for aid in data.get("presented_attachment_ids", []):
             session.markAttachmentPresented(str(aid))
 
+        for record in data.get("skill_usage", []):
+            if isinstance(record, dict):
+                session.addSkillUsageRecord(record)
+
         return session
 
     def delete(self, session_id: str) -> None:
         """Delete a session file from disk."""
         path = self._sessionPath(session_id)
-        if path.exists():
-            try:
+        try:
+            with jsonFileLock(path):
+                if not path.exists():
+                    return
                 path.unlink()
-            except OSError as e:
-                raise SessionStoreError(f"Failed to delete session: {e}")
+        except OSError as e:
+            raise SessionStoreError(f"Failed to delete session: {e}")
 
     def list(self) -> list[str]:
         """List all session IDs available on disk."""

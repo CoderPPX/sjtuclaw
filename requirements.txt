@@ -1,6 +1,6 @@
 pydantic
-pydantic-settings
-httpx
+httpx[socks]
+PyYAML
 
 openai
 anthropic
@@ -10,11 +10,6 @@ rich
 
 fastapi
 uvicorn
-websockets>=12
-
-SQLAlchemy
-
-loguru
 
 APScheduler
 

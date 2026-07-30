@@ -56,8 +56,24 @@ class Summarizer:
                 content=f"对话历史：\n{formatted}"
             ))
 
-        response = self._llm_client.chat(messages)
-        return response.assistant_message
+        # Always use streaming transport.  Anthropic-compatible SDKs reject
+        # non-streaming requests with large configured max_tokens before the
+        # request reaches the server ("Streaming is required for operations
+        # that may take longer than 10 minutes").  Summaries only need the
+        # accumulated text; no tools are supplied.
+        chunks: list[str] = []
+        stop_reason = "end_turn"
+        for delta in self._llm_client.chatStream(messages):
+            if delta.type == "text":
+                chunks.append(delta.text)
+            elif delta.type == "done":
+                stop_reason = delta.stop_reason
+        content = "".join(chunks).strip()
+        if stop_reason == "max_tokens":
+            raise LLMError("Summary response was truncated by the model token limit")
+        if not content:
+            raise LLMError("Summary model returned an empty response")
+        return content
 
     def _formatTurns(self, turns: list[BaseMessage]) -> str:
         """Format conversation turns as readable text."""

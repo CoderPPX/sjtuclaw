@@ -1,19 +1,73 @@
-from pydantic import BaseModel, ConfigDict, Field
-from typing import Any, Optional
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Any, Literal, Optional
 
 
-class ChatRequest(BaseModel):
-    session_id: str
+class ConversationOwnerRequest(BaseModel):
+    session_id: Optional[str] = None
+    chat_id: Optional[str] = None
+    context_type: Literal["session", "chat"] = "session"
+
+    @model_validator(mode="after")
+    def validateOwner(self):
+        if self.session_id and self.chat_id:
+            raise ValueError("Provide exactly one of session_id or chat_id")
+        if self.chat_id:
+            self.context_type = "chat"
+        if self.context_type == "chat":
+            if not self.chat_id:
+                raise ValueError("chat_id is required for Chat requests")
+        elif not self.session_id:
+            raise ValueError("session_id is required for Session requests")
+        return self
+
+    @property
+    def owner_id(self) -> str:
+        return self.chat_id if self.context_type == "chat" else self.session_id  # type: ignore[return-value]
+
+
+class ChatRequest(ConversationOwnerRequest):
     message: str
     stream: bool = False
     # Optional explicit skill (README §9.3 mode 1) for /skill <name> <task>.
     skill: Optional[str] = None
 
+    @model_validator(mode="after")
+    def validateChatSkill(self):
+        if self.context_type == "chat" and self.skill:
+            raise ValueError("Skills are not available in Chat")
+        return self
+
+
+class ChatAbortRequest(ConversationOwnerRequest):
+    pass
+
 
 class ChatResponse(BaseModel):
     assistant_message: str = ""
     session_id: str = ""
+    chat_id: str = ""
+    context_type: Literal["session", "chat"] = "session"
     error: Optional[str] = None
+
+
+class ChatCreateRequest(BaseModel):
+    title: str = "New Chat"
+
+
+class ChatUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str
+
+
+class ChatRecordResponse(BaseModel):
+    chat_id: str
+    title: str
+    approval_mode: str = "ask"
+    created_at: str
+    updated_at: str
+    message_count: int = 0
+    compacted_up_to: int = 0
+    messages: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SessionCreateRequest(BaseModel):
@@ -32,6 +86,7 @@ class SessionResponse(BaseModel):
     session_id: str
     title: str
     workspace: str = ""
+    approval_mode: str = "ask"
     created_at: str
     updated_at: str
     message_count: int = 0
@@ -47,7 +102,8 @@ class AttachmentResponse(BaseModel):
     mime_type: str = "application/octet-stream"
     size: int = 0
     created_at: str = ""
-    session_id: str
+    session_id: Optional[str] = None
+    chat_id: Optional[str] = None
     # Provenance: how the file entered the session (web_upload/file_command/paste/drag_drop)
     source: str = "web_upload"
     # Local path for /file-sourced attachments; None for web/paste/drag

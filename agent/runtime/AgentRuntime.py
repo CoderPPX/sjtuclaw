@@ -1,5 +1,6 @@
 from agent.sessions.Session import Session
 from agent.sessions.SessionManager import SessionManager
+from agent.chats.ChatManager import ChatManager
 from agent.context.ContextBuilder import ContextBuilder
 from agent.context.CompactionManager import CompactionManager
 from agent.context.RuntimeConfig import RuntimeConfig
@@ -26,6 +27,32 @@ from agent.runtime.StreamEvents import (
     StatusEvent, ApprovalRequiredEvent, ApprovalAutoApprovedEvent, ImageEvent, RuntimeEvent,
 )
 
+CHAT_ALLOWED_TOOL_NAMES = frozenset({
+    "read_attachment",
+    # Shuiyuan (Discourse) - workspace-free API tools, safe in Chat.
+    "search_shuiyuan",
+    "check_shuiyuan_replies",
+    "read_shuiyuan_topic",
+    "get_shuiyuan_user",
+    "like_shuiyuan_post",
+    "react_shuiyuan_post",
+    "create_shuiyuan_topic",
+    "reply_shuiyuan",
+    "read_shuiyuan_posts",
+    # Canvas (LMS) read-only tools - workspace-free REST reads, same shape as
+    # Shuiyuan. canvas_download_file is excluded: it needs a workspace to
+    # sandbox the download path, so it stays Session-only.
+    "canvas_list_courses",
+    "canvas_list_assignments",
+    "canvas_get_assignment_detail",
+    "canvas_extract_assignment_links",
+    "canvas_list_announcements",
+    "canvas_list_quizzes",
+    "canvas_get_todo",
+    "canvas_list_files",
+    "canvas_get_course_updates",
+})
+
 
 class AgentRuntime:
     """Provider-agnostic Agent Runtime with tool-calling loop and approval."""
@@ -41,8 +68,10 @@ class AgentRuntime:
         runtime_config: RuntimeConfig,
         approval_manager: ApprovalManager | None = None,
         workspace_manager: "WorkspaceManager | None" = None,
+        chat_manager: ChatManager | None = None,
     ) -> None:
         self._session_manager = session_manager
+        self._chat_manager = chat_manager
         self._llm_client = llm_client
         self._context_builder = context_builder
         self._compaction_manager = compaction_manager
@@ -75,16 +104,22 @@ class AgentRuntime:
         """Swap the active LLM client (used when the default model changes)."""
         self._llm_client = llm_client
 
-    def _touchAndPersist(self, session: Any, session_id: str) -> None:
-        """Mark the session updated and persist it so its history survives a restart."""
+    def _touchAndPersist(self, session: Any, session_id: str, manager: Any = None) -> None:
+        """Mark a conversation updated and persist it."""
         session.touch()
-        if not self._session_manager.save(session_id):
+        owner_manager = manager or self._session_manager
+        if not owner_manager.save(session_id):
             # save() swallows SessionStoreError -> False; surface it so a
             # persistence failure isn't silent (history may not survive restart).
-            print(f"Warning: failed to persist session {session_id[:8]}... "
+            print(f"Warning: failed to persist conversation {session_id[:8]}... "
                   f"(history may not survive restart)", file=sys.stderr)
 
-    def _acquireSessionLock(self, session_id: str) -> threading.Lock:
+    def _acquireSessionLock(
+        self,
+        session_id: str,
+        on_queued: Callable[[], None] | None = None,
+        on_acquired: Callable[[], None] | None = None,
+    ) -> threading.Lock:
         """Obtain the per-session mutex, blocking if another thread holds it.
 
         Only one thread may run an agent loop for a given session at a time.
@@ -95,7 +130,11 @@ class AgentRuntime:
             if lock is None:
                 lock = threading.Lock()
                 self._session_locks[session_id] = lock
+        if lock.locked() and on_queued:
+            on_queued()
         lock.acquire()
+        if on_acquired:
+            on_acquired()
         return lock
 
     # ── Abort (cooperative, per-session) ───────────────────────────────────
@@ -139,7 +178,8 @@ class AgentRuntime:
             return ev is not None and ev.is_set()
 
     def _checkAbort(self, session_id: str, session, conversation, on_event,
-                    batch=None, batch_idx=0):
+                    batch=None, batch_idx=0, manager: Any = None,
+                    allow_skills: bool = True):
         """If the abort flag is set, close out any remaining tools in *batch*
         starting at *batch_idx*, persist the session, emit a done event, and
         return True.  The caller should return ``"(aborted)"`` immediately."""
@@ -147,10 +187,10 @@ class AgentRuntime:
             return False
         if batch and batch_idx < len(batch):
             for tc in batch[batch_idx:]:
-                if tc.tool_name == "select_skill":
+                if allow_skills and tc.tool_name == "select_skill":
                     continue
                 self._abortToolCall(tc, conversation, on_event)
-        self._touchAndPersist(session, session_id)
+        self._touchAndPersist(session, session_id, manager)
         if on_event:
             on_event(AssistantDoneEvent(text=""))
             on_event(StatusEvent(status="Idle"))
@@ -212,6 +252,137 @@ class AgentRuntime:
         finally:
             lock.release()
 
+    def runUnattendedStream(
+        self,
+        session_id: str,
+        user_message: str,
+        on_queued: Callable[[], None] | None = None,
+        on_started: Callable[[], None] | None = None,
+    ) -> str:
+        """Run a Session task with streaming LLM transport but unattended approvals.
+
+        Scheduler jobs have no live UI, so write/shell approvals must keep the
+        run() fail-fast behavior. The only thing this changes is the LLM
+        transport: Anthropic-compatible clients require streaming for long
+        requests.
+        """
+        lock = self._acquireSessionLock(
+            session_id,
+            on_queued=on_queued,
+            on_acquired=on_started,
+        )
+        try:
+            self._clearAbort(session_id)
+            session = self._prepare(session_id, user_message, None)
+            return self._runLoop(
+                session,
+                session_id,
+                session.conversation,
+                None,
+                force_stream_llm=True,
+            )
+        finally:
+            lock.release()
+
+    def runChat(self, chat_id: str, user_message: str) -> str:
+        """Run one workspace-free Chat turn."""
+        lock = self._acquireSessionLock(chat_id)
+        try:
+            self._clearAbort(chat_id)
+            chat = self._prepareChat(chat_id, user_message)
+            return self._runLoop(
+                chat,
+                chat_id,
+                chat.conversation,
+                None,
+                manager=self._chat_manager,
+                allowed_tool_names=CHAT_ALLOWED_TOOL_NAMES,
+                allow_skills=False,
+            )
+        finally:
+            lock.release()
+
+    def runChatUnattendedStream(
+        self,
+        chat_id: str,
+        user_message: str,
+        on_queued: Callable[[], None] | None = None,
+        on_started: Callable[[], None] | None = None,
+    ) -> str:
+        """Run a Chat task with streaming LLM transport and Chat boundaries."""
+        lock = self._acquireSessionLock(
+            chat_id,
+            on_queued=on_queued,
+            on_acquired=on_started,
+        )
+        try:
+            self._clearAbort(chat_id)
+            chat = self._prepareChat(chat_id, user_message)
+            return self._runLoop(
+                chat,
+                chat_id,
+                chat.conversation,
+                None,
+                manager=self._chat_manager,
+                allowed_tool_names=CHAT_ALLOWED_TOOL_NAMES,
+                allow_skills=False,
+                force_stream_llm=True,
+            )
+        finally:
+            lock.release()
+
+    def runChatStream(
+        self,
+        chat_id: str,
+        user_message: str,
+        on_event: Callable[[RuntimeEvent], None],
+    ) -> str:
+        """Streaming variant for workspace-free Chats."""
+        lock = self._acquireSessionLock(chat_id)
+        try:
+            self._clearAbort(chat_id)
+            chat = self._prepareChat(chat_id, user_message)
+            return self._runLoop(
+                chat,
+                chat_id,
+                chat.conversation,
+                on_event,
+                manager=self._chat_manager,
+                allowed_tool_names=CHAT_ALLOWED_TOOL_NAMES,
+                allow_skills=False,
+            )
+        finally:
+            lock.release()
+
+    def compactOwner(self, owner_id: str, context_type: str = "session") -> dict:
+        """Manually compact a Session or Chat under the shared owner mutex."""
+        if context_type not in {"session", "chat"}:
+            raise LLMError(f"Unsupported context type: {context_type}")
+        manager = self._chat_manager if context_type == "chat" else self._session_manager
+        if manager is None:
+            raise LLMError(f"{context_type.title()} manager is not configured")
+
+        lock = self._acquireSessionLock(owner_id)
+        try:
+            owner = manager.loadOrGet(owner_id)
+            if owner is None:
+                raise LLMError(f"{context_type.title()} not found: {owner_id}")
+            allow_skills = context_type == "session"
+            context = self._context_builder.build(
+                owner, include_skills=allow_skills
+            )
+            definitions = self._toolDefinitions(
+                CHAT_ALLOWED_TOOL_NAMES if context_type == "chat" else None
+            )
+            result = self._compaction_manager.compactNow(
+                owner, context, definitions
+            )
+            if result["compacted"] > 0:
+                self._touchAndPersist(owner, owner_id, manager)
+            return result
+        finally:
+            lock.release()
+
     # ── Shared internals ────────────────────────────────────────────────────
 
     def _prepare(self, session_id: str, user_message: str, skill_name: str | None):
@@ -240,8 +411,43 @@ class AgentRuntime:
                 self._usage_tracker.record(SkillUsageRecord(
                     skill_name=skill_name, session_id=session_id,
                     source="explicit", user_task=user_message,
-                ))
+                ), session=session)
 
+        self._applyApprovalMode(session.approval_mode)
+        self._appendUserMessage(session, session_id, user_message)
+        self._touchAndPersist(session, session_id)
+        return session
+
+    def _prepareChat(self, chat_id: str, user_message: str):
+        """Load a Chat without workspace binding or skill state."""
+        if self._chat_manager is None:
+            raise LLMError("Chat manager is not configured")
+        chat = self._chat_manager.loadOrGet(chat_id)
+        if chat is None:
+            raise LLMError(f"Chat not found: {chat_id}")
+        self._applyApprovalMode(chat.approval_mode)
+        self._appendUserMessage(chat, chat_id, user_message)
+        self._touchAndPersist(chat, chat_id, self._chat_manager)
+        return chat
+
+    def _applyApprovalMode(self, mode: str) -> None:
+        """Apply a context's persisted approval mode to the shared manager.
+
+        In-memory only (the mode is persisted with the session/chat, not to the
+        global config). Best-effort: an invalid stored value falls back to 'ask'.
+        """
+        if self._approval_manager is None:
+            return
+        try:
+            self._approval_manager.setPermissionMode(mode)
+        except ValueError:
+            try:
+                self._approval_manager.setPermissionMode("ask")
+            except ValueError:
+                pass
+
+    def _appendUserMessage(self, session: Any, session_id: str, user_message: str) -> None:
+        """Present new attachments and append the user turn."""
         # Present any not-yet-presented attachments BEFORE the user's message, so
         # the attachment presentation precedes the question chronologically
         # (ContextBuilder.presentNewAttachments is once-only, persisted on the
@@ -254,8 +460,6 @@ class AgentRuntime:
         session.conversation.addMessage(
             UserMessage(content=user_message, attachment_ids=image_ids)
         )
-        self._touchAndPersist(session, session_id)
-        return session
 
     def _unboundImageAttachmentIds(self, session) -> list[str]:
         """Image attachment ids not yet bound to any UserMessage (plan §4.3).
@@ -276,16 +480,18 @@ class AgentRuntime:
                 ids.append(att.attachment_id)
         return ids
 
-    def _callLLM(self, final_messages, tool_defs, on_event):
+    def _callLLM(self, final_messages, tool_defs, on_event, force_stream: bool = False):
         """Call the LLM. Returns (assistant_text, tool_calls, stop_reason).
 
-        on_event=None -> non-streaming chat(); otherwise streams deltas.
+        on_event=None -> non-streaming chat(), unless force_stream=True for
+        unattended scheduler runs that still need streaming transport.
         """
-        if on_event is None:
+        if on_event is None and not force_stream:
             response = self._llm_client.chat(final_messages, tool_defs)
             return (response.assistant_message, response.tool_calls,
                     response.stop_reason, response.images)
-        on_event(StatusEvent(status="Streaming"))
+        if on_event:
+            on_event(StatusEvent(status="Streaming"))
         text_buf: list[str] = []
         tool_calls: list[ToolCall] = []
         stop_reason: str = "end_turn"
@@ -293,7 +499,8 @@ class AgentRuntime:
         for delta in self._llm_client.chatStream(final_messages, tool_defs):
             if delta.type == "text":
                 text_buf.append(delta.text)
-                on_event(AssistantDeltaEvent(text=delta.text))
+                if on_event:
+                    on_event(AssistantDeltaEvent(text=delta.text))
             elif delta.type == "tool_call":
                 tool_calls.append(ToolCall(
                     tool_call_id=delta.tool_call_id,
@@ -332,7 +539,17 @@ class AgentRuntime:
                     mime_type=img.mime_type,
                 ))
 
-    def _runLoop(self, session, session_id: str, conversation, on_event) -> str:
+    def _runLoop(
+        self,
+        session,
+        session_id: str,
+        conversation,
+        on_event,
+        manager: Any = None,
+        allowed_tool_names: frozenset[str] | None = None,
+        allow_skills: bool = True,
+        force_stream_llm: bool = False,
+    ) -> str:
         """The single agent loop. on_event=None for run() semantics, else stream.
 
         README §5.8: no total iteration cap; the per-turn tool batch is capped
@@ -347,16 +564,51 @@ class AgentRuntime:
         abort_ev = self._abortEvent(session_id)
         while True:
             # ── Checkpoint 1: top of each loop iteration ──────────────────
-            if self._checkAbort(session_id, session, conversation, on_event):
+            if self._checkAbort(
+                session_id, session, conversation, on_event, manager=manager,
+                allow_skills=allow_skills,
+            ):
                 return "(aborted)"
 
-            final_messages = self._context_builder.build(session)
-            self._compaction_manager.compactIfNeeded(session, final_messages)
-            final_messages = self._context_builder.build(session)
-            tool_defs = self._tool_registry.definitions()
+            tool_defs = self._toolDefinitions(allowed_tool_names)
+            final_messages = (
+                self._context_builder.build(session)
+                if allow_skills
+                else self._context_builder.build(session, include_skills=False)
+            )
+            compacted_before = session.compacted_up_to
+            self._compaction_manager.compactIfNeeded(
+                session, final_messages, tool_defs
+            )
+            if session.compacted_up_to != compacted_before:
+                # Compaction is a state mutation and must survive an ensuing
+                # LLM/tool failure. Persist it immediately before continuing.
+                self._touchAndPersist(session, session_id, manager)
+                if on_event:
+                    summary = session.summary.content if session.summary else ""
+                    preview = summary[:160] + ("..." if len(summary) > 160 else "")
+                    on_event(StatusEvent(
+                        status=f"Compacted {session.compacted_up_to - compacted_before} messages"
+                        + (f": {preview}" if preview else "")
+                    ))
+            final_messages = (
+                self._context_builder.build(session)
+                if allow_skills
+                else self._context_builder.build(session, include_skills=False)
+            )
+            bound_tool_results = getattr(
+                self._context_builder, "boundToolResults", None
+            )
+            if callable(bound_tool_results):
+                final_messages = bound_tool_results(final_messages)
 
             try:
-                assistant_text, tool_calls, stop_reason, images = self._callLLM(final_messages, tool_defs, on_event)
+                assistant_text, tool_calls, stop_reason, images = self._callLLM(
+                    final_messages,
+                    tool_defs,
+                    on_event,
+                    force_stream=force_stream_llm,
+                )
             except LLMError:
                 raise
 
@@ -368,7 +620,10 @@ class AgentRuntime:
                 self._persistGeneratedImages(session_id, images, on_event)
 
             # ── Checkpoint 2: after LLM returns (stream completed or aborted) ─
-            if self._checkAbort(session_id, session, conversation, on_event):
+            if self._checkAbort(
+                session_id, session, conversation, on_event, manager=manager,
+                allow_skills=allow_skills,
+            ):
                 return "(aborted)"
 
             truncated = (stop_reason == "max_tokens")
@@ -389,11 +644,12 @@ class AgentRuntime:
                 # a new message while approval is pending (the new request sees
                 # the pending call in the persisted history and serialises
                 # behind the session lock).
-                self._touchAndPersist(session, session_id)
+                self._touchAndPersist(session, session_id, manager)
 
                 # ── Checkpoint 3: before executing any tools ───────────────
                 if self._checkAbort(session_id, session, conversation, on_event,
-                                    batch=batch):
+                                    batch=batch, manager=manager,
+                                    allow_skills=allow_skills):
                     return "(aborted)"
 
                 # select_skill: autonomous skill use is gated by approval
@@ -402,12 +658,12 @@ class AgentRuntime:
                 # Explicit user-invoked skills (skill_name arg on run/runStream)
                 # bypass this gate, having been chosen by the user directly.
                 for tc in batch:
-                    if tc.tool_name == "select_skill":
+                    if allow_skills and tc.tool_name == "select_skill":
                         self._gateSkillUse(session, tc, conversation, on_event, abort_ev)
                 # Emit tool-call events to the stream (skip select_skill)
                 if on_event:
                     for tc in batch:
-                        if tc.tool_name != "select_skill":
+                        if not (allow_skills and tc.tool_name == "select_skill"):
                             on_event(ToolCallEvent(
                                 tool_call_id=tc.tool_call_id,
                                 tool_name=tc.tool_name,
@@ -415,25 +671,33 @@ class AgentRuntime:
                             ))
                 # Execute non-select_skill tools (skip select_skill)
                 for idx, tc in enumerate(batch):
-                    if tc.tool_name == "select_skill":
+                    if allow_skills and tc.tool_name == "select_skill":
                         continue
                     # ── Checkpoint 4: before each tool ─────────────────────
                     if self._checkAbort(session_id, session, conversation, on_event,
-                                        batch=batch, batch_idx=idx):
+                                        batch=batch, batch_idx=idx, manager=manager,
+                                        allow_skills=allow_skills):
                         return "(aborted)"
                     if on_event:
                         on_event(StatusEvent(status="Calling Tool"))
                     tc.session_id = session_id  # per-call, not singleton (concurrency-safe)
-                    result = self._executeWithApproval(session_id, tc, conversation, on_event, abort_ev)
+                    result = self._executeWithApproval(
+                        session_id,
+                        tc,
+                        conversation,
+                        on_event,
+                        abort_ev,
+                        allowed_tool_names=allowed_tool_names,
+                    )
                     # ── Checkpoint 5: after each tool, before next tool ────
                     if result.result == "(aborted)":
                         # _executeWithApproval returned an abort sentinel;
                         # close out the remaining tools in the batch.
                         for rem in batch[idx+1:]:
-                            if rem.tool_name == "select_skill":
+                            if allow_skills and rem.tool_name == "select_skill":
                                 continue
                             self._abortToolCall(rem, conversation, on_event)
-                        self._touchAndPersist(session, session_id)
+                        self._touchAndPersist(session, session_id, manager)
                         if on_event:
                             on_event(StatusEvent(status="Idle"))
                         return "(aborted)"
@@ -460,7 +724,7 @@ class AgentRuntime:
                             result=result.result,
                             is_error=result.is_error,
                         ))
-                self._touchAndPersist(session, session_id)
+                self._touchAndPersist(session, session_id, manager)
                 continue  # next LLM turn with tool results
 
             # No tool calls - final
@@ -475,11 +739,25 @@ class AgentRuntime:
                 if on_event:
                     on_event(AssistantDeltaEvent(text=conversation.getMessages()[-1].content))
                     on_event(AssistantDoneEvent(text=""))
-            self._touchAndPersist(session, session_id)
-            session.selected_skill = None  # Clear skill for next turn
+            self._touchAndPersist(session, session_id, manager)
+            if allow_skills:
+                session.selected_skill = None  # Clear skill for next turn
             if on_event:
                 on_event(StatusEvent(status="Idle"))
             return assistant_text
+
+    def _toolDefinitions(
+        self,
+        allowed_tool_names: frozenset[str] | None = None,
+    ) -> list:
+        definitions = self._tool_registry.definitions()
+        if allowed_tool_names is None:
+            return definitions
+        return [
+            definition
+            for definition in definitions
+            if definition.name in allowed_tool_names
+        ]
 
     def _handleSelectSkill(self, session, tc: ToolCall, conversation) -> None:
         """Handle select_skill tool call: load skill context, record usage."""
@@ -493,7 +771,7 @@ class AgentRuntime:
             source="auto",
             user_task="",
             reason=reason,
-        ))
+        ), session=session)
 
         # Set skill in context builder + ALWAYS append a tool_result (every
         # tool_call must have a matching tool_result before the next LLM turn,
@@ -596,8 +874,22 @@ class AgentRuntime:
             is_error=True,
         ))
 
-    def _executeWithApproval(self, session_id: str, tc: ToolCall, conversation,
-                             on_event, abort_ev: Any = None) -> ToolResult:
+    def _executeWithApproval(
+        self,
+        session_id: str,
+        tc: ToolCall,
+        conversation,
+        on_event,
+        abort_ev: Any = None,
+        allowed_tool_names: frozenset[str] | None = None,
+    ) -> ToolResult:
+        if allowed_tool_names is not None and tc.tool_name not in allowed_tool_names:
+            return ToolResult(
+                tool_call_id=tc.tool_call_id,
+                tool_name=tc.tool_name,
+                result=f"Tool '{tc.tool_name}' is not available in Chat.",
+                is_error=True,
+            )
         am = self._approval_manager
         tool = self._tool_registry.get(tc.tool_name)
         safety = tool.definition.safety_level if tool is not None else SAFETY_READ_ONLY

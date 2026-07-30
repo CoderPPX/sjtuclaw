@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Callable, TYPE_CHECKING
 import logging
+import threading
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -97,7 +98,11 @@ class CronScheduler(Scheduler):
         """Manually trigger a task immediately."""
         task = self._tasks.get(task_id)
         if task:
-            self._triggerTask(task)
+            threading.Thread(
+                target=self._triggerTask,
+                args=(task,),
+                daemon=True,
+            ).start()
 
     def listTasks(self) -> list[SchedulerTask]:
         return sorted(

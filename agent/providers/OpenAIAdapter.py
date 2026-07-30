@@ -50,27 +50,42 @@ class OpenAIAdapter(ProviderAdapter):
         tool_definitions: list[ToolDefinition] | None = None,
     ) -> dict[str, Any]:
         provider_messages = []
+        pending_tool_calls: list[dict] = []
+        pending_tool_content: str | None = None
+
+        def flushToolCalls() -> None:
+            nonlocal pending_tool_content
+            if not pending_tool_calls:
+                return
+            provider_messages.append({
+                "role": "assistant",
+                "content": pending_tool_content,
+                "tool_calls": list(pending_tool_calls),
+            })
+            pending_tool_calls.clear()
+            pending_tool_content = None
+
         for msg in messages:
             if isinstance(msg, ToolCallMessage):
-                provider_messages.append({
-                    "role": "assistant",
-                    "content": msg.content or None,
-                    "tool_calls": [{
-                        "id": msg.tool_call_id,
-                        "type": "function",
-                        "function": {
-                            "name": msg.tool_name,
-                            "arguments": json.dumps(msg.arguments),
-                        },
-                    }],
+                if msg.content and pending_tool_content is None:
+                    pending_tool_content = msg.content
+                pending_tool_calls.append({
+                    "id": msg.tool_call_id,
+                    "type": "function",
+                    "function": {
+                        "name": msg.tool_name,
+                        "arguments": json.dumps(msg.arguments),
+                    },
                 })
             elif isinstance(msg, ToolResultMessage):
+                flushToolCalls()
                 provider_messages.append({
                     "role": "tool",
                     "tool_call_id": msg.tool_call_id,
                     "content": msg.result,
                 })
             elif isinstance(msg, UserMessage) and msg.images:
+                flushToolCalls()
                 content: list[dict] = []
                 if msg.content:
                     content.append({"type": "text", "text": msg.content})
@@ -80,7 +95,10 @@ class OpenAIAdapter(ProviderAdapter):
                     content.append({"type": "image_url", "image_url": {"url": data_url}})
                 provider_messages.append({"role": msg.role, "content": content})
             else:
+                flushToolCalls()
                 provider_messages.append({"role": msg.role, "content": msg.content})
+
+        flushToolCalls()
 
         result: dict = {"messages": provider_messages}
         if tool_definitions:

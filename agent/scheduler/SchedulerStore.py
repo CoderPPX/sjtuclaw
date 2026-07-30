@@ -54,7 +54,7 @@ class SchedulerStore:
 
     def list(self) -> list[SchedulerTask]:
         """List all persisted tasks."""
-        if not TASKS_DIR.exists():
+        if not self._dir.exists():
             return []
         tasks = []
         for p in self._dir.iterdir():

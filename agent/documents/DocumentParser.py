@@ -174,12 +174,15 @@ class DocumentParser:
             raise DocumentParseError(f"Failed to inspect PDF {source}: {e}") from e
 
         blank_ratio = sum(count < 20 for count in char_counts) / len(char_counts)
-        average_chars = sum(char_counts) / len(char_counts)
         garbled_ratio = garbled / max(total_chars, 1)
         complex_ratio = complex_pages / len(char_counts)
+        # Route to OCR only when the text layer is actually poor (mostly blank,
+        # garbled, or multi-column). A short-but-clean text layer (slide titles,
+        # sparse pages) parses locally - length alone is not an OCR signal; the
+        # old ``average_chars < 40`` clause misrouted such PDFs and hard-failed
+        # whenever no multimodal backend was configured.
         return (
             blank_ratio >= 0.5
-            or average_chars < 40
             or garbled_ratio > 0.03
             or complex_ratio >= 0.5
         )

@@ -54,7 +54,12 @@ class CommandRegistry:
         return [c.info() for c, _ in scored]
 
     # ── dispatch ──────────────────────────────────────────────────────────
-    def dispatch(self, input: str, session_id: str | None = None) -> CommandOutcome:
+    def dispatch(
+        self,
+        input: str,
+        session_id: str | None = None,
+        context_type: str = "session",
+    ) -> CommandOutcome:
         text = input.strip()
         if not text.startswith("/"):
             return CommandOutcome(kind="error", message="Not a command (commands start with /)")
@@ -80,6 +85,7 @@ class CommandRegistry:
         except ValueError as e:
             return CommandOutcome(kind="error", message=str(e))
         parsed.session_id = session_id
+        parsed.context_type = context_type
         return cmd.resolve(parsed)
 
     # ── completion ────────────────────────────────────────────────────────

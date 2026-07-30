@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
-from agent.sessions.Session import Session
 from agent.memory.MemoryStore import MemoryStore
 from agent.context.RuntimeConfig import RuntimeConfig
+from agent.context.TokenEstimator import TokenEstimator
 from agent.attachments.ImageValidator import ImageValidationError, isImageMime, validateImage
 from agent.documents.DocumentConfig import ImageConfig
-from agent.runtime.Messages import BaseMessage, ImageContent, SystemMessage, UserMessage
+from agent.runtime.Messages import (
+    BaseMessage,
+    ImageContent,
+    SystemMessage,
+    ToolResultMessage,
+    UserMessage,
+)
 
 if TYPE_CHECKING:
     from agent.skills.SkillRegistry import SkillRegistry
@@ -42,6 +48,7 @@ class ContextBuilder:
         self._skill_registry = None  # Set by main
         self._attachment_service: "AttachmentService | None" = None  # Set by bridge
         self._image_config: ImageConfig = ImageConfig()  # Multimodal image limits
+        self._token_estimator = TokenEstimator()
 
     def _loadFile(self, path: Path, name: str) -> str:
         if not path.exists():
@@ -106,7 +113,7 @@ class ContextBuilder:
             )
         return "\n".join(lines)
 
-    def presentNewAttachments(self, session: Session) -> None:
+    def presentNewAttachments(self, session: Any) -> None:
         """Present each not-yet-presented attachment ONCE as a conversation
         SystemMessage, so it participates in compaction like any history
         (README §6.5 + §4). Tracked on the session - never re-presented after
@@ -126,7 +133,7 @@ class ContextBuilder:
             )
             session.markAttachmentPresented(a.attachment_id)
 
-    def build(self, session: Session) -> list[BaseMessage]:
+    def build(self, session: Any, include_skills: bool = True) -> list[BaseMessage]:
         messages: list[BaseMessage] = []
 
         # System prompt and soul
@@ -134,7 +141,7 @@ class ContextBuilder:
         messages.append(SystemMessage(content=self._soul))
 
         # Skill Index (lightweight: name + description only)
-        if self._skill_registry:
+        if include_skills and self._skill_registry:
             index = self._skill_registry.index()
             if index:
                 lines = []
@@ -168,7 +175,7 @@ class ContextBuilder:
 
         # Selected Skill (full content) - read from the session (per-run, not a
         # shared singleton) so concurrent runs don't race on skill context.
-        if session.selected_skill and self._skill_registry:
+        if include_skills and session.selected_skill and self._skill_registry:
             skill = self._skill_registry.get(session.selected_skill)
             if skill:
                 messages.append(SystemMessage(content=skill.toContextBlock()))
@@ -177,14 +184,15 @@ class ContextBuilder:
         if session.summary and not session.summary.is_empty:
             messages.append(SystemMessage(content=f"[Summary] {session.summary.content}"))
 
-        # Recent Turns
+        # Every uncompacted turn.  Compaction is the only component allowed to
+        # advance the history cursor.  Applying an independent recent-window
+        # slice here used to hide older messages before they had entered the
+        # Summary and also made CompactionManager estimate an incomplete
+        # context.
         all_msgs = session.conversation.getMessages()
         compacted_up_to = min(max(0, session.compacted_up_to), len(all_msgs))
         uncompacted = all_msgs[compacted_up_to:]
-        keep_turns = self._runtime_config.keep_recent_turns
-        recent_msg_count = keep_turns * 2
-        recent = uncompacted[-recent_msg_count:] if len(uncompacted) > recent_msg_count else uncompacted
-        messages.extend(recent)
+        messages.extend(uncompacted)
 
         # Multimodal: hydrate image bytes onto UserMessages that have image
         # attachment_ids (transient, never persisted). Non-images stay as the
@@ -192,6 +200,38 @@ class ContextBuilder:
         self._hydrateImages(messages, session.session_id)
 
         return messages
+
+    def boundToolResults(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        """Bound provider-visible tool output without mutating persisted history.
+
+        The complete ToolResultMessage remains in Conversation/JSON for audit
+        and later compaction.  Only the transient request view is cloned with a
+        token-bounded result.  The total budget is divided across all visible
+        tool results so a multi-tool chain cannot multiply it without bound.
+        """
+        tool_results = [m for m in messages if isinstance(m, ToolResultMessage)]
+        if not tool_results:
+            return messages
+        total_budget = self._runtime_config.max_tool_result_context_tokens
+        per_result = max(16, total_budget // len(tool_results))
+        bounded: list[BaseMessage] = []
+        for message in messages:
+            if not isinstance(message, ToolResultMessage):
+                bounded.append(message)
+                continue
+            result = self._token_estimator.truncateText(message.result, per_result)
+            if result == message.result:
+                bounded.append(message)
+                continue
+            bounded.append(ToolResultMessage(
+                content=result,
+                tool_call_id=message.tool_call_id,
+                tool_name=message.tool_name,
+                result=result,
+                is_error=message.is_error,
+                timestamp=message.timestamp,
+            ))
+        return bounded
 
     def _hydrateImages(self, messages: list[BaseMessage], session_id: str) -> None:
         """Load image bytes for each UserMessage's image attachment_ids."""

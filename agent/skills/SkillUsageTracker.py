@@ -34,18 +34,21 @@ class SkillUsageTracker:
     def __init__(self) -> None:
         USAGE_DIR.mkdir(parents=True, exist_ok=True)
 
-    def record(self, record: SkillUsageRecord) -> None:
+    def record(self, record: SkillUsageRecord, session: Any = None) -> None:
+        payload = {
+            "skill_name": record.skill_name,
+            "session_id": record.session_id,
+            "source": record.source,
+            "user_task": record.user_task,
+            "reason": record.reason,
+            "output_path": record.output_path,
+            "created_at": record.created_at,
+        }
+        if session is not None and hasattr(session, "addSkillUsageRecord"):
+            session.addSkillUsageRecord(payload)
         path = USAGE_DIR / f"{record.session_id}.jsonl"
         with open(path, "a") as f:
-            f.write(json.dumps({
-                "skill_name": record.skill_name,
-                "session_id": record.session_id,
-                "source": record.source,
-                "user_task": record.user_task,
-                "reason": record.reason,
-                "output_path": record.output_path,
-                "created_at": record.created_at,
-            }, ensure_ascii=False) + "\n")
+            f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
     def listForSession(self, session_id: str) -> list[dict[str, Any]]:
         path = USAGE_DIR / f"{session_id}.jsonl"

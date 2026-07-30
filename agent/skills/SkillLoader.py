@@ -13,7 +13,6 @@ class SkillLoadError(Exception):
 
 
 SKILLS_ROOT = Path("skills")
-MCP_ROOT = Path("mcp")
 _RESOURCE_DIRS = ("scripts", "references", "assets")
 
 
@@ -28,11 +27,10 @@ class SkillLoader:
 
     def skillNames(self) -> list[str]:
         names: set[str] = set()
-        for root in (self._skills_root, MCP_ROOT):
-            if root.is_dir():
-                for path in root.iterdir():
-                    if path.is_dir() and (path / "SKILL.md").is_file():
-                        names.add(path.name)
+        if self._skills_root.is_dir():
+            for path in self._skills_root.iterdir():
+                if path.is_dir() and (path / "SKILL.md").is_file():
+                    names.add(path.name)
         return sorted(names)
 
     def loadMetadata(self, skill_name: str) -> Skill:
@@ -74,7 +72,7 @@ class SkillLoader:
         normalized = PurePosixPath(skill_name.replace("\\", "/"))
         if normalized.is_absolute() or len(normalized.parts) != 1 or normalized.name != skill_name:
             raise SkillLoadError(f"Invalid skill name: {skill_name}")
-        for root in (self._skills_root, MCP_ROOT):
+        for root in (self._skills_root,):
             skill_dir = root / skill_name
             if skill_dir.is_dir() and (skill_dir / "SKILL.md").is_file():
                 return skill_dir
