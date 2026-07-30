@@ -34,18 +34,42 @@ class _FakeSM:
         return True
 
 
+class _FakeChat:
+    def __init__(self, chat_id):
+        self.chat_id = chat_id
+        self.session_id = chat_id
+
+
+class _FakeCM:
+    def loadOrGet(self, chat_id):
+        return _FakeChat(chat_id)
+
+
 class _FakeRT:
     def __init__(self):
         self.calls = []
+        self.chat_calls = []
 
     def run(self, sid, prompt):
         self.calls.append((sid, prompt))
         return f"reply:{prompt}"
 
+    def runUnattendedStream(self, sid, prompt, on_queued=None, on_started=None):
+        if on_started:
+            on_started()
+        self.calls.append((sid, prompt))
+        return f"stream-reply:{prompt}"
+
+    def runChatUnattendedStream(self, chat_id, prompt, on_queued=None, on_started=None):
+        if on_started:
+            on_started()
+        self.chat_calls.append((chat_id, prompt))
+        return f"chat-reply:{prompt}"
+
 
 def _client(tmpdir):
     rt = _FakeRT()
-    sm = SchedulerManager(rt, _FakeSM(), tasks_dir=Path(tmpdir))
+    sm = SchedulerManager(rt, _FakeSM(), chat_manager=_FakeCM(), tasks_dir=Path(tmpdir))
     sm.start()
     app = FastAPI()
     app.include_router(createSchedulerRouter(sm))
@@ -130,13 +154,58 @@ class SchedulerRouterTest(unittest.TestCase):
         runs = self.client.get(f"/tasks/{tid}/runs").json()
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0]["status"], "completed")
-        self.assertEqual(runs[0]["reply"], "reply:hi")
+        self.assertEqual(runs[0]["reply"], "stream-reply:hi")
 
-        # delete + 404 after
+        # cancellation preserves the task and its history, but stops future runs
         self.assertEqual(self.client.delete(f"/tasks/{tid}").status_code, 200)
-        self.assertEqual(self.client.get(f"/tasks/{tid}").status_code, 404)
-        # runs history also cleaned on delete
-        self.assertEqual(self.client.get(f"/tasks/{tid}/runs").status_code, 404)
+        canceled = self.client.get(f"/tasks/{tid}").json()
+        self.assertFalse(canceled["enabled"])
+        self.assertEqual(canceled["status"], "canceled")
+        self.assertEqual(len(self.client.get(f"/tasks/{tid}/runs").json()), 1)
+
+    def test_create_rejects_unknown_session(self):
+        class MissingSM(_FakeSM):
+            def loadOrGet(self, sid):
+                return None
+        rt = _FakeRT()
+        sm = SchedulerManager(rt, MissingSM(), tasks_dir=Path(self._tmp) / "missing")
+        app = FastAPI()
+        app.include_router(createSchedulerRouter(sm))
+        client = TestClient(app)
+        response = client.post("/tasks", json={
+            "session_id": "missing", "name": "x", "prompt": "p",
+            "cron_expression": "*/5 * * * *",
+        })
+        self.assertEqual(response.status_code, 400)
+
+    def test_create_trigger_and_filter_chat_task(self):
+        r = self.client.post("/tasks", json={
+            "chat_id": "c1", "name": "chat daily", "prompt": "summarize",
+            "cron_expression": "*/5 * * * *",
+        })
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["owner_type"], "chat")
+        self.assertEqual(body["owner_id"], "c1")
+        self.assertEqual(body["chat_id"], "c1")
+        tid = body["task_id"]
+
+        self.assertEqual(len(self.client.get("/tasks?chat_id=c1").json()), 1)
+        self.assertEqual(len(self.client.get("/tasks?session_id=c1").json()), 0)
+
+        self.assertEqual(self.client.post(f"/tasks/{tid}/trigger").status_code, 200)
+        time.sleep(0.3)
+        runs = self.client.get(f"/tasks/{tid}/runs").json()
+        self.assertEqual(runs[0]["status"], "completed")
+        self.assertEqual(runs[0]["reply"], "chat-reply:summarize")
+        self.assertEqual(self.rt.chat_calls, [("c1", "summarize")])
+
+    def test_create_rejects_session_and_chat_together(self):
+        r = self.client.post("/tasks", json={
+            "session_id": "s1", "chat_id": "c1", "name": "x", "prompt": "x",
+            "cron_expression": "*/5 * * * *",
+        })
+        self.assertEqual(r.status_code, 400)
 
     def test_one_shot_auto_disables_after_trigger(self):
         r = self.client.post("/tasks", json={

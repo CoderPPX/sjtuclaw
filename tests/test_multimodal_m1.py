@@ -25,7 +25,12 @@ from agent.documents.DocumentConfig import ImageConfig  # noqa: E402
 from agent.providers.AnthropicAdapter import AnthropicAdapter  # noqa: E402
 from agent.providers.OpenAIAdapter import OpenAIAdapter  # noqa: E402
 from agent.runtime.AgentRuntime import AgentRuntime  # noqa: E402
-from agent.runtime.Messages import ImageContent, UserMessage  # noqa: E402
+from agent.runtime.Messages import (  # noqa: E402
+    ImageContent,
+    ToolCallMessage,
+    ToolResultMessage,
+    UserMessage,
+)
 from agent.sessions.Session import Session  # noqa: E402
 
 # Minimal valid 1x1 PNG (correct magic bytes \x89PNG\r\n\x1a\n).
@@ -154,6 +159,97 @@ class AdapterImageBlockTest(unittest.TestCase):
         for adapter in (AnthropicAdapter(), OpenAIAdapter()):
             req = adapter.buildRequest([msg])
             self.assertEqual(req["messages"][0]["content"], "plain text")
+
+
+class AdapterToolBatchTest(unittest.TestCase):
+    def test_anthropic_groups_consecutive_tool_calls_and_results(self):
+        req = AnthropicAdapter().buildRequest([
+            UserMessage(content="continue"),
+            ToolCallMessage(
+                content="",
+                tool_call_id="call_a",
+                tool_name="read_file",
+                arguments={"path": "a.txt"},
+            ),
+            ToolCallMessage(
+                content="",
+                tool_call_id="call_b",
+                tool_name="read_file",
+                arguments={"path": "b.txt"},
+            ),
+            ToolResultMessage(
+                tool_call_id="call_a",
+                tool_name="read_file",
+                result="A",
+            ),
+            ToolResultMessage(
+                tool_call_id="call_b",
+                tool_name="read_file",
+                result="B",
+            ),
+        ])
+
+        self.assertEqual(len(req["messages"]), 3)
+        self.assertEqual(req["messages"][0], {"role": "user", "content": "continue"})
+
+        assistant = req["messages"][1]
+        self.assertEqual(assistant["role"], "assistant")
+        self.assertEqual(
+            [b["type"] for b in assistant["content"]],
+            ["tool_use", "tool_use"],
+        )
+        self.assertEqual([b["id"] for b in assistant["content"]], ["call_a", "call_b"])
+
+        tool_results = req["messages"][2]
+        self.assertEqual(tool_results["role"], "user")
+        self.assertEqual(
+            [b["type"] for b in tool_results["content"]],
+            ["tool_result", "tool_result"],
+        )
+        self.assertEqual(
+            [b["tool_use_id"] for b in tool_results["content"]],
+            ["call_a", "call_b"],
+        )
+
+    def test_openai_groups_consecutive_tool_calls(self):
+        req = OpenAIAdapter().buildRequest([
+            UserMessage(content="continue"),
+            ToolCallMessage(
+                content="",
+                tool_call_id="call_a",
+                tool_name="read_file",
+                arguments={"path": "a.txt"},
+            ),
+            ToolCallMessage(
+                content="",
+                tool_call_id="call_b",
+                tool_name="read_file",
+                arguments={"path": "b.txt"},
+            ),
+            ToolResultMessage(
+                tool_call_id="call_a",
+                tool_name="read_file",
+                result="A",
+            ),
+            ToolResultMessage(
+                tool_call_id="call_b",
+                tool_name="read_file",
+                result="B",
+            ),
+        ])
+
+        self.assertEqual(len(req["messages"]), 4)
+        assistant = req["messages"][1]
+        self.assertEqual(assistant["role"], "assistant")
+        self.assertIsNone(assistant["content"])
+        self.assertEqual(
+            [tc["id"] for tc in assistant["tool_calls"]],
+            ["call_a", "call_b"],
+        )
+        self.assertEqual(
+            [m["tool_call_id"] for m in req["messages"][2:]],
+            ["call_a", "call_b"],
+        )
 
 
 class ContextBuilderHydrationTest(unittest.TestCase):

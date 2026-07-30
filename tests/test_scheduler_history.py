@@ -29,6 +29,28 @@ class _FakeRT:
             raise self.exc
         return self.reply
 
+    def runUnattendedStream(self, sid, prompt, on_queued=None, on_started=None):
+        if self.exc:
+            raise self.exc
+        if on_started:
+            on_started()
+        return self.reply
+
+
+class _QueuedRT(_FakeRT):
+    def __init__(self):
+        super().__init__(reply="ok")
+        self.seen = []
+
+    def runUnattendedStream(self, sid, prompt, on_queued=None, on_started=None):
+        if on_queued:
+            on_queued()
+            self.seen.append("queued")
+        if on_started:
+            on_started()
+            self.seen.append("running")
+        return self.reply
+
 
 def _task(name="t"):
     return SchedulerTask(session_id="s1", name=name, prompt="p", cron_expression="*/5 * * * *")
@@ -45,7 +67,8 @@ class SchedulerHistoryTest(unittest.TestCase):
         self.assertEqual(runs[0]["status"], "failed")
         self.assertEqual(runs[0]["error"], "boom")
         sm.deleteTask(t.task_id)
-        self.assertEqual(sm.listRuns(t.task_id), [])  # history cleaned on delete
+        self.assertEqual(sm.getTask(t.task_id).status, "canceled")
+        self.assertEqual(len(sm.listRuns(t.task_id)), 1)
 
     def test_success_trigger_records_reply(self):
         sm = SchedulerManager(_FakeRT(reply="ok"), _FakeSM())
@@ -54,6 +77,24 @@ class SchedulerHistoryTest(unittest.TestCase):
         self.assertEqual(t.status, "completed")
         self.assertEqual(sm.listRuns(t.task_id)[0]["reply"], "ok")
         sm.deleteTask(t.task_id)
+
+    def test_trigger_marks_queued_before_running_when_owner_busy(self):
+        rt = _QueuedRT()
+        sm = SchedulerManager(rt, _FakeSM())
+        t = _task("t-queued")
+        sm._handleTrigger(t)
+        self.assertEqual(rt.seen, ["queued", "running"])
+        self.assertEqual(t.status, "completed")
+
+    def test_session_cleanup_removes_owned_task(self):
+        sm = SchedulerManager(_FakeRT(reply="ok"), _FakeSM())
+        t = _task("owned")
+        sm._store.save(t)
+        sm._scheduler.createTask(t)
+        sm._handleTrigger(t)
+        sm.deleteForSession("s1")
+        self.assertIsNone(sm.getTask(t.task_id))
+        self.assertEqual(sm.listRuns(t.task_id), [])
 
     def test_status_persists_in_toDict_roundtrip(self):
         t = _task()
