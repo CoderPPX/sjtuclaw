@@ -24,5 +24,4 @@ logs/*
 config/*
 !config/.gitkeep
 !config/*.example.json
-!config/system_prompt.md
-!config/soul.md
+!config/*.example.md

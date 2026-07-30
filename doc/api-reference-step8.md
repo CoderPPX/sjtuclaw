@@ -102,6 +102,10 @@ Tool name: `get_workspace` -- workspace path (read-only, no approval).
 ### `ReadFileTool`
 Tool name: `read_file` -- read a text file (no approval).
 - Parameters: `path` (str), `max_bytes` (int, default 200000)
+- PDF/DOCX/XLSX files are parsed into readable text via `DocumentParser` (when a
+  parser is injected by `buildRuntime`); other files are UTF-8 decoded.
+- Constructor: `ReadFileTool(workspace_manager, document_parser=None)` (parser
+  optional for backward compatibility).
 
 ### `CreateFileTool`
 Tool name: `create_file` -- create a new file; fails if it exists (approval).
