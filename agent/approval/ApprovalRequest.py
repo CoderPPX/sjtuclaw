@@ -32,19 +32,19 @@ class ApprovalRequest:
         self._resolved_by: str = resolved_by
 
     @property
-    def approval_id(self) -> str:
+    def approvalId(self) -> str:
         return self._approval_id
 
     @property
-    def session_id(self) -> str:
+    def sessionId(self) -> str:
         return self._session_id
 
     @property
-    def tool_call_id(self) -> str:
+    def toolCallId(self) -> str:
         return self._tool_call_id
 
     @property
-    def tool_name(self) -> str:
+    def toolName(self) -> str:
         return self._tool_name
 
     @property
@@ -60,7 +60,7 @@ class ApprovalRequest:
         self._status = value
 
     @property
-    def created_at(self) -> datetime:
+    def createdAt(self) -> datetime:
         return self._created_at
 
     @property
@@ -73,12 +73,12 @@ class ApprovalRequest:
         self._reason = value
 
     @property
-    def resolved_by(self) -> str:
+    def resolvedBy(self) -> str:
         """Who resolved this approval (user / auto:rule / auto:mode / plan / deny / timeout)."""
         return self._resolved_by
 
-    @resolved_by.setter
-    def resolved_by(self, value: str) -> None:
+    @resolvedBy.setter
+    def resolvedBy(self, value: str) -> None:
         self._resolved_by = value
 
     def toDict(self) -> dict[str, Any]:

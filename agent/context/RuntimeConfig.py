@@ -98,25 +98,25 @@ class RuntimeConfig:
         self.__init__()
 
     @property
-    def context_compaction_threshold(self) -> int:
+    def contextCompactionThreshold(self) -> int:
         return self._context_compaction_threshold
 
     @property
-    def keep_recent_turns(self) -> int:
+    def keepRecentTurns(self) -> int:
         return self._keep_recent_turns
 
     @property
-    def compaction_target_ratio(self) -> float:
+    def compactionTargetRatio(self) -> float:
         """Post-compaction target as a fraction of the trigger threshold."""
         return self._compaction_target_ratio
 
     @property
-    def max_tool_result_context_tokens(self) -> int:
+    def maxToolResultContextTokens(self) -> int:
         """Maximum combined tool-result tokens exposed in one LLM request."""
         return self._max_tool_result_context_tokens
 
     @property
-    def max_tool_calls_per_turn(self) -> int:
+    def maxToolCallsPerTurn(self) -> int:
         """Max tool calls executed per single LLM turn (README §5.8: default 5).
 
         The agent loop has no total iteration cap; only the per-turn batch is

@@ -388,7 +388,7 @@ class CanvasToolsTests(unittest.TestCase):
             return httpx.Response(200, json=[{"id": 1, "name": "Math", "course_code": "M"}])
         tool = ListCoursesTool(self._client(handler))
         r = tool.execute(ToolCall(tool_name="canvas_list_courses", arguments={}, session_id=self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         data = json.loads(r.result)
         self.assertEqual(data[0]["name"], "Math")
 
@@ -397,7 +397,7 @@ class CanvasToolsTests(unittest.TestCase):
             return httpx.Response(401, json={"message": "bad"})
         r = ListCoursesTool(self._client(handler)).execute(
             ToolCall(tool_name="canvas_list_courses", arguments={}, session_id=self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("invalid", r.result.lower() + " token")
 
     def test_get_assignment_detail_tool(self) -> None:
@@ -414,7 +414,7 @@ class CanvasToolsTests(unittest.TestCase):
             arguments={"course_id": 5, "assignment_id": 10},
             session_id=self.session,
         ))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual(json.loads(r.result)["description_text"], "Hello")
 
     def test_download_file_tool_lands_in_workspace(self) -> None:
@@ -432,7 +432,7 @@ class CanvasToolsTests(unittest.TestCase):
             arguments={"file_id": 7, "target_path": "sub/a.txt"},
             session_id=self.session,
         ))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertTrue((self.ws_root / "sub" / "a.txt").exists())
         self.assertEqual((self.ws_root / "sub" / "a.txt").read_text(), "hi\n")
 
@@ -443,7 +443,7 @@ class CanvasToolsTests(unittest.TestCase):
             arguments={"file_id": 7, "target_path": "../escape.txt"},
             session_id=self.session,
         ))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("escapes workspace", r.result)
 
     def test_download_file_tool_needs_workspace(self) -> None:
@@ -453,7 +453,7 @@ class CanvasToolsTests(unittest.TestCase):
             arguments={"file_id": 7, "target_path": "a.txt"},
             session_id="no-such-session",
         ))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("workspace", r.result.lower())
 
     def test_upload_submission_file_tool_uses_workspace(self) -> None:
@@ -476,7 +476,7 @@ class CanvasToolsTests(unittest.TestCase):
             arguments={"course_id": 5, "assignment_id": 10, "file_path": "report.txt"},
             session_id=self.session,
         ))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual(json.loads(r.result)["uploaded_file"]["id"], 321)
 
     def test_submit_assignment_tool_requires_type_specific_fields(self) -> None:
@@ -486,7 +486,7 @@ class CanvasToolsTests(unittest.TestCase):
             arguments={"course_id": 5, "assignment_id": 10, "submission_type": "online_upload"},
             session_id=self.session,
         ))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("file_ids", r.result)
 
     def test_submit_assignment_tool(self) -> None:
@@ -509,7 +509,7 @@ class CanvasToolsTests(unittest.TestCase):
             },
             session_id=self.session,
         ))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual(json.loads(r.result)["workflow_state"], "submitted")
 
     def test_extract_assignment_links_tool_uses_llm_and_validates_file(self) -> None:
@@ -558,7 +558,7 @@ class CanvasToolsTests(unittest.TestCase):
             },
             session_id=self.session,
         ))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         data = json.loads(r.result)
         self.assertTrue(data["llm_used"])
         self.assertEqual(data["links"][0]["file_id"], 13731620)

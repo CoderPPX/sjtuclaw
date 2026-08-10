@@ -56,15 +56,15 @@ class AnthropicAdapter(ProviderAdapter):
                     pending_tool_texts.append(msg.content)
                 pending_tool_use_blocks.append({
                     "type": "tool_use",
-                    "id": msg.tool_call_id,
-                    "name": msg.tool_name,
+                    "id": msg.toolCallId,
+                    "name": msg.toolName,
                     "input": msg.arguments,
                 })
             elif isinstance(msg, ToolResultMessage):
                 flushToolUses()
                 pending_tool_result_blocks.append({
                     "type": "tool_result",
-                    "tool_use_id": msg.tool_call_id,
+                    "tool_use_id": msg.toolCallId,
                     "content": msg.result,
                 })
             elif isinstance(msg, UserMessage) and msg.images:

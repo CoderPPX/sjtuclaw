@@ -76,12 +76,12 @@ class ToolExecutor:
             A ToolResult. If the tool doesn't exist, arguments are invalid, or
             the tool crashes, the result is marked as an error.
         """
-        tool = self._tool_registry.get(tool_call.tool_name)
+        tool = self._tool_registry.get(tool_call.toolName)
         if tool is None:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
-                tool_name=tool_call.tool_name,
-                result=f"Tool '{tool_call.tool_name}' not found",
+                tool_call_id=tool_call.toolCallId,
+                tool_name=tool_call.toolName,
+                result=f"Tool '{tool_call.toolName}' not found",
                 is_error=True,
             )
 
@@ -89,8 +89,8 @@ class ToolExecutor:
         err = _validateArguments(tool_call.arguments, tool.definition.parameters)
         if err is not None:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
-                tool_name=tool_call.tool_name,
+                tool_call_id=tool_call.toolCallId,
+                tool_name=tool_call.toolName,
                 result=f"Invalid arguments: {err}",
                 is_error=True,
             )
@@ -99,8 +99,8 @@ class ToolExecutor:
             return tool.execute(tool_call)
         except Exception as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
-                tool_name=tool_call.tool_name,
+                tool_call_id=tool_call.toolCallId,
+                tool_name=tool_call.toolName,
                 result=f"Tool execution failed: {e}",
                 is_error=True,
             )

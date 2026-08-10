@@ -89,7 +89,7 @@ def waitForServer(host: str, port: int, timeout: float = 10.0) -> bool:
 
 def serveWebServer(agent_runtime: AgentRuntime, session_manager: SessionManager) -> None:
     """Build the shared WebServer app and run uvicorn (blocking; call in a thread)."""
-    from app.webserver.server import createWebServerApp
+    from app.webserver.Server import createWebServerApp
     app = createWebServerApp(session_manager, agent_runtime, dev=False)
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
 

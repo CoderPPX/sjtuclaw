@@ -15,7 +15,7 @@ from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QApplication, QStyle
 
 from app.pet.PetSprite import PetSprite
-from app.pet.tray.factory import selectTrayBackend
+from app.pet.tray.Factory import selectTrayBackend
 
 
 def makePetIcon(size: int = 64) -> QIcon:

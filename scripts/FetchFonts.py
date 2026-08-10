@@ -12,7 +12,7 @@ glyphs already fall back to system fonts via the CSS font-family stack
 (``"IBM Plex Sans", -apple-system, sans-serif``).
 
 Usage:
-    python3 scripts/fetch-fonts.py
+    python3 scripts/FetchFonts.py
 
 Writes ``app/webgui/fonts/*.woff2`` and ``app/webgui/fonts.css``.
 """

@@ -33,7 +33,7 @@ class FakeChatManager:
 
     def new(self, title: str = "New Chat"):
         chat = Chat(title=title)
-        self._chats[chat.chat_id] = chat
+        self._chats[chat.chatId] = chat
         return chat
 
     def loadOrGet(self, chat_id: str):

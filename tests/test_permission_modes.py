@@ -31,20 +31,20 @@ def _am() -> ApprovalManager:
 class PermissionModesTest(unittest.TestCase):
     def test_default_mode_is_ask(self):
         am = _am()
-        self.assertEqual(am.permission_mode, MODE_ASK)
+        self.assertEqual(am.permissionMode, MODE_ASK)
 
     def test_ask_mode_needs_prompt(self):
         am = _am()
         a = am.decide("s1", "t1", "create_file", {"path": "a.txt", "content": "x"}, SAFETY_WRITE)
         self.assertEqual(a.status, "pending")
-        self.assertEqual(a.resolved_by, "")
+        self.assertEqual(a.resolvedBy, "")
 
     def test_accept_edits_auto_approves_write_not_shell(self):
         am = _am()
         am.setPermissionMode(MODE_ACCEPT_EDITS)
         w = am.decide("s1", "t1", "create_file", {"path": "a.txt"}, SAFETY_WRITE)
         self.assertEqual(w.status, "approved")
-        self.assertEqual(w.resolved_by, "auto:mode")
+        self.assertEqual(w.resolvedBy, "auto:mode")
         self.assertIn("accept_edits", w.reason)
         # shell still prompts in accept_edits
         s = am.decide("s1", "t2", "run_command", {"command": "ls"}, SAFETY_SHELL)
@@ -55,22 +55,22 @@ class PermissionModesTest(unittest.TestCase):
         am.setPermissionMode(MODE_PLAN)
         w = am.decide("s1", "t1", "create_file", {"path": "a"}, SAFETY_WRITE)
         self.assertEqual(w.status, "rejected")
-        self.assertEqual(w.resolved_by, "plan")
+        self.assertEqual(w.resolvedBy, "plan")
         self.assertIn("plan mode", w.reason)
         s = am.decide("s1", "t2", "run_command", {"command": "ls"}, SAFETY_SHELL)
         self.assertEqual(s.status, "rejected")
-        self.assertEqual(s.resolved_by, "plan")
+        self.assertEqual(s.resolvedBy, "plan")
 
     def test_full_mode_approves_all(self):
         am = _am()
         am.setPermissionMode(MODE_FULL)
         w = am.decide("s1", "t1", "create_file", {"path": "a"}, SAFETY_WRITE)
         self.assertEqual(w.status, "approved")
-        self.assertEqual(w.resolved_by, "auto:mode")
+        self.assertEqual(w.resolvedBy, "auto:mode")
         self.assertIn("full", w.reason)
         s = am.decide("s1", "t2", "run_command", {"command": "rm -rf /"}, SAFETY_SHELL)
         self.assertEqual(s.status, "approved")
-        self.assertEqual(s.resolved_by, "auto:mode")
+        self.assertEqual(s.resolvedBy, "auto:mode")
 
     def test_deny_rule_beats_full_mode(self):
         # deny is safety-first: it overrides even full mode (tested fully in
@@ -80,7 +80,7 @@ class PermissionModesTest(unittest.TestCase):
         am.addDenyRule("run_command", "rm -rf *", "session")
         a = am.decide("s1", "t1", "run_command", {"command": "rm -rf /"}, SAFETY_SHELL)
         self.assertEqual(a.status, "rejected")
-        self.assertEqual(a.resolved_by, "deny")
+        self.assertEqual(a.resolvedBy, "deny")
 
     def test_invalid_mode_raises(self):
         am = _am()

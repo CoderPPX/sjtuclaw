@@ -223,9 +223,9 @@ class SchedulerRouterTest(unittest.TestCase):
     def test_taskdict_roundtrip_preserves_run_at(self):
         t = SchedulerTask(session_id="s1", name="n", prompt="p", run_at="2099-01-01T09:00:00+00:00")
         t2 = SchedulerTask.fromDict(t.toDict())
-        self.assertTrue(t2.is_one_shot)
-        self.assertEqual(t2.run_at, "2099-01-01T09:00:00+00:00")
-        self.assertIsNone(t2.cron_expression)
+        self.assertTrue(t2.isOneShot)
+        self.assertEqual(t2.runAt, "2099-01-01T09:00:00+00:00")
+        self.assertIsNone(t2.cronExpression)
 
 
 if __name__ == "__main__":

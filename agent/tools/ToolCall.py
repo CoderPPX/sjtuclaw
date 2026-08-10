@@ -18,11 +18,11 @@ class ToolCall:
         self._session_id = session_id
 
     @property
-    def tool_call_id(self) -> str:
+    def toolCallId(self) -> str:
         return self._tool_call_id
 
     @property
-    def tool_name(self) -> str:
+    def toolName(self) -> str:
         return self._tool_name
 
     @property
@@ -30,9 +30,9 @@ class ToolCall:
         return self._arguments
 
     @property
-    def session_id(self) -> str:
+    def sessionId(self) -> str:
         return self._session_id
 
-    @session_id.setter
-    def session_id(self, value: str) -> None:
+    @sessionId.setter
+    def sessionId(self, value: str) -> None:
         self._session_id = value

@@ -1,7 +1,7 @@
 import unittest
 
 from agent.runtime.Messages import ToolCallMessage, ToolResultMessage
-from app.cli.widgets import ToolChainBlock
+from app.cli.Widgets import ToolChainBlock
 from gateway.SessionRouter import serializeMessage
 
 
@@ -25,10 +25,10 @@ class ToolGroupingUiTest(unittest.TestCase):
     def test_cli_tool_chain_uses_compact_title_and_stays_collapsed_on_error(self) -> None:
         chain = ToolChainBlock()
 
-        chain.append_call("read_file", {"path": "README.md"})
-        chain.append_result("read_file", "ok", False)
-        chain.append_call("run_command", {"command": "false"})
-        chain.append_result("run_command", "failed", True)
+        chain.appendCall("read_file", {"path": "README.md"})
+        chain.appendResult("read_file", "ok", False)
+        chain.appendCall("run_command", {"command": "false"})
+        chain.appendResult("run_command", "failed", True)
 
         self.assertEqual(chain.title, "Called 2 tools")
         self.assertTrue(chain.collapsed)
@@ -36,7 +36,7 @@ class ToolGroupingUiTest(unittest.TestCase):
     def test_cli_tool_chain_can_start_expanded(self) -> None:
         chain = ToolChainBlock(collapsed=False)
 
-        chain.append_call("read_file", {"path": "README.md"})
+        chain.appendCall("read_file", {"path": "README.md"})
 
         self.assertEqual(chain.title, "Called 1 tool")
         self.assertFalse(chain.collapsed)

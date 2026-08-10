@@ -38,7 +38,7 @@ class SkillRegistry:
     def listAll(self) -> list[Skill]:
         return [skill for name in self._skills if (skill := self.get(name)) is not None]
 
-    def index(self) -> list[dict[str, str]]:
+    def index(self) -> list[dict[str, object]]:
         return [skill.toIndexEntry() for skill in self._skills.values()]
 
     def resolveResource(

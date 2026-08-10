@@ -22,9 +22,9 @@ class Summary:
         self._updated_at = datetime.now(timezone.utc)
 
     @property
-    def updated_at(self) -> datetime:
+    def updatedAt(self) -> datetime:
         return self._updated_at
 
     @property
-    def is_empty(self) -> bool:
+    def isEmpty(self) -> bool:
         return not self._content.strip()

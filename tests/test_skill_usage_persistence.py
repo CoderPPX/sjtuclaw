@@ -23,8 +23,8 @@ class SkillUsagePersistenceTest(unittest.TestCase):
             store = SessionStore(root / "sessions")
             store.save(session)
             loaded = store.load("s1")
-            self.assertEqual(loaded.skill_usage_records[0]["skill_name"], "course-report")
-            self.assertEqual(loaded.skill_usage_records[0]["output_path"], "report.md")
+            self.assertEqual(loaded.skillUsageRecords[0]["skill_name"], "course-report")
+            self.assertEqual(loaded.skillUsageRecords[0]["output_path"], "report.md")
         finally:
             usage_module.USAGE_DIR = original_usage_dir
             import shutil

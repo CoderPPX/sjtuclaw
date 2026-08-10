@@ -14,11 +14,11 @@ class ToolResult:
         self._is_error = is_error
 
     @property
-    def tool_call_id(self) -> str:
+    def toolCallId(self) -> str:
         return self._tool_call_id
 
     @property
-    def tool_name(self) -> str:
+    def toolName(self) -> str:
         return self._tool_name
 
     @property
@@ -26,5 +26,5 @@ class ToolResult:
         return self._result
 
     @property
-    def is_error(self) -> bool:
+    def isError(self) -> bool:
         return self._is_error

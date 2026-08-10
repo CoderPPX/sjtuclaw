@@ -27,10 +27,10 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
         return owner_id, parsed.context_type or "session"
 
     def _owned(tasks, owner_id: str, owner_type: str):
-        return [t for t in tasks if t.session_id == owner_id and t.owner_type == owner_type]
+        return [t for t in tasks if t.sessionId == owner_id and t.ownerType == owner_type]
 
     def _schedule(t) -> str:
-        return t.cron_expression or t.run_at or ""
+        return t.cronExpression or t.runAt or ""
 
     def _add(parsed) -> CommandOutcome:
         owner_id, owner_type = _owner(parsed)
@@ -61,7 +61,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
             return CommandOutcome(kind="error", message=str(e))
         return CommandOutcome(
             kind="result",
-            result={"title": "Task added", "lines": [f"{t.name}  {t.task_id}  {_schedule(t)}"]},
+            result={"title": "Task added", "lines": [f"{t.name}  {t.taskId}  {_schedule(t)}"]},
         )
 
     def _list(parsed) -> CommandOutcome:
@@ -71,7 +71,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
         tasks = _owned(scheduler_manager.listTasks(), owner_id, owner_type)
         if not tasks:
             return CommandOutcome(kind="result", result={"title": "Tasks (0)", "lines": ["(no tasks)"]})
-        lines = [f"{t.name}  {t.task_id}  {_schedule(t)}  {t.status}" for t in tasks]
+        lines = [f"{t.name}  {t.taskId}  {_schedule(t)}  {t.status}" for t in tasks]
         return CommandOutcome(kind="result", result={"title": f"Tasks ({len(tasks)})", "lines": lines})
 
     def _delete(parsed) -> CommandOutcome:
@@ -96,15 +96,15 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
         if not matches:
             return CommandOutcome(kind="error", message=f"No task named: {name}")
         if len(matches) > 1:
-            ids = ", ".join(t.task_id for t in matches)
+            ids = ", ".join(t.taskId for t in matches)
             return CommandOutcome(
                 kind="error",
                 message=f"Multiple tasks named '{name}'; use --id to disambiguate: {ids}",
             )
         t = matches[0]
-        scheduler_manager.deleteTask(t.task_id)
+        scheduler_manager.deleteTask(t.taskId)
         return CommandOutcome(
-            kind="result", result={"title": "Task deleted", "lines": [f"{t.name}  {t.task_id}"]},
+            kind="result", result={"title": "Task deleted", "lines": [f"{t.name}  {t.taskId}"]},
         )
 
     return [

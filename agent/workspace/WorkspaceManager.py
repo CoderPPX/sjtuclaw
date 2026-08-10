@@ -62,7 +62,7 @@ class WorkspaceManager:
         ws = self._workspaces.get(session_id)
         if ws is None:
             return None
-        return PathResolver(ws.root_path)
+        return PathResolver(ws.rootPath)
 
     def deleteWorkspace(self, session_id: str) -> None:
         """Drop the in-memory binding for a session (files on disk are untouched)."""

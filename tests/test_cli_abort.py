@@ -1,6 +1,6 @@
 import unittest
 
-from app.cli.app import SjtuclawApp
+from app.cli.App import SjtuclawApp
 
 
 class _Runtime:

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Shuiyuan Deep Search"
+  short_description: "对水源社区进行多轮、证据驱动的只读深度调研"
+  default_prompt: "请对这个水源社区问题进行多来源只读深度调研，并给出带真实链接的中文报告。"

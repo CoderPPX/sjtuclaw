@@ -34,7 +34,7 @@ class CreateTaskPayload(BaseModel):
 def _enrich(task, scheduler_manager) -> dict[str, Any]:
     """Task dict + the scheduler's next fire time (for the UI list)."""
     d = task.toDict()
-    nr = scheduler_manager.nextRunTime(task.task_id)
+    nr = scheduler_manager.nextRunTime(task.taskId)
     d["next_run_at"] = nr.isoformat() if nr else None
     return d
 
@@ -51,9 +51,9 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
         if session_id and chat_id:
             raise HTTPException(status_code=400, detail="Filter by either session_id or chat_id, not both")
         if session_id:
-            tasks = [t for t in tasks if t.owner_type == "session" and t.session_id == session_id]
+            tasks = [t for t in tasks if t.ownerType == "session" and t.sessionId == session_id]
         if chat_id:
-            tasks = [t for t in tasks if t.owner_type == "chat" and t.owner_id == chat_id]
+            tasks = [t for t in tasks if t.ownerType == "chat" and t.ownerId == chat_id]
         return [_enrich(t, scheduler_manager) for t in tasks]
 
     @router.post("")

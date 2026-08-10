@@ -5,11 +5,13 @@ from agent.context.ContextBuilder import ContextBuilder
 from agent.context.CompactionManager import CompactionManager
 from agent.context.RuntimeConfig import RuntimeConfig
 from agent.providers.LLMClient import LLMClient, LLMError
+from agent.providers.ModelCatalog import ModelCatalog
 from agent.tools.ToolRegistry import ToolRegistry
 from agent.tools.ToolExecutor import ToolExecutor
 from agent.tools.ToolCall import ToolCall
 from agent.tools.ToolResult import ToolResult
 from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_SHELL
+from agent.runtime.CapabilityPolicy import CapabilityPolicy
 from agent.approval.ApprovalManager import ApprovalManager
 from agent.approval.RiskHint import riskHint
 from agent.runtime.Messages import (
@@ -29,6 +31,7 @@ from agent.runtime.StreamEvents import (
 
 CHAT_ALLOWED_TOOL_NAMES = frozenset({
     "read_attachment",
+    "run_workflow",
     # Shuiyuan (Discourse) - workspace-free API tools, safe in Chat.
     "search_shuiyuan",
     "check_shuiyuan_replies",
@@ -69,10 +72,12 @@ class AgentRuntime:
         approval_manager: ApprovalManager | None = None,
         workspace_manager: "WorkspaceManager | None" = None,
         chat_manager: ChatManager | None = None,
+        model_catalog: ModelCatalog | None = None,
     ) -> None:
         self._session_manager = session_manager
         self._chat_manager = chat_manager
         self._llm_client = llm_client
+        self._model_catalog = model_catalog
         self._context_builder = context_builder
         self._compaction_manager = compaction_manager
         self._tool_registry = tool_registry
@@ -103,6 +108,12 @@ class AgentRuntime:
     def setLlmClient(self, llm_client: LLMClient) -> None:
         """Swap the active LLM client (used when the default model changes)."""
         self._llm_client = llm_client
+
+    def isOwnerBusy(self, owner_id: str) -> bool:
+        """Return whether an owner currently has a queued/running agent loop."""
+        with self._session_locks_guard:
+            lock = self._session_locks.get(owner_id)
+            return bool(lock and lock.locked())
 
     def _touchAndPersist(self, session: Any, session_id: str, manager: Any = None) -> None:
         """Mark a conversation updated and persist it."""
@@ -187,7 +198,7 @@ class AgentRuntime:
             return False
         if batch and batch_idx < len(batch):
             for tc in batch[batch_idx:]:
-                if allow_skills and tc.tool_name == "select_skill":
+                if allow_skills and tc.toolName == "select_skill":
                     continue
                 self._abortToolCall(tc, conversation, on_event)
         self._touchAndPersist(session, session_id, manager)
@@ -200,17 +211,17 @@ class AgentRuntime:
         """Write an aborted tool_result for a tool that was never executed."""
         msg = "Tool execution aborted by user."
         result = ToolResult(
-            tool_call_id=tc.tool_call_id, tool_name=tc.tool_name,
+            tool_call_id=tc.toolCallId, tool_name=tc.toolName,
             result=msg, is_error=True,
         )
         conversation.addMessage(ToolResultMessage(
-            tool_call_id=result.tool_call_id, tool_name=result.tool_name,
-            content=result.result, result=result.result, is_error=result.is_error,
+            tool_call_id=result.toolCallId, tool_name=result.toolName,
+            content=result.result, result=result.result, is_error=result.isError,
         ))
         if on_event:
             on_event(ToolResultEvent(
-                tool_call_id=result.tool_call_id, tool_name=result.tool_name,
-                result=result.result, is_error=result.is_error,
+                tool_call_id=result.toolCallId, tool_name=result.toolName,
+                result=result.result, is_error=result.isError,
             ))
 
     # ── Public entry points (thin wrappers over the shared loop) ────────────
@@ -372,11 +383,20 @@ class AgentRuntime:
                 owner, include_skills=allow_skills
             )
             definitions = self._toolDefinitions(
-                CHAT_ALLOWED_TOOL_NAMES if context_type == "chat" else None
+                CHAT_ALLOWED_TOOL_NAMES if context_type == "chat" else None,
+                context_type=context_type,
             )
-            result = self._compaction_manager.compactNow(
-                owner, context, definitions
-            )
+            if self._model_catalog is not None:
+                if owner.modelSelection is None:
+                    owner.modelSelection = self._model_catalog.defaultSelection
+                with self._model_catalog.activate(owner.modelSelection):
+                    result = self._compaction_manager.compactNow(
+                        owner, context, definitions
+                    )
+            else:
+                result = self._compaction_manager.compactNow(
+                    owner, context, definitions
+                )
             if result["compacted"] > 0:
                 self._touchAndPersist(owner, owner_id, manager)
             return result
@@ -398,8 +418,8 @@ class AgentRuntime:
 
         # Re-establish the in-memory workspace binding for this session
         # (the path is persisted on the session; the binding is in-memory).
-        if self._workspace_manager is not None and session.workspace_path:
-            self._workspace_manager.ensureBound(session.session_id, session.workspace_path)
+        if self._workspace_manager is not None and session.workspacePath:
+            self._workspace_manager.ensureBound(session.sessionId, session.workspacePath)
 
         # Explicit skill: load immediately + record usage (README §9.4).
         # Auto-selected skills (via the select_skill tool) are recorded in
@@ -407,13 +427,12 @@ class AgentRuntime:
         if skill_name and self._skill_registry:
             skill = self._skill_registry.get(skill_name)
             if skill:
-                session.selected_skill = skill_name
+                session.selectedSkill = skill_name
                 self._usage_tracker.record(SkillUsageRecord(
                     skill_name=skill_name, session_id=session_id,
                     source="explicit", user_task=user_message,
                 ), session=session)
 
-        self._applyApprovalMode(session.approval_mode)
         self._appendUserMessage(session, session_id, user_message)
         self._touchAndPersist(session, session_id)
         return session
@@ -425,26 +444,9 @@ class AgentRuntime:
         chat = self._chat_manager.loadOrGet(chat_id)
         if chat is None:
             raise LLMError(f"Chat not found: {chat_id}")
-        self._applyApprovalMode(chat.approval_mode)
         self._appendUserMessage(chat, chat_id, user_message)
         self._touchAndPersist(chat, chat_id, self._chat_manager)
         return chat
-
-    def _applyApprovalMode(self, mode: str) -> None:
-        """Apply a context's persisted approval mode to the shared manager.
-
-        In-memory only (the mode is persisted with the session/chat, not to the
-        global config). Best-effort: an invalid stored value falls back to 'ask'.
-        """
-        if self._approval_manager is None:
-            return
-        try:
-            self._approval_manager.setPermissionMode(mode)
-        except ValueError:
-            try:
-                self._approval_manager.setPermissionMode("ask")
-            except ValueError:
-                pass
 
     def _appendUserMessage(self, session: Any, session_id: str, user_message: str) -> None:
         """Present new attachments and append the user turn."""
@@ -465,7 +467,7 @@ class AgentRuntime:
         """Image attachment ids not yet bound to any UserMessage (plan §4.3).
 
         Bound once to the next user turn; the binding persists via
-        UserMessage.attachment_ids so it is not re-migrated on later turns.
+        UserMessage.attachmentIds so it is not re-migrated on later turns.
         """
         service = self._context_builder.attachmentService()
         if service is None:
@@ -473,9 +475,9 @@ class AgentRuntime:
         bound: set[str] = set()
         for msg in session.conversation.getMessages():
             if isinstance(msg, UserMessage):
-                bound.update(msg.attachment_ids)
+                bound.update(msg.attachmentIds)
         ids: list[str] = []
-        for att in service.list(session.session_id):
+        for att in service.list(session.sessionId):
             if att.mime_type.startswith("image/") and att.attachment_id not in bound:
                 ids.append(att.attachment_id)
         return ids
@@ -550,6 +552,71 @@ class AgentRuntime:
         allow_skills: bool = True,
         force_stream_llm: bool = False,
     ) -> str:
+        """Bind one immutable model snapshot, then execute the agent loop."""
+        try:
+            if self._model_catalog is None:
+                return self._runLoopBound(
+                    session, session_id, conversation, on_event,
+                    manager=manager,
+                    allowed_tool_names=allowed_tool_names,
+                    allow_skills=allow_skills,
+                    force_stream_llm=force_stream_llm,
+                )
+            if session.modelSelection is None:
+                session.modelSelection = self._model_catalog.defaultSelection
+                self._touchAndPersist(session, session_id, manager)
+            with self._model_catalog.activate(session.modelSelection):
+                return self._runLoopBound(
+                    session, session_id, conversation, on_event,
+                    manager=manager,
+                    allowed_tool_names=allowed_tool_names,
+                    allow_skills=allow_skills,
+                    force_stream_llm=force_stream_llm,
+                )
+        except Exception:
+            # The user turn is persisted by _prepare() before the LLM call. If
+            # the run then fails, persist a matching assistant-side terminal
+            # message as well. Otherwise the Web UI briefly shows its SSE error
+            # and immediately loses it when it refreshes from disk, leaving an
+            # apparently missing final turn after reload.
+            self._recordRunFailure(session, session_id, conversation, manager)
+            raise
+
+    def _recordRunFailure(
+        self,
+        session: Any,
+        session_id: str,
+        conversation: Any,
+        manager: Any = None,
+    ) -> None:
+        """Persist a safe, durable terminal message for a failed agent run."""
+        message = (
+            "Generation failed before a response was completed. "
+            "Your message was preserved; please retry."
+        )
+        try:
+            conversation.addMessage(AssistantMessage(content=message))
+            self._touchAndPersist(session, session_id, manager)
+        except Exception as persist_error:
+            # Never hide the original provider/runtime exception behind a
+            # secondary persistence failure.
+            print(
+                f"Warning: failed to persist run failure for {session_id[:8]}...: "
+                f"{persist_error}",
+                file=sys.stderr,
+            )
+
+    def _runLoopBound(
+        self,
+        session,
+        session_id: str,
+        conversation,
+        on_event,
+        manager: Any = None,
+        allowed_tool_names: frozenset[str] | None = None,
+        allow_skills: bool = True,
+        force_stream_llm: bool = False,
+    ) -> str:
         """The single agent loop. on_event=None for run() semantics, else stream.
 
         README §5.8: no total iteration cap; the per-turn tool batch is capped
@@ -560,7 +627,7 @@ class AgentRuntime:
         remaining tools in the batch get an aborted ToolResult, the session is
         persisted, and the loop returns ``"(aborted)"``.
         """
-        per_turn_cap = self._runtime_config.max_tool_calls_per_turn
+        per_turn_cap = self._runtime_config.maxToolCallsPerTurn
         abort_ev = self._abortEvent(session_id)
         while True:
             # ── Checkpoint 1: top of each loop iteration ──────────────────
@@ -570,17 +637,26 @@ class AgentRuntime:
             ):
                 return "(aborted)"
 
-            tool_defs = self._toolDefinitions(allowed_tool_names)
+            context_type = "chat" if manager is self._chat_manager else "session"
+            tool_defs = self._toolDefinitions(
+                allowed_tool_names,
+                context_type=context_type,
+            )
+            if (
+                self._model_catalog is not None
+                and not self._model_catalog.currentContext().config.capabilities.tools
+            ):
+                tool_defs = []
             final_messages = (
                 self._context_builder.build(session)
                 if allow_skills
                 else self._context_builder.build(session, include_skills=False)
             )
-            compacted_before = session.compacted_up_to
+            compacted_before = session.compactedUpTo
             self._compaction_manager.compactIfNeeded(
                 session, final_messages, tool_defs
             )
-            if session.compacted_up_to != compacted_before:
+            if session.compactedUpTo != compacted_before:
                 # Compaction is a state mutation and must survive an ensuing
                 # LLM/tool failure. Persist it immediately before continuing.
                 self._touchAndPersist(session, session_id, manager)
@@ -588,7 +664,7 @@ class AgentRuntime:
                     summary = session.summary.content if session.summary else ""
                     preview = summary[:160] + ("..." if len(summary) > 160 else "")
                     on_event(StatusEvent(
-                        status=f"Compacted {session.compacted_up_to - compacted_before} messages"
+                        status=f"Compacted {session.compactedUpTo - compacted_before} messages"
                         + (f": {preview}" if preview else "")
                     ))
             final_messages = (
@@ -634,8 +710,8 @@ class AgentRuntime:
                 for tc in batch:
                     conversation.addMessage(ToolCallMessage(
                         content=assistant_text,
-                        tool_call_id=tc.tool_call_id,
-                        tool_name=tc.tool_name,
+                        tool_call_id=tc.toolCallId,
+                        tool_name=tc.toolName,
                         arguments=tc.arguments,
                     ))
                 # Persist NOW so that pending tool calls are visible on reload /
@@ -658,20 +734,23 @@ class AgentRuntime:
                 # Explicit user-invoked skills (skill_name arg on run/runStream)
                 # bypass this gate, having been chosen by the user directly.
                 for tc in batch:
-                    if allow_skills and tc.tool_name == "select_skill":
-                        self._gateSkillUse(session, tc, conversation, on_event, abort_ev)
+                    if allow_skills and tc.toolName == "select_skill":
+                        self._gateSkillUse(
+                            session, tc, conversation, on_event, abort_ev,
+                            permission_mode=session.approvalMode,
+                        )
                 # Emit tool-call events to the stream (skip select_skill)
                 if on_event:
                     for tc in batch:
-                        if not (allow_skills and tc.tool_name == "select_skill"):
+                        if not (allow_skills and tc.toolName == "select_skill"):
                             on_event(ToolCallEvent(
-                                tool_call_id=tc.tool_call_id,
-                                tool_name=tc.tool_name,
+                                tool_call_id=tc.toolCallId,
+                                tool_name=tc.toolName,
                                 arguments=tc.arguments,
                             ))
                 # Execute non-select_skill tools (skip select_skill)
                 for idx, tc in enumerate(batch):
-                    if allow_skills and tc.tool_name == "select_skill":
+                    if allow_skills and tc.toolName == "select_skill":
                         continue
                     # ── Checkpoint 4: before each tool ─────────────────────
                     if self._checkAbort(session_id, session, conversation, on_event,
@@ -680,7 +759,7 @@ class AgentRuntime:
                         return "(aborted)"
                     if on_event:
                         on_event(StatusEvent(status="Calling Tool"))
-                    tc.session_id = session_id  # per-call, not singleton (concurrency-safe)
+                    tc.sessionId = session_id  # per-call, not singleton (concurrency-safe)
                     result = self._executeWithApproval(
                         session_id,
                         tc,
@@ -688,20 +767,21 @@ class AgentRuntime:
                         on_event,
                         abort_ev,
                         allowed_tool_names=allowed_tool_names,
+                        permission_mode=session.approvalMode,
                     )
                     # ── Checkpoint 5: after each tool, before next tool ────
                     if result.result == "(aborted)":
                         # _executeWithApproval returned an abort sentinel;
                         # close out the remaining tools in the batch.
                         for rem in batch[idx+1:]:
-                            if allow_skills and rem.tool_name == "select_skill":
+                            if allow_skills and rem.toolName == "select_skill":
                                 continue
                             self._abortToolCall(rem, conversation, on_event)
                         self._touchAndPersist(session, session_id, manager)
                         if on_event:
                             on_event(StatusEvent(status="Idle"))
                         return "(aborted)"
-                    if truncated and result.is_error:
+                    if truncated and result.isError:
                         result.result = (
                             f"Output was truncated by the token limit. "
                             f"{result.result}. "
@@ -711,18 +791,18 @@ class AgentRuntime:
                             f"Please continue from where you left off."
                         )
                     conversation.addMessage(ToolResultMessage(
-                        tool_call_id=result.tool_call_id,
-                        tool_name=result.tool_name,
+                        tool_call_id=result.toolCallId,
+                        tool_name=result.toolName,
                         content=result.result,
                         result=result.result,
-                        is_error=result.is_error,
+                        is_error=result.isError,
                     ))
                     if on_event:
                         on_event(ToolResultEvent(
-                            tool_call_id=result.tool_call_id,
-                            tool_name=result.tool_name,
+                            tool_call_id=result.toolCallId,
+                            tool_name=result.toolName,
                             result=result.result,
-                            is_error=result.is_error,
+                            is_error=result.isError,
                         ))
                 self._touchAndPersist(session, session_id, manager)
                 continue  # next LLM turn with tool results
@@ -741,7 +821,7 @@ class AgentRuntime:
                     on_event(AssistantDoneEvent(text=""))
             self._touchAndPersist(session, session_id, manager)
             if allow_skills:
-                session.selected_skill = None  # Clear skill for next turn
+                session.selectedSkill = None  # Clear skill for next turn
             if on_event:
                 on_event(StatusEvent(status="Idle"))
             return assistant_text
@@ -749,15 +829,16 @@ class AgentRuntime:
     def _toolDefinitions(
         self,
         allowed_tool_names: frozenset[str] | None = None,
+        *,
+        context_type: str = "session",
+        capabilities: frozenset[str] | None = None,
     ) -> list:
         definitions = self._tool_registry.definitions()
-        if allowed_tool_names is None:
-            return definitions
-        return [
-            definition
-            for definition in definitions
-            if definition.name in allowed_tool_names
-        ]
+        return CapabilityPolicy(
+            context_type=context_type,
+            capabilities=capabilities or frozenset(),
+            allowed_tool_names=allowed_tool_names,
+        ).filter(definitions)
 
     def _handleSelectSkill(self, session, tc: ToolCall, conversation) -> None:
         """Handle select_skill tool call: load skill context, record usage."""
@@ -767,7 +848,7 @@ class AgentRuntime:
         # Record usage
         self._usage_tracker.record(SkillUsageRecord(
             skill_name=skill_name,
-            session_id=session.session_id,
+            session_id=session.sessionId,
             source="auto",
             user_task="",
             reason=reason,
@@ -779,11 +860,11 @@ class AgentRuntime:
         if self._skill_registry:
             skill = self._skill_registry.get(skill_name)
             if skill:
-                session.selected_skill = skill_name
+                session.selectedSkill = skill_name
                 msg = f"Skill '{skill_name}' loaded" + (f": {reason}" if reason else "") + "."
                 conversation.addMessage(
                     ToolResultMessage(
-                        tool_call_id=tc.tool_call_id,
+                        tool_call_id=tc.toolCallId,
                         tool_name="select_skill",
                         content=msg,
                         result=msg,
@@ -793,7 +874,7 @@ class AgentRuntime:
             else:
                 conversation.addMessage(
                     ToolResultMessage(
-                        tool_call_id=tc.tool_call_id,
+                        tool_call_id=tc.toolCallId,
                         tool_name="select_skill",
                         content=f"Skill not found: {skill_name}",
                         result=f"Skill not found: {skill_name}",
@@ -802,7 +883,8 @@ class AgentRuntime:
                 )
 
     def _gateSkillUse(self, session, tc: ToolCall, conversation, on_event,
-                      abort_ev: Any = None) -> None:
+                      abort_ev: Any = None,
+                      permission_mode: str | None = None) -> None:
         """Gate autonomous skill use through approval (README §9.4).
 
         The model selecting a skill is an autonomous action the user must be
@@ -818,22 +900,23 @@ class AgentRuntime:
         """
         am = self._approval_manager
         approval = am.decide(
-            session_id=session.session_id, tool_call_id=tc.tool_call_id,
+            session_id=session.sessionId, tool_call_id=tc.toolCallId,
             tool_name="select_skill", arguments=tc.arguments, safety=SAFETY_SHELL,
+            permission_mode=permission_mode,
         )
 
-        if approval.status == "approved" and approval.resolved_by.startswith("auto"):
+        if approval.status == "approved" and approval.resolvedBy.startswith("auto"):
             if on_event:
                 on_event(ApprovalAutoApprovedEvent(
-                    approval_id=approval.approval_id,
+                    approval_id=approval.approvalId,
                     tool_name="select_skill", arguments=tc.arguments,
                     reason=approval.reason,
                 ))
-            am.markExecuted(approval.approval_id)
+            am.markExecuted(approval.approvalId)
             self._handleSelectSkill(session, tc, conversation)
             return
 
-        if approval.status == "rejected" and approval.resolved_by in ("plan", "deny"):
+        if approval.status == "rejected" and approval.resolvedBy in ("plan", "deny"):
             self._skillDenied(tc, conversation, approval.reason)
             return
 
@@ -841,12 +924,12 @@ class AgentRuntime:
             if not am.interactive:
                 if on_event:
                     on_event(ApprovalRequiredEvent(
-                        approval_id=approval.approval_id,
+                        approval_id=approval.approvalId,
                         tool_name="select_skill", arguments=tc.arguments,
                         risk_hint=riskHint("select_skill", tc.arguments),
                     ))
                     approval = am.waitForDecision(
-                        approval.approval_id, cancel_event=abort_ev)
+                        approval.approvalId, cancel_event=abort_ev)
                     if approval is not None and approval.status == "pending":
                         self._skillDenied(tc, conversation, "skill use aborted by user")
                         return
@@ -860,14 +943,14 @@ class AgentRuntime:
             self._skillDenied(tc, conversation, status + (f": {reason}" if reason else ""))
             return
 
-        am.markExecuted(approval.approval_id)
+        am.markExecuted(approval.approvalId)
         self._handleSelectSkill(session, tc, conversation)
 
     def _skillDenied(self, tc: ToolCall, conversation, reason: str) -> None:
         """Append a tool_result telling the model the skill was not loaded."""
         msg = f"Skill use not approved ({reason})."
         conversation.addMessage(ToolResultMessage(
-            tool_call_id=tc.tool_call_id,
+            tool_call_id=tc.toolCallId,
             tool_name="select_skill",
             content=msg,
             result=msg,
@@ -882,75 +965,77 @@ class AgentRuntime:
         on_event,
         abort_ev: Any = None,
         allowed_tool_names: frozenset[str] | None = None,
+        permission_mode: str | None = None,
     ) -> ToolResult:
-        if allowed_tool_names is not None and tc.tool_name not in allowed_tool_names:
+        if allowed_tool_names is not None and tc.toolName not in allowed_tool_names:
             return ToolResult(
-                tool_call_id=tc.tool_call_id,
-                tool_name=tc.tool_name,
-                result=f"Tool '{tc.tool_name}' is not available in Chat.",
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result=f"Tool '{tc.toolName}' is not available in Chat.",
                 is_error=True,
             )
         am = self._approval_manager
-        tool = self._tool_registry.get(tc.tool_name)
-        safety = tool.definition.safety_level if tool is not None else SAFETY_READ_ONLY
+        tool = self._tool_registry.get(tc.toolName)
+        safety = tool.definition.safetyLevel if tool is not None else SAFETY_READ_ONLY
         if not am.requiresApproval(safety):
             return self._tool_executor.execute(tc)
 
         approval = am.decide(
-            session_id=session_id, tool_call_id=tc.tool_call_id,
-            tool_name=tc.tool_name, arguments=tc.arguments, safety=safety,
+            session_id=session_id, tool_call_id=tc.toolCallId,
+            tool_name=tc.toolName, arguments=tc.arguments, safety=safety,
+            permission_mode=permission_mode,
         )
 
-        if approval.status == "approved" and approval.resolved_by.startswith("auto"):
+        if approval.status == "approved" and approval.resolvedBy.startswith("auto"):
             if on_event:
                 on_event(ApprovalAutoApprovedEvent(
-                    approval_id=approval.approval_id,
-                    tool_name=tc.tool_name,
+                    approval_id=approval.approvalId,
+                    tool_name=tc.toolName,
                     arguments=tc.arguments,
                     reason=approval.reason,
                 ))
             result = self._tool_executor.execute(tc)
-            am.markExecuted(approval.approval_id)
+            am.markExecuted(approval.approvalId)
             return result
 
-        if approval.status == "rejected" and approval.resolved_by in ("plan", "deny"):
+        if approval.status == "rejected" and approval.resolvedBy in ("plan", "deny"):
             return ToolResult(
-                tool_call_id=tc.tool_call_id,
-                tool_name=tc.tool_name,
-                result=f"Approval rejected for {tc.tool_name}: {approval.reason}",
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result=f"Approval rejected for {tc.toolName}: {approval.reason}",
                 is_error=True,
             )
 
         if approval.status == "pending":
             if not am.interactive:
                 if on_event:
-                    hint = riskHint(tc.tool_name, tc.arguments)
+                    hint = riskHint(tc.toolName, tc.arguments)
                     if tool is not None:
                         extra = tool.approvalHint(tc.arguments)
                         if extra:
                             hint = f"{hint} · {extra}" if hint else extra
                     on_event(ApprovalRequiredEvent(
-                        approval_id=approval.approval_id,
-                        tool_name=tc.tool_name,
+                        approval_id=approval.approvalId,
+                        tool_name=tc.toolName,
                         arguments=tc.arguments,
                         risk_hint=hint,
                     ))
                     approval = am.waitForDecision(
-                        approval.approval_id, cancel_event=abort_ev)
+                        approval.approvalId, cancel_event=abort_ev)
                     # Abort: waitForDecision returned with status still pending;
                     # the caller will clean up remaining tools in the batch.
                     if approval is not None and approval.status == "pending":
                         return ToolResult(
-                            tool_call_id=tc.tool_call_id,
-                            tool_name=tc.tool_name,
+                            tool_call_id=tc.toolCallId,
+                            tool_name=tc.toolName,
                             result="(aborted)",
                             is_error=True,
                         )
                 else:
                     return ToolResult(
-                        tool_call_id=tc.tool_call_id,
-                        tool_name=tc.tool_name,
-                        result=f"Approval required for {tc.tool_name} but no interactive UI is available (unattended mode).",
+                        tool_call_id=tc.toolCallId,
+                        tool_name=tc.toolName,
+                        result=f"Approval required for {tc.toolName} but no interactive UI is available (unattended mode).",
                         is_error=True,
                     )
 
@@ -959,11 +1044,11 @@ class AgentRuntime:
             reason = approval.reason if approval else ""
             suffix = f": {reason}" if reason else ""
             return ToolResult(
-                tool_call_id=tc.tool_call_id,
-                tool_name=tc.tool_name,
-                result=f"Approval {status} for {tc.tool_name}{suffix}",
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result=f"Approval {status} for {tc.toolName}{suffix}",
                 is_error=True,
             )
         result = self._tool_executor.execute(tc)
-        am.markExecuted(approval.approval_id)
+        am.markExecuted(approval.approvalId)
         return result

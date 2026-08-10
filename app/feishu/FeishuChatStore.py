@@ -48,15 +48,15 @@ class FeishuChatStore:
             chat = chat_manager.loadOrGet(chat_id) if chat_id else None
             if chat is None:
                 chat = chat_manager.new(title=title)
-                self._map[feishu_chat_id] = chat.chat_id
+                self._map[feishu_chat_id] = chat.chatId
                 self._save()
             # Feishu is an unattended bot (cannot render approval prompts), so
             # its chats always run in 'full' auto-approve mode - persisted with
             # the chat via the same per-context mechanism as any other chat.
-            if chat.approval_mode != "full":
-                chat.approval_mode = "full"
-                chat_manager.save(chat.chat_id)
-            return chat.chat_id
+            if chat.approvalMode != "full":
+                chat.approvalMode = "full"
+                chat_manager.save(chat.chatId)
+            return chat.chatId
 
     def list(self) -> dict[str, str]:
         with self._lock:

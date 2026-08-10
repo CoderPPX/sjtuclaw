@@ -40,7 +40,7 @@ class _FakeWriteTool(Tool):
 
     def execute(self, tc: ToolCall) -> ToolResult:
         self.ran = True
-        return ToolResult(tool_call_id=tc.tool_call_id, tool_name="fake_write", result="done")
+        return ToolResult(tool_call_id=tc.toolCallId, tool_name="fake_write", result="done")
 
 
 def _makeRuntime(tool=None):
@@ -80,7 +80,7 @@ class BlockingApprovalTest(unittest.TestCase):
         t.start()
         result = rt._executeWithApproval("s1", tc, None, lambda e: events.append(e))
         t.join()
-        self.assertFalse(result.is_error)
+        self.assertFalse(result.isError)
         self.assertTrue(tool.ran)
         self.assertEqual(am.get(events[0].approval_id).status, "executed")
 
@@ -98,7 +98,7 @@ class BlockingApprovalTest(unittest.TestCase):
         t.start()
         result = rt._executeWithApproval("s1", tc, None, lambda e: events.append(e))
         t.join()
-        self.assertTrue(result.is_error)
+        self.assertTrue(result.isError)
         self.assertFalse(tool.ran)
 
     def test_reject_reason_surfaces_in_result(self):
@@ -116,7 +116,7 @@ class BlockingApprovalTest(unittest.TestCase):
         t.start()
         result = rt._executeWithApproval("s1", tc, None, lambda e: events.append(e))
         t.join()
-        self.assertTrue(result.is_error)
+        self.assertTrue(result.isError)
         self.assertIn("don't touch prod config", result.result)
 
     def test_approval_hint_surfaces_in_event(self):

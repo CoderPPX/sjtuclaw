@@ -82,7 +82,7 @@ _SHELLS_ROOT = Path("data/shells")
 
 def _noWorkspace(tool_call: ToolCall, tool_name: str) -> ToolResult:
     return ToolResult(
-        tool_call_id=tool_call.tool_call_id,
+        tool_call_id=tool_call.toolCallId,
         tool_name=tool_name,
         result="No workspace bound to this session.",
         is_error=True,
@@ -91,7 +91,7 @@ def _noWorkspace(tool_call: ToolCall, tool_name: str) -> ToolResult:
 
 def _err(tool_call: ToolCall, tool_name: str, message: str) -> ToolResult:
     return ToolResult(
-        tool_call_id=tool_call.tool_call_id,
+        tool_call_id=tool_call.toolCallId,
         tool_name=tool_name,
         result=message,
         is_error=True,
@@ -116,13 +116,13 @@ class GetWorkspaceTool(Tool):
         )
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
-        ws = self._wm.getWorkspace(tool_call.session_id)
+        ws = self._wm.getWorkspace(tool_call.sessionId)
         if ws is None:
             return _noWorkspace(tool_call, "get_workspace")
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="get_workspace",
-            result=str(ws.root_path),
+            result=str(ws.rootPath),
         )
 
 
@@ -140,7 +140,7 @@ class CurrentTimeTool(Tool):
     def execute(self, tool_call: ToolCall) -> ToolResult:
         now = datetime.now().astimezone()
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="current_time",
             result=now.isoformat(),
         )
@@ -169,11 +169,11 @@ class ListDirTool(Tool):
         args = tool_call.arguments
         path_str = str(args.get("path", "") or "")
 
-        ws = self._wm.getWorkspace(tool_call.session_id)
+        ws = self._wm.getWorkspace(tool_call.sessionId)
         if ws is None:
             return _noWorkspace(tool_call, "list_dir")
         if path_str:
-            resolver = self._wm.getResolver(tool_call.session_id)
+            resolver = self._wm.getResolver(tool_call.sessionId)
             if resolver is None:
                 return _noWorkspace(tool_call, "list_dir")
             try:
@@ -181,7 +181,7 @@ class ListDirTool(Tool):
             except PathResolverError as e:
                 return _err(tool_call, "list_dir", str(e))
         else:
-            target = ws.root_path
+            target = ws.rootPath
         if not target.exists():
             return _err(tool_call, "list_dir", f"Not found: {path_str}")
         if not target.is_dir():
@@ -198,7 +198,7 @@ class ListDirTool(Tool):
             lines.append(f"{p.name}\t[{kind}]")
         result = "\n".join(lines) if lines else "(empty)"
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="list_dir",
             result=result,
         )
@@ -238,7 +238,7 @@ class ReadFileTool(Tool):
         path_str = str(args.get("path", ""))
         max_bytes = int(args.get("max_bytes", 200000) or 200000)
 
-        resolver = self._wm.getResolver(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
         if resolver is None:
             return _noWorkspace(tool_call, "read_file")
         try:
@@ -257,7 +257,7 @@ class ReadFileTool(Tool):
             except DocumentParseError as e:
                 return _err(tool_call, "read_file", f"Failed to parse {path_str}: {e}")
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_file",
                 result=_formatParsedDocument(parsed, max_bytes),
             )
@@ -265,7 +265,7 @@ class ReadFileTool(Tool):
         if len(data) > max_bytes:
             text += f"\n...[truncated, {len(data) - max_bytes} more bytes]"
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="read_file",
             result=text,
         )
@@ -301,10 +301,10 @@ class SearchFileTool(Tool):
         glob_pat = str(args.get("glob", "*") or "*")
         max_results = int(args.get("max_results", 50) or 50)
 
-        ws = self._wm.getWorkspace(tool_call.session_id)
+        ws = self._wm.getWorkspace(tool_call.sessionId)
         if ws is None:
             return _noWorkspace(tool_call, "search_file")
-        root = ws.root_path
+        root = ws.rootPath
         if not pattern:
             return _err(tool_call, "search_file", "Empty pattern.")
         if is_regex:
@@ -355,7 +355,7 @@ class SearchFileTool(Tool):
         else:
             result = f"No matches for {pattern!r}."
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="search_file",
             result=result,
         )
@@ -393,7 +393,7 @@ class CreateFileTool(Tool):
         path_str = str(args.get("path", ""))
         content = str(args.get("content", ""))
 
-        resolver = self._wm.getResolver(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
         if resolver is None:
             return _noWorkspace(tool_call, "create_file")
         try:
@@ -409,7 +409,7 @@ class CreateFileTool(Tool):
         except OSError as e:
             return _err(tool_call, "create_file", f"File write failed: {e}")
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="create_file",
             result=f"Created: {path_str}",
         )
@@ -442,7 +442,7 @@ class OverwriteFileTool(Tool):
         path_str = str(args.get("path", ""))
         content = str(args.get("content", ""))
 
-        resolver = self._wm.getResolver(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
         if resolver is None:
             return _noWorkspace(tool_call, "overwrite_file")
         try:
@@ -457,7 +457,7 @@ class OverwriteFileTool(Tool):
             return _err(tool_call, "overwrite_file", f"File write failed: {e}")
         action = "Overwritten" if existed else "Created"
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="overwrite_file",
             result=f"{action}: {path_str}",
         )
@@ -499,7 +499,7 @@ class EditFileTool(Tool):
         new_string = str(args.get("new_string", ""))
         replace_all = bool(args.get("replace_all", False))
 
-        resolver = self._wm.getResolver(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
         if resolver is None:
             return _noWorkspace(tool_call, "edit_file")
         try:
@@ -537,7 +537,7 @@ class EditFileTool(Tool):
         except OSError as e:
             return _err(tool_call, "edit_file", f"File write failed: {e}")
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="edit_file",
             result=f"Edited: {path_str} (replaced {replaced} occurrence(s))",
         )
@@ -725,12 +725,12 @@ class NewShellTool(Tool):
         )
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
-        ws = self._wm.getWorkspace(tool_call.session_id)
+        ws = self._wm.getWorkspace(tool_call.sessionId)
         if ws is None:
             return _noWorkspace(tool_call, "new_shell")
-        state = self._sm.start(tool_call.session_id, Path(ws.root_path))
+        state = self._sm.start(tool_call.sessionId, Path(ws.rootPath))
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="new_shell",
             result=f"Shell started. cwd={state.cwd}",
         )
@@ -764,18 +764,18 @@ class RunCommandTool(Tool):
         command = str(args.get("command", ""))
         timeout = int(args.get("timeout", 30) or 30)
 
-        ws = self._wm.getWorkspace(tool_call.session_id)
+        ws = self._wm.getWorkspace(tool_call.sessionId)
         if ws is None:
             return _noWorkspace(tool_call, "run_command")
-        resolver = self._wm.getResolver(tool_call.session_id)
-        state = self._sm.get(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
+        state = self._sm.get(tool_call.sessionId)
         if state is None or resolver is None:
             return _err(tool_call, "run_command",
                         "No active shell. Call new_shell first.")
 
         # BEFORE: cwd must stay inside the workspace.
         if not resolver.validate(state.cwd):
-            self._sm.close(tool_call.session_id)
+            self._sm.close(tool_call.sessionId)
             return _err(tool_call, "run_command",
                         f"cwd is outside workspace: {state.cwd}. Shell terminated.")
 
@@ -785,10 +785,10 @@ class RunCommandTool(Tool):
 
         # AFTER: re-validate the workspace boundary.
         if not resolver.validate(new_cwd):
-            self._sm.close(tool_call.session_id)
+            self._sm.close(tool_call.sessionId)
             return _err(tool_call, "run_command",
                         f"cwd escaped workspace: {new_cwd}. Shell terminated.")
-        self._sm.updateCwd(tool_call.session_id, new_cwd)
+        self._sm.updateCwd(tool_call.sessionId, new_cwd)
 
         truncated = len(stdout) > _OUTPUT_CAP or len(stderr) > _OUTPUT_CAP
         parts = [f"exit_code={exit_code}", f"cwd={new_cwd}", "[stdout]", stdout[:_OUTPUT_CAP]]
@@ -799,7 +799,7 @@ class RunCommandTool(Tool):
         if truncated:
             parts.append("[output truncated]")
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="run_command",
             result="\n".join(parts),
         )
@@ -837,7 +837,7 @@ class CopyAttachmentTool(Tool):
         attachment_id = str(args.get("attachment_id", ""))
         target = str(args.get("target_path", ""))
 
-        resolver = self._wm.getResolver(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
         if resolver is None:
             return _noWorkspace(tool_call, "copy_attachment_to_workspace")
         if not attachment_id or not target:
@@ -846,7 +846,7 @@ class CopyAttachmentTool(Tool):
 
         # loadContent only reads this session's attachments (the store is
         # session-scoped), so cross-session access is impossible by construction.
-        content = self._service.loadContent(tool_call.session_id, attachment_id)
+        content = self._service.loadContent(tool_call.sessionId, attachment_id)
         if content is None:
             return _err(tool_call, "copy_attachment_to_workspace",
                         f"Attachment not found: {attachment_id}")
@@ -860,7 +860,7 @@ class CopyAttachmentTool(Tool):
         except OSError as e:
             return _err(tool_call, "copy_attachment_to_workspace", f"Copy failed: {e}")
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="copy_attachment_to_workspace",
             result=f"Copied: source_attachment={attachment_id}, target_path={target}",
         )
@@ -894,7 +894,7 @@ class DownloadTool(Tool):
         args = tool_call.arguments
         path_str = str(args.get("path", ""))
 
-        resolver = self._wm.getResolver(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
         if resolver is None:
             return _noWorkspace(tool_call, "create_download")
         try:
@@ -905,7 +905,7 @@ class DownloadTool(Tool):
             return _err(tool_call, "create_download", f"File not found: {path_str}")
         download_id = self._registry.register(resolved)
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="create_download",
             result=f"Download ready: download_id={download_id}, filename={resolved.name}",
         )
@@ -963,10 +963,10 @@ class ReadAttachmentTool(Tool):
         if not aid:
             return _err(tool_call, "read_attachment", "attachment_id is required")
 
-        att = self._service.get(tool_call.session_id, aid)
+        att = self._service.get(tool_call.sessionId, aid)
         if att is None:
             return _err(tool_call, "read_attachment", f"Attachment not found: {aid}")
-        content = self._service.loadContent(tool_call.session_id, aid)
+        content = self._service.loadContent(tool_call.sessionId, aid)
         if content is None:
             return _err(tool_call, "read_attachment", f"Attachment content missing: {aid}")
 
@@ -976,7 +976,7 @@ class ReadAttachmentTool(Tool):
                 parsed = self._parser.parseAttachment(content, att.mime_type, att.filename)
             except DocumentParseError as e:
                 return ToolResult(
-                    tool_call_id=tool_call.tool_call_id,
+                    tool_call_id=tool_call.toolCallId,
                     tool_name="read_attachment",
                     result=header + f" - parse failed: {e}]",
                     is_error=True,
@@ -985,7 +985,7 @@ class ReadAttachmentTool(Tool):
             if parsed.warnings:
                 note += f"; warnings: {'; '.join(parsed.warnings)}"
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_attachment",
                 result=header + note + "]\n" + _formatParsedDocument(parsed, max_bytes),
             )
@@ -994,12 +994,12 @@ class ReadAttachmentTool(Tool):
             if len(content) > max_bytes:
                 text += f"\n...[truncated, {len(content) - max_bytes} more bytes]"
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_attachment",
                 result=header + "]\n" + text,
             )
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="read_attachment",
             result=header + " - binary, not decoded. Use copy_attachment_to_workspace to persist it into the workspace, then read_file.]",
         )

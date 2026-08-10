@@ -36,7 +36,7 @@ class AllowRulesTest(unittest.TestCase):
         am.addAllowRule("run_command", "git status", SCOPE_SESSION)
         a = am.decide("s1", "t1", "run_command", {"command": "git status"}, SAFETY_SHELL)
         self.assertEqual(a.status, "approved")
-        self.assertEqual(a.resolved_by, "auto:rule")
+        self.assertEqual(a.resolvedBy, "auto:rule")
         self.assertIn("git status", a.reason)
         # non-matching command still prompts
         b = am.decide("s1", "t2", "run_command", {"command": "git push"}, SAFETY_SHELL)
@@ -55,7 +55,7 @@ class AllowRulesTest(unittest.TestCase):
         am.addDenyRule("run_command", "rm -rf *", SCOPE_SESSION)
         denied = am.decide("s1", "t1", "run_command", {"command": "rm -rf /"}, SAFETY_SHELL)
         self.assertEqual(denied.status, "rejected")
-        self.assertEqual(denied.resolved_by, "deny")
+        self.assertEqual(denied.resolvedBy, "deny")
         allowed = am.decide("s1", "t2", "run_command", {"command": "ls"}, SAFETY_SHELL)
         self.assertEqual(allowed.status, "approved")
 

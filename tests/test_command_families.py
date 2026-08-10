@@ -180,7 +180,7 @@ class CompactCommandTest(unittest.TestCase):
         self.assertEqual(o.kind, "result")
         self.assertGreater(o.result["title"].count("compacted"), 0)
         # 8 msgs, keep_recent=1 -> recent=2, compacted=6
-        self.assertEqual(self.session.compacted_up_to, 6)
+        self.assertEqual(self.session.compactedUpTo, 6)
         self.assertIn("s1", self.sm.saved)
         self.assertIn("[summary]", self.session.summary.content)
 
@@ -191,7 +191,7 @@ class CompactCommandTest(unittest.TestCase):
         reg.registerAll(buildCompactCommands(sm, self.cm))
         o = reg.dispatch("/compact", session_id="s2")
         self.assertEqual(o.kind, "result")
-        self.assertEqual(short.compacted_up_to, 0)
+        self.assertEqual(short.compactedUpTo, 0)
 
     def test_summarizer_failure_reports_error_and_preserves(self):
         from agent.providers.LLMClient import LLMError
@@ -212,7 +212,7 @@ class CompactCommandTest(unittest.TestCase):
         self.assertIn("Compaction failed", o.message)
         self.assertIn("rate limited", o.message)
         # §4.7: failure must not advance compacted_up_to or delete messages
-        self.assertEqual(session.compacted_up_to, 0)
+        self.assertEqual(session.compactedUpTo, 0)
 
     def test_chat_context_routes_through_runtime_owner_lock_path(self):
         runtime = FakeCompactRuntime()

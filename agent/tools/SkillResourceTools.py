@@ -34,7 +34,7 @@ _SCRIPT_COMMANDS = {
 
 def _error(tool_call: ToolCall, tool_name: str, message: str) -> ToolResult:
     return ToolResult(
-        tool_call_id=tool_call.tool_call_id,
+        tool_call_id=tool_call.toolCallId,
         tool_name=tool_name,
         result=message,
         is_error=True,
@@ -48,7 +48,7 @@ def _jsonResult(
     is_error: bool = False,
 ) -> ToolResult:
     return ToolResult(
-        tool_call_id=tool_call.tool_call_id,
+        tool_call_id=tool_call.toolCallId,
         tool_name=tool_name,
         result=json.dumps(payload, ensure_ascii=False, indent=2),
         is_error=is_error,
@@ -117,7 +117,7 @@ class ReadSkillResourceTool(Tool):
                 return _jsonResult(tool_call, "read_skill_resource", metadata)
             metadata["binary"] = False
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_skill_resource",
                 result=json.dumps(metadata, ensure_ascii=False) + "\n\n" + text,
             )

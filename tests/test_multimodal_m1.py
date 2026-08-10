@@ -96,7 +96,7 @@ class UserMessageSerializationTest(unittest.TestCase):
         msg = UserMessage(content="hi", attachment_ids=["a1"])
         msg.setImages([ImageContent("image/png", b"data")])
         rt = UserMessage.fromDict(msg.toDict())
-        self.assertEqual(rt.attachment_ids, ["a1"])
+        self.assertEqual(rt.attachmentIds, ["a1"])
         self.assertEqual(rt.images, [])
 
 
@@ -304,7 +304,7 @@ class AgentRuntimeBindingTest(unittest.TestCase):
                      if isinstance(m, UserMessage)]
         self.assertEqual(len(user_msgs), 1)
         # Only the image is bound; the text attachment stays in the manifest.
-        self.assertEqual(user_msgs[0].attachment_ids, ["img1"])
+        self.assertEqual(user_msgs[0].attachmentIds, ["img1"])
 
     def test_prepare_does_not_rebind_already_bound(self):
         svc = FakeAttachmentService()
@@ -324,8 +324,8 @@ class AgentRuntimeBindingTest(unittest.TestCase):
         user_msgs = [m for m in session.conversation.getMessages()
                      if isinstance(m, UserMessage)]
         # First turn keeps img1; second turn gets no new images (already bound).
-        self.assertEqual(user_msgs[0].attachment_ids, ["img1"])
-        self.assertEqual(user_msgs[1].attachment_ids, [])
+        self.assertEqual(user_msgs[0].attachmentIds, ["img1"])
+        self.assertEqual(user_msgs[1].attachmentIds, [])
 
 
 if __name__ == "__main__":

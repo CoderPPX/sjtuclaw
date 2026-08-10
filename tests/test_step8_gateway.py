@@ -68,21 +68,21 @@ class Step8GatewayTests(unittest.TestCase):
         r = self.client.get("/approvals")
         self.assertEqual(r.status_code, 200)
         ids = [x["approval_id"] for x in r.json()]
-        self.assertIn(a.approval_id, ids)
+        self.assertIn(a.approvalId, ids)
 
-        rj = self.client.post(f"/approvals/{a.approval_id}/reject", json={"reason": "not allowed"})
+        rj = self.client.post(f"/approvals/{a.approvalId}/reject", json={"reason": "not allowed"})
         self.assertEqual(rj.status_code, 200)
         body = rj.json()
         self.assertEqual(body["status"], "rejected")
         self.assertEqual(body["reason"], "not allowed")
 
-        g = self.client.get(f"/approvals/{a.approval_id}")
+        g = self.client.get(f"/approvals/{a.approvalId}")
         self.assertEqual(g.json()["status"], "rejected")
         self.assertEqual(g.json()["reason"], "not allowed")
 
     def test_approve(self) -> None:
         a = self.am.createApproval(self.sid, "tc2", "edit_file", {"path": "b.txt"})
-        r = self.client.post(f"/approvals/{a.approval_id}/approve")
+        r = self.client.post(f"/approvals/{a.approvalId}/approve")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["status"], "approved")
 
@@ -100,7 +100,7 @@ class Step8GatewayTests(unittest.TestCase):
         time.sleep(1.2)
         # listAll triggers lazy expiry.
         items = am.listAll()
-        matched = [x for x in items if x.approval_id == a.approval_id]
+        matched = [x for x in items if x.approvalId == a.approvalId]
         self.assertTrue(matched)
         self.assertEqual(matched[0].status, "expired")
 
@@ -134,7 +134,7 @@ class Step8GatewayTests(unittest.TestCase):
         tool = DownloadTool(self.wm, self.reg)
         r = tool.execute(ToolCall(tool_name="create_download",
                                   arguments={"path": "out.txt"}, session_id=self.sid))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         # Extract download_id from the tool result string.
         did = r.result.split("download_id=")[1].split(",")[0]
         g = self.client.get(f"/downloads/{did}")

@@ -1,0 +1,8 @@
+{
+  "max_queries": 5,
+  "max_topics_per_query": 2,
+  "max_topics": 8,
+  "max_rounds": 2,
+  "max_workers": 3,
+  "max_tool_calls": 32
+}

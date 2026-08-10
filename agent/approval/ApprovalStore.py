@@ -24,7 +24,7 @@ class ApprovalStore:
         return self._root or APPROVALS_DIR
 
     def save(self, approval: ApprovalRequest) -> None:
-        path = self._dir / f"{approval.approval_id}.json"
+        path = self._dir / f"{approval.approvalId}.json"
         try:
             atomicWriteJson(path, approval.toDict())
         except OSError as e:
@@ -65,10 +65,10 @@ class ApprovalStore:
                         results.append(ar)
                 except ApprovalStoreError:
                     pass
-        return sorted(results, key=lambda a: a.created_at)
+        return sorted(results, key=lambda a: a.createdAt)
 
     def deleteForSession(self, session_id: str) -> None:
         """Delete all approvals belonging to a session (cascade on session delete)."""
         for ar in self.listAll():
-            if ar.session_id == session_id:
-                self.delete(ar.approval_id)
+            if ar.sessionId == session_id:
+                self.delete(ar.approvalId)

@@ -12,7 +12,6 @@ attributes and methods are preserved so PetApp's wiring is unchanged.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Callable
 
@@ -23,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from agent.approval.ApprovalManager import ApprovalManager
+from agent.providers.ModelCatalog import ModelCatalog
 from app.pet.PetConfig import PetSettings, loadPetSettings, savePetSettings
 from app.pet.Theme import availableThemes
 
@@ -30,13 +30,7 @@ _MODELS_PATH = Path("config/models.json")
 
 
 def _readModels() -> dict:
-    return json.loads(_MODELS_PATH.read_text(encoding="utf-8"))
-
-
-def _writeModels(data: dict) -> None:
-    _MODELS_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    return ModelCatalog(_MODELS_PATH).configDict()
 
 
 def _eyebrow(text: str) -> QLabel:
@@ -180,12 +174,24 @@ class SettingsDialog(QDialog):
     def _load(self) -> None:
         try:
             models = _readModels()
-            self._model_combo.addItems(list(models.get("models", {}).keys()))
-            self._model_combo.setCurrentText(models.get("default", ""))
+            default = models.get("default", {})
+            selected_index = 0
+            for provider_id, provider in models.get("providers", {}).items():
+                for model_name in provider.get("models", {}):
+                    self._model_combo.addItem(
+                        f"{provider.get('name', provider_id)} · {model_name}",
+                        f"{provider_id}\n{model_name}",
+                    )
+                    if (
+                        provider_id == default.get("provider_id")
+                        and model_name == default.get("model_name")
+                    ):
+                        selected_index = self._model_combo.count() - 1
+            self._model_combo.setCurrentIndex(selected_index)
         except Exception:
             pass
         try:
-            self._mode_combo.setCurrentText(self._am.permission_mode())
+            self._mode_combo.setCurrentText(self._am.permissionMode())
         except Exception:
             self._mode_combo.setCurrentText("full")
         s = loadPetSettings()
@@ -216,10 +222,14 @@ class SettingsDialog(QDialog):
         # Model
         try:
             models = _readModels()
-            new_default = self._model_combo.currentText()
-            if new_default and models.get("default") != new_default:
-                models["default"] = new_default
-                _writeModels(models)
+            selected = str(self._model_combo.currentData() or "").split("\n", 1)
+            if len(selected) == 2:
+                provider_id, model_name = selected
+                models["default"] = {
+                    "provider_id": provider_id,
+                    "model_name": model_name,
+                }
+                ModelCatalog(_MODELS_PATH).replace(models, persist=True)
                 self._reload_models()
         except Exception:
             pass

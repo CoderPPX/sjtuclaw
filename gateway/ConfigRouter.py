@@ -1,5 +1,6 @@
 """Config router — read/write the user-editable config files:
-config/models.json, config/runtime.json, config/system_prompt.md, config/soul.md.
+config/models.json, config/runtime.json, config/system_prompt.md, config/soul.md,
+and the per-entry WebGUI appearance files.
 
 These endpoints let the Settings UI persist changes to the real config files.
 Writes take effect immediately for ContextBuilder (soul/system_prompt) and
@@ -11,13 +12,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent.persistence import atomicWriteJson, atomicWriteText
+from agent.providers.ModelCatalog import ModelCatalog, ModelCatalogError
+from agent.providers.ModelConfig import ModelReference, ProviderConfig
 from agent.shell import DiscoveredShell, discoverShells
+from app.webgui.UiConfig import UiConfigConflict, UiConfigError, loadUiConfig, saveUiPreferences
 
 CONFIG_DIR = Path("config")
 MODELS_PATH = CONFIG_DIR / "models.json"
@@ -27,8 +31,9 @@ SOUL_PATH = CONFIG_DIR / "soul.md"
 
 
 class ModelsConfig(BaseModel):
-    default: str = ""
-    models: dict[str, dict[str, Any]] = {}
+    version: Literal[3] = 3
+    default: ModelReference
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
 
 
 class RuntimeConfigPayload(BaseModel):
@@ -52,34 +57,61 @@ class PersonalizeConfig(BaseModel):
     soul: str = ""
 
 
+class UiPreferencesConfig(BaseModel):
+    # The browser and desktop window share the Gateway but intentionally keep
+    # independent preference files.
+    entry: Literal["webgui", "webserver"] = "webserver"
+    default_theme: str | None = None
+    default_accent: str | None = None
+    expected_revision: int | None = None
+
+
 class ConfigRouter:
     """Holds references to runtime components so writes can trigger reloads."""
 
     def __init__(self, context_builder: Any = None, runtime_config: Any = None,
-                 model_reloader: Any = None, shell_reloader: Any = None) -> None:
+                 model_reloader: Any = None, shell_reloader: Any = None,
+                 model_catalog: ModelCatalog | None = None) -> None:
         self._context_builder = context_builder
         self._runtime_config = runtime_config
         self._model_reloader = model_reloader
         self._shell_reloader = shell_reloader
+        self._model_catalog = model_catalog
 
     def createRouter(self) -> APIRouter:
         router = APIRouter(prefix="/config", tags=["config"])
 
         @router.get("/models", response_model=ModelsConfig)
         async def getModels() -> ModelsConfig:
-            return ModelsConfig(**self._readJson(MODELS_PATH, {"default": "", "models": {}}))
+            try:
+                catalog = self._model_catalog or ModelCatalog(MODELS_PATH)
+                return ModelsConfig.model_validate(catalog.configDict())
+            except ModelCatalogError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+
+        @router.get("/models/catalog")
+        async def getModelCatalog() -> dict[str, Any]:
+            try:
+                catalog = self._model_catalog or ModelCatalog(MODELS_PATH)
+                return catalog.catalogDict()
+            except ModelCatalogError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
 
         @router.put("/models", response_model=ModelsConfig)
         async def putModels(cfg: ModelsConfig) -> ModelsConfig:
-            self._writeJson(MODELS_PATH, cfg.model_dump())
-            # Rebuild the active LLM client so the new default model takes
-            # effect immediately (no restart needed).
-            if self._model_reloader is not None:
-                try:
-                    self._model_reloader()
-                except Exception:
-                    pass
-            return cfg
+            try:
+                if self._model_catalog is not None:
+                    self._model_catalog.replace(cfg.model_dump(mode="json"), persist=True)
+                    if self._model_reloader is not None:
+                        self._model_reloader()
+                else:
+                    candidate = ModelCatalog(MODELS_PATH)
+                    candidate.replace(cfg.model_dump(mode="json"), persist=True)
+                    if self._model_reloader is not None:
+                        self._model_reloader()
+                return cfg
+            except ModelCatalogError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
 
         @router.get("/runtime", response_model=RuntimeConfigPayload)
         async def getRuntime() -> RuntimeConfigPayload:
@@ -126,6 +158,34 @@ class ConfigRouter:
                 except Exception:
                     pass
             return cfg
+
+        @router.get("/ui")
+        async def getUi(entry: Literal["webgui", "webserver"] = "webserver") -> dict[str, Any]:
+            """Return the validated theme/accent config for one UI entry."""
+            try:
+                from dataclasses import asdict
+                return asdict(loadUiConfig(entry))
+            except UiConfigError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+
+        @router.put("/ui")
+        async def putUi(cfg: UiPreferencesConfig) -> dict[str, Any]:
+            """Persist UI preferences without accepting unknown values."""
+            if cfg.default_theme is None and cfg.default_accent is None:
+                raise HTTPException(status_code=400, detail="At least one UI preference is required")
+            try:
+                from dataclasses import asdict
+                result = saveUiPreferences(
+                    cfg.entry,
+                    default_theme=cfg.default_theme,
+                    default_accent=cfg.default_accent,
+                    expected_revision=cfg.expected_revision,
+                )
+                return asdict(result)
+            except UiConfigConflict as e:
+                raise HTTPException(status_code=409, detail=str(e)) from e
+            except UiConfigError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
 
         return router
 

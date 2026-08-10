@@ -5,33 +5,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SJTUClaw</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTIwIDEyMCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0ibG9ic3Rlci1ncmFkaWVudCIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZjRkNGQiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjOTkxYjFiIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8IS0tIEJvZHkgLS0+CiAgPHBhdGggZD0iTTYwIDEwIEMzMCAxMCAxNSAzNSAxNSA1NSBDMTUgNzUgMzAgOTUgNDUgMTAwIEw0NSAxMTAgTDU1IDExMCBMNTUgMTAwIEM1NSAxMDAgNjAgMTAyIDY1IDEwMCBMNjUgMTEwIEw3NSAxMTAgTDc1IDEwMCBDOTAgOTUgMTA1IDc1IDEwNSA1NSBDMTA1IDM1IDkwIDEwIDYwIDEwWiIgZmlsbD0idXJsKCNsb2JzdGVyLWdyYWRpZW50KSIvPgogIDwhLS0gTGVmdCBDbGF3IC0tPgogIDxwYXRoIGQ9Ik0yMCA0NSBDNSA0MCAwIDUwIDUgNjAgQzEwIDcwIDIwIDY1IDI1IDU1IEMyOCA0OCAyNSA0NSAyMCA0NVoiIGZpbGw9InVybCgjbG9ic3Rlci1ncmFkaWVudCkiLz4KICA8IS0tIFJpZ2h0IENsYXcgLS0+CiAgPHBhdGggZD0iTTEwMCA0NSBDMTE1IDQwIDEyMCA1MCAxMTUgNjAgQzExMCA3MCAxMDAgNjUgOTUgNTUgQzkyIDQ4IDk1IDQ1IDEwMCA0NVoiIGZpbGw9InVybCgjbG9ic3Rlci1ncmFkaWVudCkiLz4KICA8IS0tIEFudGVubmEgLS0+CiAgPHBhdGggZD0iTTQ1IDE1IFEzNSA1IDMwIDgiIHN0cm9rZT0iI2ZmNGQ0ZCIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNNzUgMTUgUTg1IDUgOTAgOCIgc3Ryb2tlPSIjZmY0ZDRkIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDwhLS0gRXllcyAtLT4KICA8Y2lyY2xlIGN4PSI0NSIgY3k9IjM1IiByPSI2IiBmaWxsPSIjMDUwODEwIi8+CiAgPGNpcmNsZSBjeD0iNzUiIGN5PSIzNSIgcj0iNiIgZmlsbD0iIzA1MDgxMCIvPgogIDxjaXJjbGUgY3g9IjQ2IiBjeT0iMzQiIHI9IjIuNSIgZmlsbD0iIzAwZTVjYyIvPgogIDxjaXJjbGUgY3g9Ijc2IiBjeT0iMzQiIHI9IjIuNSIgZmlsbD0iIzAwZTVjYyIvPgo8L3N2Zz4K"/>
-<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
-<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<link rel="icon" type="image/svg+xml" href="/static/openclaw.svg">
 <link rel="stylesheet" href="/static/fonts.css">
+<link rel="stylesheet" href="/static/katex.css">
 <style>
 /* ── Tokens ──────────────────────────────────────────────────────── */
-/* "Workbench" — the default dark theme: a tinted instrument console. */
+/* The UI exposes only Light and Dark; app.css provides the final token layer. */
 :root {
-  --ink: #0e1518; --panel: #131c20; --panel-2: #18242a; --line: #243239;
-  --muted: #8a9a9e; --muted-2: #5f6f73;
-  --card: #f3ece0; --paper: #f3ece0; --paper-2:#ece3d3; --paper-ink:#1b2426; --paper-mute:#6b6357; --paper-line:#ddd2bf;
-  --petrol: #2f8f86; --petrol-2: #1f6b64; --petrol-soft:#163a37;
-  --ember: #c2553a; --ember-soft:#3a1f1a;
-  --bg: var(--ink); --fg: #cdd8db;
-  --code-bg: #1b2426; --code-fg: #d8d2c4;
-  --theme-name: "Workbench";
+  --ink: #131314; --panel: #1e1f20; --panel-2: #252627; --line: rgba(255,255,255,.105);
+  --muted: #b6b8bd; --muted-2: #8a8c91;
+  --card: #252627; --paper: #e8eaed; --paper-2:#2d2e30; --paper-ink:#e8eaed; --paper-mute:#b6b8bd; --paper-line:rgba(255,255,255,.105);
+  --petrol: #8ab4f8; --petrol-2: #a8c7fa; --petrol-soft:rgba(138,180,248,.14);
+  --ember: #f28b82; --ember-soft:rgba(242,139,130,.14);
+  --bg: var(--ink); --fg: #e8eaed;
+  --code-bg: #131314; --code-fg: #e8eaed;
+  --theme-name: "Dark";
 }
-/* "Atelier" — the light theme: warm drafting-paper console, same petrol. */
+/* ChatGPT-inspired light canvas. */
 [data-theme="light"] {
-  --ink: #f4f1ea; --panel: #ffffff; --panel-2: #efeae0; --line: #d8d2c4;
-  --muted: #6b6357; --muted-2: #756c5e;
-  --card: #ffffff; --paper: #1b2426; --paper-2: #f1ece2; --paper-ink:#1b2426; --paper-mute:#6b6357; --paper-line:#e0d9ca;
-  --petrol: #1f7a72; --petrol-2: #155f58; --petrol-soft:#d4ece9;
-  --ember: #b14a30; --ember-soft:#f6e0d8;
-  --bg: var(--ink); --fg: #2b3336;
-  --code-bg: #1b2426; --code-fg: #d8d2c4;
-  --theme-name: "Atelier";
+  --ink: #f7f7f8; --panel: #f0f0f0; --panel-2: #ffffff; --line: rgba(32,33,35,.12);
+  --muted: #5d5d62; --muted-2: #8e8e93;
+  --card: #ffffff; --paper: #202123; --paper-2: #e6e6e7; --paper-ink:#202123; --paper-mute:#5d5d62; --paper-line:rgba(32,33,35,.12);
+  --petrol: #10a37f; --petrol-2: #0e8f70; --petrol-soft:rgba(16,163,127,.12);
+  --ember: #c94a40; --ember-soft:rgba(201,74,64,.10);
+  --bg: var(--ink); --fg: #202123;
+  --code-bg: #202123; --code-fg: #e8eaed;
+  --theme-name: "Light";
 }
 /* "Dark+" - VS Code's default dark: neutral graphite with a true-blue accent. */
 [data-theme="dark-plus"] {
@@ -618,6 +617,7 @@ body {
 }
 </style>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/chatgpt.css">
 </head>
 <body>
 <div id="root"></div>
