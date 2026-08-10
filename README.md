@@ -17,28 +17,44 @@ SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期�
 ## 环境要求
 
 - Python 3.10+
-- Node.js 18+（仅在修改 Web UI 时需要）
+- Node.js 24+（仅在修改 Web UI、重新打包前端时需要）
 - Git
 
-安装 Python 依赖：
+## 快速部署
+
+以下步骤适用于 Linux/macOS；Windows PowerShell 将 `source .venv/bin/activate` 替换为 `.venv\Scripts\Activate.ps1`。
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate       # Windows PowerShell: .venv\Scripts\Activate.ps1
+git clone <repo-url> sjtuclaw
+cd sjtuclaw
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## 配置
-
-当前项目使用 `config/models.json` 保存模型配置；真实配置文件已被 `.gitignore` 忽略。可从示例开始：
+复制并填写运行所需配置（至少包括模型、运行时、文档解析和提示词配置）：
 
 ```bash
 cp config/models.example.json config/models.json
 cp config/runtime.example.json config/runtime.json
+cp config/documents.example.json config/documents.json
 cp config/system_prompt.example.md config/system_prompt.md
 cp config/soul.example.md config/soul.md
-cp config/workflows/shuiyuan-deepsearch.example.json config/workflows/shuiyuan-deepsearch.json
 ```
+
+编辑 `config/models.json`，填入 provider 的 `base_url`、`api_key` 和模型名称。配置文件只保存在本机，不要提交到 Git。
+
+启动 Web UI（适合常驻部署）：
+
+```bash
+python -m app.webserver --host 0.0.0.0 --port 8000
+```
+
+然后访问 `http://<服务器地址>:8000`。本地终端使用 `python -m app.cli`；首次启动不会自动创建 Session，需要手动创建或切换。修改 Web UI 源码后再执行 `npm install` 和 `./scripts/build-webgui.sh`。
+
+## 配置
+
+快速部署步骤已经创建了运行所需的本地配置文件；它们均被 `.gitignore` 忽略。
 
 然后编辑 `config/models.json`，填写 provider、base_url、api_key、model 和 max_tokens。不要把真实配置提交到 Git。
 
