@@ -17,13 +17,13 @@ class Workspace:
         self._created_at: datetime = created_at or datetime.now(timezone.utc)
 
     @property
-    def workspace_id(self) -> str:
+    def workspaceId(self) -> str:
         return self._workspace_id
 
     @property
-    def root_path(self) -> Path:
+    def rootPath(self) -> Path:
         return self._root_path
 
     @property
-    def created_at(self) -> datetime:
+    def createdAt(self) -> datetime:
         return self._created_at

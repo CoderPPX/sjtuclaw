@@ -1,0 +1,177 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  contextId,
+  ownerKey,
+  ownerQuery,
+  selectedContextForMode,
+  localDateTimeToIso,
+} from "../app/webgui/lib/context.js";
+import { ApiError, parseSSE } from "../app/webgui/lib/api.js";
+import { renderAssistantMarkdown, renderPreviewMarkdown } from "../app/webgui/lib/markdown.js";
+import { groupToolRuns, msgReducer } from "../app/webgui/lib/messages.js";
+import { COMPOSER_LIMITS, resizeComposerTextarea } from "../app/webgui/lib/composer.js";
+import { EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "../app/webgui/lib/models.js";
+
+test("context helpers keep Chat and Session namespaces separate", () => {
+  assert.equal(contextId({ chat_id: "c1", session_id: "s1" }, "chat"), "c1");
+  assert.equal(contextId({ chat_id: "c1", session_id: "s1" }, "session"), "s1");
+  assert.equal(ownerKey("chat", "c1"), "chat:c1");
+  assert.equal(ownerKey("session", "s1"), "session:s1");
+  assert.equal(ownerQuery("chat", "a/b"), "chat_id=a%2Fb");
+  assert.equal(selectedContextForMode({ chat: "c1", session: "" }, "chat"), "c1");
+  assert.equal(selectedContextForMode({ chat: "c1", session: "" }, "session"), "");
+  assert.equal(selectedContextForMode({}, "session"), "");
+});
+
+test("task date conversion rejects past dates and preserves local offset", () => {
+  const result = localDateTimeToIso("2099-01-02", "03:04");
+  assert.match(result.iso, /^2099-01-02T03:04:00[+-]\d{2}:\d{2}$/);
+  assert.match(localDateTimeToIso("2000-01-02", "03:04").error, /future/);
+});
+
+test("SSE parser handles split frames, CRLF and a final unterminated frame", async () => {
+  const chunks = ["data: {\"type\":\"text\",\"text\":\"a\"}\r\n\r\n", "data: {\"type\":\"done\"}"];
+  const reader = {
+    async read() {
+      if (!chunks.length) return { done: true, value: undefined };
+      return { done: false, value: new TextEncoder().encode(chunks.shift()) };
+    },
+  };
+  const events = [];
+  for await (const event of parseSSE(reader)) events.push(event);
+  assert.deepEqual(events, [{ type: "text", text: "a" }, { type: "done" }]);
+});
+
+test("Markdown output rejects raw HTML and unsafe links, and preview cache is independent", () => {
+  const assistant = renderAssistantMarkdown("<script>alert(1)</script>\n\n```js\nconst x = 1;\n```");
+  assert.doesNotMatch(assistant, /<script/i);
+  assert.match(assistant, /&lt;script&gt;/i);
+  assert.match(assistant, /code-block/);
+  assert.doesNotMatch(renderAssistantMarkdown("[unsafe](javascript:alert(1))"), /href=["']javascript:/i);
+  const preview = renderPreviewMarkdown("# attachment preview");
+  assert.match(preview, /attachment preview/);
+  assert.notEqual(preview, assistant);
+});
+
+test("Markdown renders inline and display math as local MathML", () => {
+  const rendered = renderAssistantMarkdown(
+    "Inline $E=mc^2$.\n\n$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$",
+  );
+  assert.match(rendered, /<math/i);
+  assert.match(rendered, /class="katex-mathml"/i);
+  assert.match(rendered, /class="katex-html"/i);
+  assert.match(rendered, /<math[^>]+display="block"/i);
+  assert.match(rendered, /<msup|<mfrac/i);
+  assert.doesNotMatch(rendered, /\$\$/);
+
+  const code = renderAssistantMarkdown("`$not_math$`");
+  assert.doesNotMatch(code, /<math/i);
+});
+
+test("Markdown renders model-style LaTeX delimiters without touching code", () => {
+  const rendered = renderAssistantMarkdown(
+    "Inline \\(u_x/c\\).\n\n\\[\n\\boxed{u'_x = \\frac{u_x-v}{1-vu_x/c^2}}\n\\]",
+  );
+  assert.equal((rendered.match(/<math/gi) || []).length, 2);
+  assert.match(rendered, /<math[^>]+display="block"/i);
+  assert.doesNotMatch(rendered, /\\\(|\\\[/);
+
+  const code = renderAssistantMarkdown(
+    "`\\(not_math\\)`\n\n```txt\n\\[not_math\\]\n```",
+  );
+  assert.doesNotMatch(code, /<math/i);
+});
+
+test("Markdown renders display math after a single newline", () => {
+  const source = Array.from(
+    {length: 15},
+    (_, index) => `Formula ${index + 1}:\n$$\nx_${index + 1}^2\n$$`,
+  ).join("\n\n");
+  const rendered = renderAssistantMarkdown(source);
+
+  assert.equal((rendered.match(/<math[^>]+display="block"/gi) || []).length, 15);
+  assert.doesNotMatch(rendered, /\$\$/);
+  assert.doesNotMatch(rendered, /katex-error/);
+});
+
+test("Markdown tolerates an unfinished display formula while streaming", () => {
+  const partial = renderAssistantMarkdown("Working…\n$$\n\\frac{1}{", {streaming: true});
+  assert.match(partial, /Working/);
+  assert.match(partial, /katex-error/);
+});
+
+test("API errors expose stable code and retryability", () => {
+  const error = new ApiError("busy", { code: "http_503", status: 503, retryable: true });
+  assert.equal(error.code, "http_503");
+  assert.equal(error.status, 503);
+  assert.equal(error.retryable, true);
+});
+
+test("message reducer and tool grouping preserve tool-call/result pairing", () => {
+  let messages = msgReducer([], { type: "add", msg: { type: "assistant", content: "" } });
+  messages = msgReducer(messages, { type: "add-tool", tool_call_id: "t1", tool_name: "read_file", arguments: { path: "a" } });
+  messages = msgReducer(messages, { type: "add-result", tool_call_id: "t1", tool_name: "read_file", result: "ok" });
+  const grouped = groupToolRuns(messages);
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].type, "tool_group");
+  assert.equal(grouped[0].steps[0].result.result, "ok");
+});
+
+test("composer sizing grows, caps, and reports scrollbar state", () => {
+  const classes = new Set();
+  const rowClasses = new Set();
+  const textarea = {
+    scrollHeight: 220,
+    style: {},
+    classList: { toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); } },
+    closest() {
+      return { classList: { toggle(name, enabled) { enabled ? rowClasses.add(name) : rowClasses.delete(name); } } };
+    },
+  };
+  const chat = resizeComposerTextarea(textarea, "chat");
+  assert.deepEqual(chat, {height: COMPOSER_LIMITS.chat.max, expanded: true, scrollable: true});
+  assert.equal(textarea.style.height, `${COMPOSER_LIMITS.chat.max}px`);
+  assert.ok(classes.has("is-scrollable"));
+  assert.ok(rowClasses.has("is-expanded"));
+
+  textarea.scrollHeight = 20;
+  const session = resizeComposerTextarea(textarea, "session");
+  assert.deepEqual(session, {height: COMPOSER_LIMITS.session.min, expanded: true, scrollable: false});
+  assert.ok(!classes.has("is-scrollable"));
+});
+
+test("provider catalog helpers preserve provider-scoped model identity", () => {
+  const catalog = {
+    default:{provider_id:"a",model_name:"same"},
+    providers:{
+      a:{name:"Provider A",models:{same:{reasoning:{wire_format:"none"}}}},
+      b:{name:"Provider B",models:{same:{reasoning:{wire_format:"none"}}}},
+    },
+  };
+  const entries = modelEntries(catalog);
+  assert.equal(entries.length, 2);
+  assert.equal(selectionForModel(entries[1]).provider_id, "b");
+  assert.equal(selectionForModel(entries[1], "high").effort, "high");
+  assert.equal(modelLabel(catalog, effectiveSelection(catalog, null)), "same");
+  assert.deepEqual(EFFORT_LEVELS, ["low","medium","high","xhigh"]);
+  assert.equal(findModel(catalog,{provider_id:"missing",model_name:"same",effort:"medium"}), null);
+});
+
+test("provider catalog validation catches invalid defaults and reasoning budgets", () => {
+  const catalog = {
+    version:3,
+    default:{provider_id:"p",model_name:"m"},
+    providers:{p:{name:"Provider",base_url:"https://example.invalid/v1",models:{m:{
+      max_tokens:8192,
+      reasoning:{wire_format:"anthropic_thinking",budgets:{low:1024,medium:2048,high:4096,xhigh:8192}},
+    }}}},
+  };
+  assert.equal(validateCatalogDraft(catalog), "");
+  catalog.providers.p.models.m.reasoning.budgets.high = 0;
+  assert.match(validateCatalogDraft(catalog), /token budget for high/);
+  catalog.providers.p.models.m.reasoning.budgets.high = 4096;
+  catalog.default.model_name = "missing";
+  assert.match(validateCatalogDraft(catalog), /available default/);
+});

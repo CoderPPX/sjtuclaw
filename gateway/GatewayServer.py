@@ -35,6 +35,9 @@ from gateway.GatewaySchemas import ChatAbortRequest, ChatRequest, ChatResponse
 from gateway.SchedulerRouter import createSchedulerRouter
 from gateway.SessionRouter import createSessionRouter
 from gateway.WorkspaceRouter import createWorkspaceRouter
+from gateway.WorkflowRouter import createWorkflowRouter
+from agent.workflows.WorkflowRegistry import WorkflowRegistry
+from agent.workflows.RunStore import RunStore
 
 
 def _serializeEvent(ev: Any) -> dict[str, Any]:
@@ -104,6 +107,9 @@ def createGatewayApp(
     preview_service: Any = None,
     skill_registry: Any = None,
     chat_manager: ChatManager | None = None,
+    workflow_registry: WorkflowRegistry | None = None,
+    workflow_run_store: RunStore | None = None,
+    model_catalog: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -119,6 +125,13 @@ def createGatewayApp(
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/models/catalog", tags=["models"])
+    async def modelCatalog() -> dict[str, Any]:
+        """Return the public provider/model catalog without credentials."""
+        if model_catalog is None:
+            raise HTTPException(status_code=503, detail="Model catalog is not configured")
+        return model_catalog.catalogDict()
+
     @app.post("/chat/abort")
     async def abortChat(req: ChatAbortRequest) -> dict[str, Any]:
         """Signal the agent loop for *session_id* to abort cooperatively.
@@ -128,7 +141,7 @@ def createGatewayApp(
         turns, during approval wait).  The streaming /chat/stream request
         for this session will return shortly after, with any remaining
         tool calls marked as aborted."""
-        agent_runtime.abort(req.owner_id)
+        agent_runtime.abort(req.ownerId)
         return {"ok": True}
 
     # Non-streaming chat (backward compatible)
@@ -138,21 +151,21 @@ def createGatewayApp(
             if req.context_type == "chat":
                 if chat_manager is None:
                     raise RuntimeError("Chat manager is not configured")
-                reply = agent_runtime.runChat(req.owner_id, req.message)
+                reply = agent_runtime.runChat(req.ownerId, req.message)
             else:
                 reply = agent_runtime.run(
-                    req.owner_id, req.message, skill_name=req.skill
+                    req.ownerId, req.message, skill_name=req.skill
                 )
             return ChatResponse(
                 assistant_message=reply,
-                session_id=req.owner_id if req.context_type == "session" else "",
-                chat_id=req.owner_id if req.context_type == "chat" else "",
+                session_id=req.ownerId if req.context_type == "session" else "",
+                chat_id=req.ownerId if req.context_type == "chat" else "",
                 context_type=req.context_type,
             )
         except Exception as e:
             return ChatResponse(
-                session_id=req.owner_id if req.context_type == "session" else "",
-                chat_id=req.owner_id if req.context_type == "chat" else "",
+                session_id=req.ownerId if req.context_type == "session" else "",
+                chat_id=req.ownerId if req.context_type == "chat" else "",
                 context_type=req.context_type,
                 error=str(e),
             )
@@ -176,11 +189,11 @@ def createGatewayApp(
                         if chat_manager is None:
                             raise RuntimeError("Chat manager is not configured")
                         agent_runtime.runChatStream(
-                            req.owner_id, req.message, onEvent
+                            req.ownerId, req.message, onEvent
                         )
                     else:
                         agent_runtime.runStream(
-                            req.owner_id,
+                            req.ownerId,
                             req.message,
                             onEvent,
                             skill_name=req.skill,
@@ -216,9 +229,13 @@ def createGatewayApp(
         )
 
     # Session routes
-    app.include_router(createSessionRouter(session_manager, workspace_manager))
+    app.include_router(createSessionRouter(
+        session_manager, workspace_manager, model_catalog, agent_runtime
+    ))
     if chat_manager is not None:
-        app.include_router(createChatRouter(chat_manager))
+        app.include_router(createChatRouter(chat_manager, model_catalog, agent_runtime))
+    if workflow_registry is not None and workflow_run_store is not None:
+        app.include_router(createWorkflowRouter(workflow_registry, workflow_run_store))
 
     # Workspace routes (path validation for the session-creation flow)
     app.include_router(createWorkspaceRouter())
@@ -258,7 +275,8 @@ def createGatewayApp(
     # Config routes (Settings UI: models/runtime/personalize)
     from gateway.ConfigRouter import ConfigRouter
     app.include_router(ConfigRouter(
-        context_builder, runtime_config, model_reloader, shell_reloader
+        context_builder, runtime_config, model_reloader, shell_reloader,
+        model_catalog=model_catalog,
     ).createRouter())
 
     return app

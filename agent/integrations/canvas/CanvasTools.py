@@ -28,7 +28,7 @@ from agent.workspace.WorkspaceManager import WorkspaceManager
 
 def _ok(tool_call: ToolCall, name: str, data: Any) -> ToolResult:
     return ToolResult(
-        tool_call_id=tool_call.tool_call_id,
+        tool_call_id=tool_call.toolCallId,
         tool_name=name,
         result=json.dumps(data, ensure_ascii=False, indent=2),
     )
@@ -36,7 +36,7 @@ def _ok(tool_call: ToolCall, name: str, data: Any) -> ToolResult:
 
 def _err(tool_call: ToolCall, name: str, message: str) -> ToolResult:
     return ToolResult(
-        tool_call_id=tool_call.tool_call_id,
+        tool_call_id=tool_call.toolCallId,
         tool_name=name,
         result=message,
         is_error=True,
@@ -45,7 +45,7 @@ def _err(tool_call: ToolCall, name: str, message: str) -> ToolResult:
 
 def _needWorkspace(tool_call: ToolCall, name: str, wm: WorkspaceManager) -> ToolResult | None:
     """Return an error result if the session has no workspace, else None."""
-    if wm.getWorkspace(tool_call.session_id) is None:
+    if wm.getWorkspace(tool_call.sessionId) is None:
         return _err(tool_call, name, "No workspace bound to this session.")
     return None
 
@@ -462,7 +462,7 @@ class DownloadFileTool(Tool):
             return _err(tool_call, "canvas_download_file", "file_id (integer) and target_path (string) are required.")
         if not target_path:
             return _err(tool_call, "canvas_download_file", "target_path is required.")
-        resolver = self._wm.getResolver(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
         if resolver is None:
             return _err(tool_call, "canvas_download_file", "No workspace resolver for this session.")
         try:
@@ -526,7 +526,7 @@ class UploadSubmissionFileTool(Tool):
             )
         if not file_path:
             return _err(tool_call, "canvas_upload_submission_file", "file_path is required.")
-        resolver = self._wm.getResolver(tool_call.session_id)
+        resolver = self._wm.getResolver(tool_call.sessionId)
         if resolver is None:
             return _err(tool_call, "canvas_upload_submission_file", "No workspace resolver for this session.")
         try:

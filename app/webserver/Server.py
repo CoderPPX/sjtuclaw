@@ -53,6 +53,22 @@ def _isApiPath(path: str) -> bool:
 _INDEX_RAW: str | None = None
 
 
+def _assetVersion() -> str:
+    """Return a cheap build version for cache-busting local UI assets."""
+    assets = (
+        WEBGUI_DIR / "app.js",
+        WEBGUI_DIR / "app.css",
+        WEBGUI_DIR / "chatgpt.css",
+        WEBGUI_DIR / "fonts.css",
+        WEBGUI_DIR / "katex.css",
+        WEBGUI_DIR / "openclaw.svg",
+    )
+    try:
+        return str(max(path.stat().st_mtime_ns for path in assets))
+    except (FileNotFoundError, ValueError):
+        return "dev"
+
+
 def _indexHtml() -> str:
     global _INDEX_RAW
     if _INDEX_RAW is None:
@@ -79,8 +95,27 @@ def _renderIndex(entry: str) -> str:
         cfg_json = json.dumps(asdict(cfg))
     except UiConfigError:
         cfg_json = "null"
-    script = f"<script>window.__UI_CONFIG__={cfg_json};</script>"
+    entry_json = json.dumps(entry)
+    # Set the attributes before React mounts so the first paint already uses
+    # the persisted config instead of briefly showing the hard-coded dark
+    # fallback. The SPA also reads these globals for the preference endpoint.
+    bootstrap = (
+        f"window.__UI_CONFIG__={cfg_json};"
+        f"window.__UI_ENTRY__={entry_json};"
+        "(function(c){if(!c)return;"
+        "document.documentElement.setAttribute('data-theme',c.default_theme);"
+        "document.documentElement.setAttribute('data-accent',c.default_accent);"
+        "document.documentElement.style.colorScheme=(c.themes||[]).find(function(t){return t.id===c.default_theme;})?.tone||'dark';"
+        "})(window.__UI_CONFIG__);"
+    )
+    script = f"<script>{bootstrap}</script>"
     html = _indexHtml()
+    # Static assets are immutable in production, so append a version derived
+    # from their mtimes whenever the generated bundle changes. The entry HTML
+    # itself remains short-lived because it contains per-entry UI config.
+    version = _assetVersion()
+    for asset in ("fonts.css", "katex.css", "app.css", "chatgpt.css", "app.js", "openclaw.svg"):
+        html = html.replace(f"/static/{asset}", f"/static/{asset}?v={version}")
     if "</head>" in html:
         return html.replace("</head>", script + "</head>", 1)
     return script + html
@@ -105,11 +140,21 @@ def createWebServerApp(
     app = buildGatewayApp(session_manager, agent_runtime)
     app.title = "SJTUClaw WebServer"
 
+    @app.middleware("http")
+    async def staticCacheHeaders(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            if dev:
+                response.headers["Cache-Control"] = "no-store"
+            else:
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
     # Optional static mount for JS/CSS assets.
     if WEBGUI_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(WEBGUI_DIR)), name="static")
 
-    cache_headers = {"Cache-Control": "no-store"} if dev else {"Cache-Control": "public, max-age=300"}
+    cache_headers = {"Cache-Control": "no-store"} if dev else {"Cache-Control": "public, max-age=30, must-revalidate"}
 
     @app.get("/", include_in_schema=False)
     async def index(request: Request) -> HTMLResponse:

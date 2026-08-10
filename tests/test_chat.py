@@ -23,9 +23,16 @@ from agent.runtime.AgentRuntime import (  # noqa: E402
     AgentRuntime,
     CHAT_ALLOWED_TOOL_NAMES,
 )
-from agent.runtime.ChatResponse import ChatResponse  # noqa: E402
-from agent.runtime.Messages import UserMessage  # noqa: E402
+from agent.runtime.ChatResponse import ChatResponse, StreamDelta  # noqa: E402
+from agent.runtime.Messages import AssistantMessage, UserMessage  # noqa: E402
+from agent.runtime.StreamEvents import (  # noqa: E402
+    ApprovalAutoApprovedEvent,
+    ApprovalRequiredEvent,
+)
+from agent.providers.LLMClient import LLMError  # noqa: E402
 from agent.sessions.Session import Session  # noqa: E402
+from agent.sessions.SessionManager import SessionManager  # noqa: E402
+from agent.sessions.SessionStore import SessionStore  # noqa: E402
 from agent.tools.Tool import Tool  # noqa: E402
 from agent.tools.ToolCall import ToolCall  # noqa: E402
 from agent.tools.ToolDefinition import ToolDefinition  # noqa: E402
@@ -49,10 +56,16 @@ class _Tool(Tool):
     def execute(self, tc: ToolCall) -> ToolResult:
         self.ran = True
         return ToolResult(
-            tool_call_id=tc.tool_call_id,
+            tool_call_id=tc.toolCallId,
             tool_name=self._name,
             result="ok",
         )
+
+
+class _ShellTool(_Tool):
+    @property
+    def definition(self) -> ToolDefinition:
+        return ToolDefinition(name=self._name, safety_level="shell")
 
 
 class _ContextBuilder:
@@ -76,7 +89,7 @@ class _Compaction:
 
 
 class _RuntimeConfig:
-    max_tool_calls_per_turn = 5
+    maxToolCallsPerTurn = 5
 
 
 class _LLM:
@@ -95,6 +108,30 @@ class _LLM:
                 stop_reason="tool_use",
             )
         return ChatResponse(assistant_message="done")
+
+
+class _FailLLM:
+    def chat(self, messages, definitions):
+        raise LLMError("provider details must not be persisted")
+
+
+class _StreamingToolLLM:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def chatStream(self, messages, definitions):
+        self.calls += 1
+        if self.calls == 1:
+            yield StreamDelta(
+                type="tool_call",
+                tool_call_id="tc-stream",
+                tool_name="run_command",
+                arguments={"command": "echo hello world"},
+            )
+            yield StreamDelta(type="done", stop_reason="tool_use")
+            return
+        yield StreamDelta(type="text", text="done")
+        yield StreamDelta(type="done", stop_reason="end_turn")
 
 
 class _SessionManager:
@@ -125,15 +162,15 @@ class ChatPersistenceTest(unittest.TestCase):
             manager = ChatManager(store)
             chat = manager.new("Water talk")
             chat.conversation.addMessage(UserMessage(content="hello"))
-            manager.save(chat.chat_id)
+            manager.save(chat.chatId)
 
             raw = json.loads(
-                (Path(tmp) / f"{chat.chat_id}.json").read_text(encoding="utf-8")
+                (Path(tmp) / f"{chat.chatId}.json").read_text(encoding="utf-8")
             )
             self.assertNotIn("workspace", raw)
             self.assertNotIn("workspace_path", raw)
-            loaded = ChatStore(Path(tmp)).load(chat.chat_id)
-            self.assertEqual(loaded.chat_id, chat.chat_id)
+            loaded = ChatStore(Path(tmp)).load(chat.chatId)
+            self.assertEqual(loaded.chatId, chat.chatId)
             self.assertEqual(loaded.title, "Water talk")
             self.assertEqual(loaded.conversation.getMessages()[0].content, "hello")
 
@@ -143,10 +180,10 @@ class ChatPersistenceTest(unittest.TestCase):
             cleaner = mock.Mock()
             manager.registerChatCleaner(cleaner)
             chat = manager.new("One")
-            self.assertTrue(manager.rename(chat.chat_id, "Two"))
-            self.assertEqual(manager.loadOrGet(chat.chat_id).title, "Two")
-            self.assertTrue(manager.delete(chat.chat_id))
-            cleaner.deleteForSession.assert_called_once_with(chat.chat_id)
+            self.assertTrue(manager.rename(chat.chatId, "Two"))
+            self.assertEqual(manager.loadOrGet(chat.chatId).title, "Two")
+            self.assertTrue(manager.delete(chat.chatId))
+            cleaner.deleteForSession.assert_called_once_with(chat.chatId)
 
 
 class ChatRuntimePolicyTest(unittest.TestCase):
@@ -199,7 +236,7 @@ class ChatRuntimePolicyTest(unittest.TestCase):
                 manager, llm, registry, workspace=workspace, context=context
             )
 
-            self.assertEqual(runtime.runChat(chat.chat_id, "hello"), "done")
+            self.assertEqual(runtime.runChat(chat.chatId, "hello"), "done")
             self.assertEqual(
                 set(llm.definitions[0]),
                 {"read_attachment", "search_shuiyuan"} | set(canvas_reads),
@@ -227,7 +264,7 @@ class ChatRuntimePolicyTest(unittest.TestCase):
             None,
             allowed_tool_names=CHAT_ALLOWED_TOOL_NAMES,
         )
-        self.assertTrue(result.is_error)
+        self.assertTrue(result.isError)
         self.assertIn("not available in Chat", result.result)
         self.assertFalse(forbidden.ran)
 
@@ -246,7 +283,7 @@ class ChatRuntimePolicyTest(unittest.TestCase):
                 )
             ])
             runtime = self._runtime(manager, llm, registry)
-            self.assertEqual(runtime.runChat(chat.chat_id, "read it"), "done")
+            self.assertEqual(runtime.runChat(chat.chatId, "read it"), "done")
             self.assertTrue(attachment.ran)
 
     def test_session_still_binds_workspace_and_exposes_all_tools(self) -> None:
@@ -271,6 +308,65 @@ class ChatRuntimePolicyTest(unittest.TestCase):
         self.assertEqual(set(llm.definitions[0]), {"read_file", "run_command"})
         self.assertEqual(workspace.bound, [("s1", "/workspace")])
 
+    def test_failed_session_run_persists_terminal_assistant_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SessionStore(Path(tmp) / "sessions")
+            session_manager = SessionManager(store)
+            session = session_manager.new(tmp)
+            registry = ToolRegistry()
+            runtime = AgentRuntime(
+                session_manager=session_manager,
+                llm_client=_FailLLM(),
+                context_builder=_ContextBuilder(),
+                compaction_manager=_Compaction(),
+                tool_registry=registry,
+                tool_executor=ToolExecutor(registry),
+                runtime_config=_RuntimeConfig(),
+            )
+
+            with self.assertRaisesRegex(LLMError, "provider details"):
+                runtime.run(session.sessionId, "hello")
+
+            messages = SessionStore(Path(tmp) / "sessions").load(
+                session.sessionId
+            ).conversation.getMessages()
+            self.assertEqual(len(messages), 2)
+            self.assertIsInstance(messages[0], UserMessage)
+            self.assertIsInstance(messages[1], AssistantMessage)
+            self.assertIn("Generation failed", messages[1].content)
+            self.assertNotIn("provider details", messages[1].content)
+
+    def test_streamed_tool_call_uses_context_full_mode_without_prompt(self) -> None:
+        session = Session(
+            session_id="s1", workspace_path="/workspace", approval_mode="full"
+        )
+        session_manager = _SessionManager(session)
+        registry = ToolRegistry()
+        shell = _ShellTool("run_command")
+        registry.register(shell)
+        approval_manager = ApprovalManager()
+        approval_manager.interactive = False
+        runtime = AgentRuntime(
+            session_manager=session_manager,
+            llm_client=_StreamingToolLLM(),
+            context_builder=_ContextBuilder(),
+            compaction_manager=_Compaction(),
+            tool_registry=registry,
+            tool_executor=ToolExecutor(registry),
+            runtime_config=_RuntimeConfig(),
+            approval_manager=approval_manager,
+        )
+        events = []
+
+        result = runtime.runStream("s1", "run it", events.append)
+
+        self.assertEqual(result, "done")
+        self.assertTrue(shell.ran)
+        self.assertFalse(any(isinstance(e, ApprovalRequiredEvent) for e in events))
+        self.assertTrue(any(isinstance(e, ApprovalAutoApprovedEvent) for e in events))
+        # A context-bound run must not mutate the singleton fallback mode.
+        self.assertEqual(approval_manager.permissionMode, "ask")
+
 
 class ChatGatewayTest(unittest.TestCase):
     def test_chat_crud(self) -> None:
@@ -294,7 +390,7 @@ class ChatGatewayTest(unittest.TestCase):
     def test_request_requires_one_typed_owner(self) -> None:
         req = ChatRequest(chat_id="c1", message="hi")
         self.assertEqual(req.context_type, "chat")
-        self.assertEqual(req.owner_id, "c1")
+        self.assertEqual(req.ownerId, "c1")
         with self.assertRaises(ValueError):
             ChatRequest(chat_id="c", session_id="s", message="bad")
         with self.assertRaises(ValueError):
@@ -314,18 +410,18 @@ class ChatGatewayTest(unittest.TestCase):
             client = TestClient(app)
             response = client.post(
                 "/chat",
-                json={"chat_id": chat.chat_id, "message": "hi"},
+                json={"chat_id": chat.chatId, "message": "hi"},
             )
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json()["chat_id"], chat.chat_id)
-            runtime.runChat.assert_called_once_with(chat.chat_id, "hi")
+            self.assertEqual(response.json()["chat_id"], chat.chatId)
+            runtime.runChat.assert_called_once_with(chat.chatId, "hi")
 
             aborted = client.post(
                 "/chat/abort",
-                json={"chat_id": chat.chat_id, "context_type": "chat"},
+                json={"chat_id": chat.chatId, "context_type": "chat"},
             )
             self.assertEqual(aborted.status_code, 200)
-            runtime.abort.assert_called_once_with(chat.chat_id)
+            runtime.abort.assert_called_once_with(chat.chatId)
 
 
 class PetChatWorkerTest(unittest.TestCase):

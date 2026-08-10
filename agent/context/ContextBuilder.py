@@ -125,11 +125,11 @@ class ContextBuilder:
         """
         if self._attachment_service is None:
             return
-        for a in self._attachment_service.list(session.session_id):
-            if a.attachment_id in session.presented_attachment_ids:
+        for a in self._attachment_service.list(session.sessionId):
+            if a.attachment_id in session.presentedAttachmentIds:
                 continue
             session.conversation.addMessage(
-                SystemMessage(content=self._attachmentPresentation(a, session.session_id))
+                SystemMessage(content=self._attachmentPresentation(a, session.sessionId))
             )
             session.markAttachmentPresented(a.attachment_id)
 
@@ -163,7 +163,7 @@ class ContextBuilder:
         # once-only rule (it is rebuilt every turn, never enters the conversation
         # so it cannot disturb compacted_up_to).
         if self._attachment_service is not None:
-            atts = self._attachment_service.list(session.session_id)
+            atts = self._attachment_service.list(session.sessionId)
             if atts:
                 mlines = [
                     f"- [Attachment id={a.attachment_id}] {a.filename} "
@@ -175,13 +175,13 @@ class ContextBuilder:
 
         # Selected Skill (full content) - read from the session (per-run, not a
         # shared singleton) so concurrent runs don't race on skill context.
-        if include_skills and session.selected_skill and self._skill_registry:
-            skill = self._skill_registry.get(session.selected_skill)
+        if include_skills and session.selectedSkill and self._skill_registry:
+            skill = self._skill_registry.get(session.selectedSkill)
             if skill:
                 messages.append(SystemMessage(content=skill.toContextBlock()))
 
         # Summary
-        if session.summary and not session.summary.is_empty:
+        if session.summary and not session.summary.isEmpty:
             messages.append(SystemMessage(content=f"[Summary] {session.summary.content}"))
 
         # Every uncompacted turn.  Compaction is the only component allowed to
@@ -190,14 +190,14 @@ class ContextBuilder:
         # Summary and also made CompactionManager estimate an incomplete
         # context.
         all_msgs = session.conversation.getMessages()
-        compacted_up_to = min(max(0, session.compacted_up_to), len(all_msgs))
+        compacted_up_to = min(max(0, session.compactedUpTo), len(all_msgs))
         uncompacted = all_msgs[compacted_up_to:]
         messages.extend(uncompacted)
 
         # Multimodal: hydrate image bytes onto UserMessages that have image
         # attachment_ids (transient, never persisted). Non-images stay as the
         # always-on manifest above. (plan §2.1, §4.8)
-        self._hydrateImages(messages, session.session_id)
+        self._hydrateImages(messages, session.sessionId)
 
         return messages
 
@@ -212,7 +212,7 @@ class ContextBuilder:
         tool_results = [m for m in messages if isinstance(m, ToolResultMessage)]
         if not tool_results:
             return messages
-        total_budget = self._runtime_config.max_tool_result_context_tokens
+        total_budget = self._runtime_config.maxToolResultContextTokens
         per_result = max(16, total_budget // len(tool_results))
         bounded: list[BaseMessage] = []
         for message in messages:
@@ -225,10 +225,10 @@ class ContextBuilder:
                 continue
             bounded.append(ToolResultMessage(
                 content=result,
-                tool_call_id=message.tool_call_id,
-                tool_name=message.tool_name,
+                tool_call_id=message.toolCallId,
+                tool_name=message.toolName,
                 result=result,
-                is_error=message.is_error,
+                is_error=message.isError,
                 timestamp=message.timestamp,
             ))
         return bounded
@@ -238,10 +238,10 @@ class ContextBuilder:
         if self._attachment_service is None:
             return
         for msg in messages:
-            if not isinstance(msg, UserMessage) or not msg.attachment_ids:
+            if not isinstance(msg, UserMessage) or not msg.attachmentIds:
                 continue
             images: list[ImageContent] = []
-            for aid in msg.attachment_ids:
+            for aid in msg.attachmentIds:
                 att = self._attachment_service.get(session_id, aid)
                 if att is None or not isImageMime(att.mime_type, self._image_config):
                     continue

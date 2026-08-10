@@ -34,22 +34,26 @@ class ChatStore:
 
     def save(self, chat: Chat) -> None:
         data: dict[str, Any] = {
-            "chat_id": chat.chat_id,
+            "chat_id": chat.chatId,
             "title": chat.title,
             "messages": [m.toDict() for m in chat.conversation.getMessages()],
-            "created_at": chat.created_at.isoformat(),
-            "updated_at": chat.updated_at.isoformat(),
-            "compacted_up_to": chat.compacted_up_to,
-            "approval_mode": chat.approval_mode,
-            "presented_attachment_ids": sorted(chat.presented_attachment_ids),
+            "created_at": chat.createdAt.isoformat(),
+            "updated_at": chat.updatedAt.isoformat(),
+            "compacted_up_to": chat.compactedUpTo,
+            "approval_mode": chat.approvalMode,
+            "model_selection": (
+                chat.modelSelection.model_dump(mode="json")
+                if chat.modelSelection is not None else None
+            ),
+            "presented_attachment_ids": sorted(chat.presentedAttachmentIds),
         }
-        if chat.summary is not None and not chat.summary.is_empty:
+        if chat.summary is not None and not chat.summary.isEmpty:
             data["summary"] = {
                 "content": chat.summary.content,
-                "updated_at": chat.summary.updated_at.isoformat(),
+                "updated_at": chat.summary.updatedAt.isoformat(),
             }
         try:
-            path = self._chatPath(chat.chat_id)
+            path = self._chatPath(chat.chatId)
             with jsonFileLock(path):
                 atomicWriteJson(path, data)
         except OSError as error:
@@ -70,6 +74,7 @@ class ChatStore:
             title=data.get("title", "New Chat"),
             compacted_up_to=data.get("compacted_up_to", 0),
             approval_mode=data.get("approval_mode", "ask"),
+            model_selection=data.get("model_selection"),
         )
         for message_data in data.get("messages", []):
             chat.conversation.addMessage(BaseMessage.fromDict(message_data))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import copy
 import sys
 
 from agent.chats.Chat import Chat
@@ -9,11 +10,12 @@ from agent.chats.ChatStore import ChatStore, ChatStoreError
 class ChatManager:
     """Creates and manages workspace-free Chat objects."""
 
-    def __init__(self, store: ChatStore | None = None) -> None:
+    def __init__(self, store: ChatStore | None = None, model_selection_factory=None) -> None:
         self._store = store or ChatStore()
         self._chats: dict[str, Chat] = {}
         self._current_chat_id: str | None = None
         self._cleaners: list = []
+        self._model_selection_factory = model_selection_factory
         self._loadExistingChats()
 
     def registerChatCleaner(self, cleaner) -> None:
@@ -32,12 +34,36 @@ class ChatManager:
         if self._chats:
             self._current_chat_id = next(iter(self._chats))
 
-    def new(self, title: str = "New Chat") -> Chat:
+    def new(self, title: str = "New Chat", model_selection=None) -> Chat:
         clean_title = title.strip() if title else ""
-        chat = Chat(title=clean_title or "New Chat")
-        self._chats[chat.chat_id] = chat
-        self._current_chat_id = chat.chat_id
+        selection = model_selection
+        if selection is None and self._model_selection_factory is not None:
+            selection = self._model_selection_factory()
+        chat = Chat(
+            title=clean_title or "New Chat", model_selection=selection
+        )
+        self._chats[chat.chatId] = chat
+        self._current_chat_id = chat.chatId
         self._store.save(chat)
+        return chat
+
+    def updateModelSelection(self, chat_id: str, selection) -> bool:
+        return self.updateMetadata(chat_id, model_selection=selection) is not None
+
+    def updateMetadata(self, chat_id: str, title=None, model_selection=None) -> Chat | None:
+        """Persist metadata before publishing the updated in-memory object."""
+        chat = self.loadOrGet(chat_id)
+        if chat is None:
+            return None
+        candidate = copy(chat)
+        if title is not None:
+            candidate.title = title
+        if model_selection is not None:
+            candidate.modelSelection = model_selection
+        self._store.save(candidate)
+        # Preserve object identity: an active runtime may already hold this
+        # Chat even while a harmless title update is persisted.
+        chat.__dict__.update(candidate.__dict__)
         return chat
 
     def loadOrGet(self, chat_id: str) -> Chat | None:
@@ -57,7 +83,7 @@ class ChatManager:
         return chat
 
     def list(self) -> list[Chat]:
-        return sorted(self._chats.values(), key=lambda chat: chat.created_at)
+        return sorted(self._chats.values(), key=lambda chat: chat.createdAt)
 
     def rename(self, chat_id: str, title: str) -> bool:
         chat = self._chats.get(chat_id)
@@ -65,7 +91,7 @@ class ChatManager:
         if chat is None or not clean_title:
             return False
         if any(
-            item.chat_id != chat_id and item.title == clean_title
+            item.chatId != chat_id and item.title == clean_title
             for item in self._chats.values()
         ):
             return False
@@ -114,6 +140,6 @@ class ChatManager:
             try:
                 self._store.save(chat)
             except ChatStoreError as error:
-                failed.append(f"{chat.chat_id[:8]}...: {error}")
+                failed.append(f"{chat.chatId[:8]}...: {error}")
         if failed:
             print(f"Warning: Failed to save {len(failed)} chat(s)", file=sys.stderr)

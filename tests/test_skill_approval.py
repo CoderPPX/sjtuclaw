@@ -72,11 +72,11 @@ class SkillApprovalTest(unittest.TestCase):
         rt._gateSkillUse(session, _skillTc(), session.conversation, lambda e: events.append(e))
         t.join()
 
-        self.assertEqual(session.selected_skill, "report")
+        self.assertEqual(session.selectedSkill, "report")
         self.assertEqual(am.get(events[0].approval_id).status, "executed")
         last = session.conversation.getMessages()[-1]
         self.assertIsInstance(last, ToolResultMessage)
-        self.assertFalse(last.is_error)
+        self.assertFalse(last.isError)
 
     def test_reject_does_not_load_skill_and_records_reason(self):
         rt, am = _makeRuntime()
@@ -93,10 +93,10 @@ class SkillApprovalTest(unittest.TestCase):
         rt._gateSkillUse(session, _skillTc(), session.conversation, lambda e: events.append(e))
         t.join()
 
-        self.assertIsNone(session.selected_skill)
+        self.assertIsNone(session.selectedSkill)
         last = session.conversation.getMessages()[-1]
         self.assertIsInstance(last, ToolResultMessage)
-        self.assertTrue(last.is_error)
+        self.assertTrue(last.isError)
         self.assertIn("wrong skill for this task", last.content)
 
     def test_unattended_blocks_skill_use(self):
@@ -105,10 +105,10 @@ class SkillApprovalTest(unittest.TestCase):
         session = Session(title="t")
         rt._gateSkillUse(session, _skillTc(), session.conversation, None)
 
-        self.assertIsNone(session.selected_skill)
+        self.assertIsNone(session.selectedSkill)
         last = session.conversation.getMessages()[-1]
         self.assertIsInstance(last, ToolResultMessage)
-        self.assertTrue(last.is_error)
+        self.assertTrue(last.isError)
         self.assertIn("unattended", last.content)
 
 

@@ -50,14 +50,14 @@ class Step5ToolTests(unittest.TestCase):
 
     def test_current_time(self) -> None:
         r = CurrentTimeTool().execute(_call("current_time", {}, self.sid))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("T", r.result)  # ISO 8601
 
     def test_list_dir_root(self) -> None:
         (self.ws / "a.txt").write_text("x")
         (self.ws / "sub").mkdir()
         r = ListDirTool(self.wm).execute(_call("list_dir", {}, self.sid))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("a.txt", r.result)
         self.assertIn("sub", r.result)
         self.assertIn("[dir]", r.result)
@@ -66,19 +66,19 @@ class Step5ToolTests(unittest.TestCase):
         (self.ws / "sub").mkdir()
         (self.ws / "sub" / "b.txt").write_text("y")
         r = ListDirTool(self.wm).execute(_call("list_dir", {"path": "sub"}, self.sid))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("b.txt", r.result)
 
     def test_list_dir_traversal_rejected(self) -> None:
         r = ListDirTool(self.wm).execute(_call("list_dir", {"path": "../"}, self.sid))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_param_validation_missing_required(self) -> None:
         reg = ToolRegistry()
         reg.register(ReadFileTool(self.wm))
         ex = ToolExecutor(reg)
         r = ex.execute(_call("read_file", {}, self.sid))  # missing 'path'
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("Missing required parameter", r.result)
 
     def test_param_validation_wrong_type(self) -> None:
@@ -86,7 +86,7 @@ class Step5ToolTests(unittest.TestCase):
         reg.register(ReadFileTool(self.wm))
         ex = ToolExecutor(reg)
         r = ex.execute(_call("read_file", {"path": 123}, self.sid))  # not a string
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("must be of type string", r.result)
 
     def test_param_validation_valid_passes(self) -> None:
@@ -95,7 +95,7 @@ class Step5ToolTests(unittest.TestCase):
         reg.register(ReadFileTool(self.wm))
         ex = ToolExecutor(reg)
         r = ex.execute(_call("read_file", {"path": "f.txt"}, self.sid))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual(r.result, "hello")
 
 
@@ -109,7 +109,7 @@ class Step5ConfigTests(unittest.TestCase):
             _PROJECT_ROOT / "config" / "runtime.example.json",
         ):
             rc = RuntimeConfig()
-        self.assertEqual(rc.max_tool_calls_per_turn, 5)
+        self.assertEqual(rc.maxToolCallsPerTurn, 5)
 
     def test_no_total_iteration_cap_property(self) -> None:
         # README §5.8: the cap is per-turn, not a total iteration limit.

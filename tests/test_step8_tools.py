@@ -72,14 +72,14 @@ class Step8ToolTests(unittest.TestCase):
     def test_create_file_success(self) -> None:
         tool = CreateFileTool(self.wm)
         r = tool.execute(_call("create_file", {"path": "a.txt", "content": "hi"}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual((self.ws_root / "a.txt").read_text(), "hi")
 
     def test_create_file_exists_error(self) -> None:
         (self.ws_root / "a.txt").write_text("old")
         tool = CreateFileTool(self.wm)
         r = tool.execute(_call("create_file", {"path": "a.txt", "content": "new"}, self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("already exists", r.result)
         # Original content untouched.
         self.assertEqual((self.ws_root / "a.txt").read_text(), "old")
@@ -87,7 +87,7 @@ class Step8ToolTests(unittest.TestCase):
     def test_create_file_creates_parent_dirs(self) -> None:
         tool = CreateFileTool(self.wm)
         r = tool.execute(_call("create_file", {"path": "sub/deep/c.txt", "content": "x"}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual((self.ws_root / "sub/deep/c.txt").read_text(), "x")
 
     # ── overwrite_file ──────────────────────────────────────────────────────
@@ -96,14 +96,14 @@ class Step8ToolTests(unittest.TestCase):
         (self.ws_root / "b.txt").write_text("old")
         tool = OverwriteFileTool(self.wm)
         r = tool.execute(_call("overwrite_file", {"path": "b.txt", "content": "new"}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("Overwritten", r.result)
         self.assertEqual((self.ws_root / "b.txt").read_text(), "new")
 
     def test_overwrite_file_create_if_missing(self) -> None:
         tool = OverwriteFileTool(self.wm)
         r = tool.execute(_call("overwrite_file", {"path": "new.txt", "content": "n"}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("Created", r.result)
         self.assertEqual((self.ws_root / "new.txt").read_text(), "n")
 
@@ -115,7 +115,7 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("edit_file",
                                {"path": "e.txt", "old_string": "beta", "new_string": "BETA"},
                                self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual((self.ws_root / "e.txt").read_text(), "alpha\nBETA\ngamma\n")
 
     def test_edit_file_replace_all(self) -> None:
@@ -124,7 +124,7 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("edit_file",
                                {"path": "e.txt", "old_string": "x", "new_string": "y", "replace_all": True},
                                self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("3", r.result)
         self.assertEqual((self.ws_root / "e.txt").read_text(), "y\ny\ny\n")
 
@@ -134,7 +134,7 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("edit_file",
                                {"path": "e.txt", "old_string": "x", "new_string": "y"},
                                self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("not unique", r.result)
 
     def test_edit_file_not_found_error(self) -> None:
@@ -143,7 +143,7 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("edit_file",
                                {"path": "e.txt", "old_string": "zzz", "new_string": "y"},
                                self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("not found", r.result)
 
     def test_edit_file_identical_error(self) -> None:
@@ -152,7 +152,7 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("edit_file",
                                {"path": "e.txt", "old_string": "abc", "new_string": "abc"},
                                self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_edit_file_empty_old_string_error(self) -> None:
         (self.ws_root / "e.txt").write_text("abc\n")
@@ -160,42 +160,42 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("edit_file",
                                {"path": "e.txt", "old_string": "", "new_string": "y"},
                                self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     # ── sandbox ─────────────────────────────────────────────────────────────
 
     def test_create_file_rejects_traversal(self) -> None:
         tool = CreateFileTool(self.wm)
         r = tool.execute(_call("create_file", {"path": "../escape.txt", "content": "x"}, self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         # ../escape.txt from ws_root resolves to <tmp>/escape.txt - must not exist.
         self.assertFalse((Path(self._tmp) / "escape.txt").exists())
 
     def test_create_file_rejects_absolute(self) -> None:
         tool = CreateFileTool(self.wm)
         r = tool.execute(_call("create_file", {"path": "/etc/evil.txt", "content": "x"}, self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_edit_file_rejects_traversal(self) -> None:
         tool = EditFileTool(self.wm)
         r = tool.execute(_call("edit_file",
                                {"path": "../escape", "old_string": "a", "new_string": "b"},
                                self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     # ── shell: new_shell + reusable run_command ─────────────────────────────
 
     def test_run_command_without_shell_errors(self) -> None:
         tool = RunCommandTool(self.wm, self.shells)
         r = tool.execute(_call("run_command", {"command": "echo hi"}, self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("new_shell", r.result)
 
     def test_new_shell_then_run_command(self) -> None:
         NewShellTool(self.wm, self.shells).execute(_call("new_shell", {}, self.session))
         tool = RunCommandTool(self.wm, self.shells)
         r = tool.execute(_call("run_command", {"command": "echo hello"}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("hello", r.result)
         self.assertIn("exit_code=0", r.result)
         self.assertIn("cwd=", r.result)
@@ -206,7 +206,7 @@ class Step8ToolTests(unittest.TestCase):
         (self.ws_root / "sub").mkdir()
         tool.execute(_call("run_command", {"command": "cd sub"}, self.session))
         r = tool.execute(_call("run_command", {"command": "pwd"}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("/sub", r.result)
 
     def test_shell_env_persists(self) -> None:
@@ -214,7 +214,7 @@ class Step8ToolTests(unittest.TestCase):
         tool = RunCommandTool(self.wm, self.shells)
         tool.execute(_call("run_command", {"command": "export FOO=bar"}, self.session))
         r = tool.execute(_call("run_command", {"command": "echo $FOO"}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("bar", r.result)
 
     def test_shell_timeout_does_not_crash(self) -> None:
@@ -222,18 +222,18 @@ class Step8ToolTests(unittest.TestCase):
         tool = RunCommandTool(self.wm, self.shells)
         r = tool.execute(_call("run_command", {"command": "sleep 5", "timeout": 1}, self.session))
         # A timeout surfaces a normal result (with a marker), not a crash.
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("timed out", r.result)
 
     def test_shell_cwd_escape_terminates(self) -> None:
         NewShellTool(self.wm, self.shells).execute(_call("new_shell", {}, self.session))
         tool = RunCommandTool(self.wm, self.shells)
         r = tool.execute(_call("run_command", {"command": "cd /etc"}, self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("escaped workspace", r.result)
         # Shell is gone now.
         r2 = tool.execute(_call("run_command", {"command": "pwd"}, self.session))
-        self.assertTrue(r2.is_error)
+        self.assertTrue(r2.isError)
         self.assertIn("new_shell", r2.result)
 
     def test_new_shell_closes_prior_shell(self) -> None:
@@ -253,7 +253,7 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("copy_attachment_to_workspace",
                                {"attachment_id": aid, "target_path": "copied.txt"},
                                self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual((self.ws_root / "copied.txt").read_bytes(), b"attachment-body")
 
     def test_copy_attachment_wrong_session_fails(self) -> None:
@@ -263,7 +263,7 @@ class Step8ToolTests(unittest.TestCase):
                                {"attachment_id": aid, "target_path": "x.txt"},
                                "other-session"))
         # other-session has no workspace and no attachment -> error.
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_copy_attachment_outside_workspace_fails(self) -> None:
         aid = self.store.save(self.session, "note.txt", b"body")
@@ -271,7 +271,7 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("copy_attachment_to_workspace",
                                {"attachment_id": aid, "target_path": "../escape.txt"},
                                self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertFalse((Path(self._tmp).parent / "escape.txt").exists())
 
     def test_copy_attachment_missing_id_fails(self) -> None:
@@ -279,7 +279,7 @@ class Step8ToolTests(unittest.TestCase):
         r = tool.execute(_call("copy_attachment_to_workspace",
                                {"attachment_id": "nope", "target_path": "x.txt"},
                                self.session))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("not found", r.result.lower())
 
     # ── download + read + search smoke ──────────────────────────────────────
@@ -288,7 +288,7 @@ class Step8ToolTests(unittest.TestCase):
         (self.ws_root / "d.txt").write_text("download me")
         tool = DownloadTool(self.wm, self.reg)
         r = tool.execute(_call("create_download", {"path": "d.txt"}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertIn("download_id=", r.result)
 
     def test_read_and_search(self) -> None:
@@ -297,12 +297,12 @@ class Step8ToolTests(unittest.TestCase):
             _call("read_file", {"path": "r.txt"}, self.session)).result, "foo bar baz\n")
         sr = SearchFileTool(self.wm).execute(
             _call("search_file", {"pattern": "bar"}, self.session))
-        self.assertFalse(sr.is_error, sr.result)
+        self.assertFalse(sr.isError, sr.result)
         self.assertIn("bar", sr.result)
 
     def test_get_workspace(self) -> None:
         r = GetWorkspaceTool(self.wm).execute(_call("get_workspace", {}, self.session))
-        self.assertFalse(r.is_error, r.result)
+        self.assertFalse(r.isError, r.result)
         self.assertEqual(r.result, str(self.ws_root))
 
     def test_shell_lazy_restore_after_restart(self) -> None:

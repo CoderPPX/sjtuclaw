@@ -30,7 +30,7 @@ from agent.runtime.StreamEvents import (
     ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AssistantDeltaEvent,
     AssistantDoneEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
 )
-from app.cli.widgets import (
+from app.cli.Widgets import (
     BottomArea, CommandPalette, ConversationLog, InputBar,
     CYAN, EMBER, GOLD, INK, MUTED, PANEL, PANEL_RAISED, PAPER, PETROL, SHELL,
 )
@@ -446,14 +446,14 @@ class SjtuclawApp(App):
         if self.session_id:
             session = self.session_manager.loadOrGet(self.session_id)
             if session is not None:
-                self._apply_approval_mode(session.approval_mode)
-        self._refresh_header()
-        self._refresh_status()
+                self._applyApprovalMode(session.approvalMode)
+        self._refreshHeader()
+        self._refreshStatus()
         self.query_one("#msg-input", Input).focus()
         self.conversation.add_welcome(
             self.workspace,
             self.model_name,
-            self.approval_manager.permission_mode,
+            self.approval_manager.permissionMode,
         )
         if not self.session_id:
             self.conversation.add_system(
@@ -470,20 +470,20 @@ class SjtuclawApp(App):
         return self.query_one("#palette", CommandPalette)
 
     @property
-    def input_bar(self) -> InputBar:
+    def inputBar(self) -> InputBar:
         return self.query_one("#input-bar", InputBar)
 
-    def _session_title(self) -> str:
+    def _sessionTitle(self) -> str:
         if not self.session_id:
             return "-"
         session = self.session_manager.loadOrGet(self.session_id)
         return session.title if session else "-"
 
-    def _refresh_header(self) -> None:
+    def _refreshHeader(self) -> None:
         try:
             context = Text()
             context.append("SESSION  ", style=MUTED)
-            context.append(self._session_title(), style=PAPER)
+            context.append(self._sessionTitle(), style=PAPER)
             model = Text()
             model.append("● ", style=PETROL)
             model.append(str(self.model_name).upper(), style=CYAN)
@@ -492,7 +492,7 @@ class SjtuclawApp(App):
         except Exception:
             pass
 
-    def _refresh_status(self) -> None:
+    def _refreshStatus(self) -> None:
         try:
             states = {
                 "idle": ("●", "READY", PETROL),
@@ -512,7 +512,7 @@ class SjtuclawApp(App):
 
     # ── chat streaming ──────────────────────────────────────────────────
 
-    def send_chat(self, text: str, skill_name: str | None = None) -> None:
+    def sendChat(self, text: str, skill_name: str | None = None) -> None:
         if self._chat_running or not text.strip():
             return
         if not self.session_id:
@@ -520,30 +520,30 @@ class SjtuclawApp(App):
                 "No active session. Use /session switch <name> or /session new first."
             )
             return
-        self._reset_abort_request()
+        self._resetAbortRequest()
         self._chat_running = True
         self._status = "streaming"
-        self._refresh_status()
+        self._refreshStatus()
         try:
             self.query_one("#msg-input", Input).disabled = True
         except Exception:
             pass
         self.conversation.add_user(text)
         self._current_bubble = self.conversation.begin_assistant()
-        self._run_chat(text, skill_name)
+        self._runChat(text, skill_name)
 
     @work(thread=True, exclusive=True)
-    def _run_chat(self, message: str, skill_name: str | None = None) -> None:
+    def _runChat(self, message: str, skill_name: str | None = None) -> None:
         try:
             self.runtime.runStream(
-                self.session_id, message, self._on_event, skill_name=skill_name,
+                self.session_id, message, self._onEvent, skill_name=skill_name,
             )
         except Exception as e:
             self.post_message(ChatErrorMsg(detail=str(e)))
         finally:
             self.post_message(ChatFinishedMsg())
 
-    def _on_event(self, ev) -> None:
+    def _onEvent(self, ev) -> None:
         """Runtime event callback (runs in the worker thread). Posts UI messages."""
         if isinstance(ev, AssistantDeltaEvent):
             self.post_message(AssistantDelta(ev.text))
@@ -577,20 +577,20 @@ class SjtuclawApp(App):
 
     def on_status_msg(self, msg: StatusMsg) -> None:
         self._status = msg.status.lower()
-        self._refresh_status()
+        self._refreshStatus()
 
     def on_auto_approved_msg(self, msg: AutoApprovedMsg) -> None:
         self.conversation.add_system(f"✓ auto-approved {msg.tool_name}: {msg.reason}")
 
     def on_approval_required_msg(self, msg: ApprovalRequiredMsg) -> None:
         self._status = "approval"
-        self._refresh_status()
+        self._refreshStatus()
         self.push_screen(ApprovalModal(
             msg.approval_id, msg.tool_name, msg.arguments, msg.risk_hint,
-            self._resolve_approval, self._abort_or_quit,
+            self._resolveApproval, self._abortOrQuit,
         ))
 
-    def _resolve_approval(self, approval_id: str, approved: bool, tool_name: str) -> None:
+    def _resolveApproval(self, approval_id: str, approved: bool, tool_name: str) -> None:
         if approved:
             self.approval_manager.approve(approval_id)
             self.conversation.add_system(f"✓ approved {tool_name}")
@@ -600,9 +600,9 @@ class SjtuclawApp(App):
 
     def on_chat_finished_msg(self, msg: ChatFinishedMsg) -> None:
         self._chat_running = False
-        self._reset_abort_request()
+        self._resetAbortRequest()
         self._status = "idle"
-        self._refresh_status()
+        self._refreshStatus()
         try:
             self.query_one("#msg-input", Input).disabled = False
             self.query_one("#msg-input", Input).focus()
@@ -619,17 +619,17 @@ class SjtuclawApp(App):
             return
         # Defer the palette refresh out of the Input's reactive callback to
         # avoid a re-entrant layout pass (None-visual render error).
-        self.call_after_refresh(self._refresh_palette, event.value)
+        self.call_after_refresh(self._refreshPalette, event.value)
 
-    def _refresh_palette(self, v: str) -> None:
+    def _refreshPalette(self, v: str) -> None:
         if v.startswith("/"):
             res = self.command_registry.complete(v, len(v))
-            items = [self._completion_item(c) for c in res.items]
+            items = [self._completionItem(c) for c in res.items]
             self.palette.set_items(items, res.replace_from)
         else:
             self.palette.hide()
 
-    def _completion_item(self, completion) -> dict[str, Any]:
+    def _completionItem(self, completion) -> dict[str, Any]:
         # Completion is a dataclass-like with label/insert/detail.
         return {
             "label": getattr(completion, "label", ""),
@@ -645,12 +645,12 @@ class SjtuclawApp(App):
             return
         if self._chat_running:
             return
-        self.input_bar.clear()
+        self.inputBar.clear()
         self.palette.hide()
         if text.startswith("/"):
-            self._dispatch_command(text)
+            self._dispatchCommand(text)
         else:
-            self.send_chat(text)
+            self.sendChat(text)
 
     # ── palette key actions ─────────────────────────────────────────────
 
@@ -664,18 +664,18 @@ class SjtuclawApp(App):
 
     def action_palette_accept(self) -> None:
         if self.palette.visible():
-            new = self.palette.accept(self.input_bar.value)
+            new = self.palette.accept(self.inputBar.value)
             if new is not None:
-                self.input_bar.set_value(new)
+                self.inputBar.set_value(new)
                 # re-run completion at the new position
-                v = self.input_bar.value
+                v = self.inputBar.value
                 res = self.command_registry.complete(v, len(v))
-                items = [self._completion_item(c) for c in res.items]
+                items = [self._completionItem(c) for c in res.items]
                 self.palette.set_items(items, res.replace_from)
 
     # ── command dispatch ────────────────────────────────────────────────
 
-    def _dispatch_command(self, text: str) -> None:
+    def _dispatchCommand(self, text: str) -> None:
         try:
             outcome = self.command_registry.dispatch(text, self.session_id)
         except Exception as e:
@@ -687,7 +687,7 @@ class SjtuclawApp(App):
             return
 
         if outcome.kind == "intent" and outcome.intent is not None:
-            self._fulfill_intent(outcome.intent)
+            self._fulfillIntent(outcome.intent)
             return
 
         if outcome.kind == "result":
@@ -699,7 +699,7 @@ class SjtuclawApp(App):
             for ln in lines:
                 self.conversation.add_system(str(ln))
 
-    def _fulfill_intent(self, intent) -> None:
+    def _fulfillIntent(self, intent) -> None:
         k = intent.kind
 
         if k == "exit":
@@ -711,7 +711,7 @@ class SjtuclawApp(App):
             ws = getattr(intent, "workspace", None) or self.workspace or os.getcwd()
             name = getattr(intent, "name", None) or self.default_session_name
             try:
-                self._create_session(ws, name)
+                self._createSession(ws, name)
             except Exception as e:
                 self.conversation.add_error(str(e))
             return
@@ -720,7 +720,7 @@ class SjtuclawApp(App):
             task = getattr(intent, "task", "")
             skill_name = getattr(intent, "skill_name", "")
             self.conversation.add_user(f"[skill: {skill_name}] {task}")
-            self.send_chat(task, skill_name=skill_name)
+            self.sendChat(task, skill_name=skill_name)
             return
 
         if self.intent_executor.canFulfill(k):
@@ -735,11 +735,11 @@ class SjtuclawApp(App):
                 self.conversation.add_system(str(ln))
             if k == "switch_session" and r.get("session_id"):
                 self.session_id = r["session_id"]
-                self._reload_conversation()
+                self._reloadConversation()
             elif k == "delete_session" and r.get("session_id") == self.session_id:
                 deleted_lines = list(r.get("lines", []) or [])
                 self.session_id = ""
-                self._apply_approval_mode("ask")
+                self._applyApprovalMode("ask")
                 self.conversation.clear_all()
                 self.conversation.add_system(
                     "Deleted active session: " + " · ".join(str(x) for x in deleted_lines)
@@ -747,39 +747,39 @@ class SjtuclawApp(App):
                 self.conversation.add_system(
                     "No session selected. Use /session list, then /session switch <name>."
                 )
-            self._refresh_header()
+            self._refreshHeader()
             return
 
         self.conversation.add_error(f"unhandled command intent: {k}")
 
-    def _create_session(self, ws: str, name: str) -> None:
+    def _createSession(self, ws: str, name: str) -> None:
         session = self.session_manager.new(workspace_path=ws, title=name)
         if self.workspace_manager:
-            self.workspace_manager.ensureBound(session.session_id, ws)
-        self.session_id = session.session_id
+            self.workspace_manager.ensureBound(session.sessionId, ws)
+        self.session_id = session.sessionId
         self.workspace = ws
-        self._apply_approval_mode(session.approval_mode)
+        self._applyApprovalMode(session.approvalMode)
         self.conversation.clear_all()
         self.conversation.add_system(
             f"new session {self.session_id[:8]} @ {ws}"
-            f" · approval {self.approval_manager.permission_mode}"
+            f" · approval {self.approval_manager.permissionMode}"
         )
-        self._refresh_header()
+        self._refreshHeader()
 
-    def _apply_approval_mode(self, mode: str) -> None:
+    def _applyApprovalMode(self, mode: str) -> None:
         """Activate a session's persisted approval mode immediately."""
         try:
             self.approval_manager.setPermissionMode(mode)
         except ValueError:
             self.approval_manager.setPermissionMode("ask")
 
-    def _reload_conversation(self) -> None:
+    def _reloadConversation(self) -> None:
         self.conversation.clear_all()
         session = self.session_manager.loadOrGet(self.session_id)
         if session is None:
             return
-        self.workspace = session.workspace_path
-        self._apply_approval_mode(session.approval_mode)
+        self.workspace = session.workspacePath
+        self._applyApprovalMode(session.approvalMode)
         for m in session.conversation.getMessages():
             t = getattr(m, "_type", None) or getattr(m, "role", "")
             if t == "user":
@@ -800,17 +800,17 @@ class SjtuclawApp(App):
                 )
         self.conversation.add_system(
             f"switched to session {self.session_id[:8]}"
-            f" · approval {self.approval_manager.permission_mode}"
+            f" · approval {self.approval_manager.permissionMode}"
         )
-        self._refresh_header()
+        self._refreshHeader()
 
     # ── app-wide actions ────────────────────────────────────────────────
 
-    def _reset_abort_request(self) -> None:
+    def _resetAbortRequest(self) -> None:
         self._abort_requested = False
         self._last_ctrl_c_at = 0.0
 
-    def _abort_or_quit(self) -> None:
+    def _abortOrQuit(self) -> None:
         if not self._chat_running or not self.session_id:
             self.exit()
             return
@@ -824,19 +824,19 @@ class SjtuclawApp(App):
         self._last_ctrl_c_at = now
         self.runtime.abort(self.session_id)
         self._status = "aborting"
-        self._refresh_status()
+        self._refreshStatus()
         self.conversation.add_system(
             "Abort requested. Press Ctrl+C again within 1.5s to quit."
         )
 
     def action_quit(self) -> None:
-        self._abort_or_quit()
+        self._abortOrQuit()
 
     def action_new_session(self) -> None:
         if self._chat_running:
             self.conversation.add_system("finish or abort the current run first.")
             return
-        self._create_session(
+        self._createSession(
             self.workspace or os.getcwd(),
             self.default_session_name,
         )

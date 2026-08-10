@@ -16,10 +16,10 @@ from app.runtime import (
     getSessionManager, getSkillRegistry, getWorkspaceManager,
 )
 from app.runtime.commands.IntentExecutor import IntentExecutor
-from app.cli.app import SjtuclawApp
+from app.cli.App import SjtuclawApp
 
 
-def build_bundle() -> dict:
+def buildBundle() -> dict:
     sm = getSessionManager()
     am = getApprovalManager()
     return {
@@ -58,7 +58,7 @@ def main() -> int:
     app = SjtuclawApp(
         session_id="",
         workspace=workspace,
-        runtime_bundle=build_bundle(),
+        runtime_bundle=buildBundle(),
         default_session_name=args.name,
     )
     app.run()

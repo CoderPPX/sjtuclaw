@@ -34,14 +34,14 @@ class SelectSkillTool(Tool):
         skill = self._registry.get(skill_name)
         if skill is None:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="select_skill",
                 result=f"Skill not found: {skill_name}",
                 is_error=True,
             )
         # This tool only signals intent; actual loading is done by AgentRuntime
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name="select_skill",
             result=f"Skill '{skill_name}' selected: {reason}",
         )

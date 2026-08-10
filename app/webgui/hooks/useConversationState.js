@@ -1,0 +1,47 @@
+import { useEffect, useReducer, useRef, useState, useCallback } from "react";
+import { msgReducer } from "../lib/messages.js";
+
+// Owns conversation-local state without deciding how the composer or SSE
+// transport is rendered. Keeping this boundary separate prevents a context
+// switch from recreating the message reducer or abort controller.
+export function useConversationState(currentKey) {
+  const [messages, dispatchMsg] = useReducer(msgReducer, []);
+  const [runsByOwner, setRunsByOwner] = useState({});
+  const currentRun = runsByOwner[currentKey] || null;
+  const currentKeyRef = useRef(currentKey);
+  const streamAbortRef = useRef(null);
+
+  useEffect(() => {
+    currentKeyRef.current = currentKey;
+  }, [currentKey]);
+
+  const setOwnerRun = useCallback((key, patch) => {
+    if (!key) return;
+    setRunsByOwner(previous => ({
+      ...previous,
+      [key]: { ...(previous[key] || {}), ...patch },
+    }));
+  }, []);
+
+  const clearOwnerRun = useCallback((key) => {
+    if (!key) return;
+    setRunsByOwner(previous => {
+      if (!previous[key]) return previous;
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  return {
+    messages,
+    dispatchMsg,
+    runsByOwner,
+    setRunsByOwner,
+    currentRun,
+    currentKeyRef,
+    streamAbortRef,
+    setOwnerRun,
+    clearOwnerRun,
+  };
+}

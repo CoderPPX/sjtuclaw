@@ -1,6 +1,8 @@
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Any, Literal, Optional
 
+from agent.providers.ModelConfig import ModelSelection
+
 
 class ConversationOwnerRequest(BaseModel):
     session_id: Optional[str] = None
@@ -21,7 +23,7 @@ class ConversationOwnerRequest(BaseModel):
         return self
 
     @property
-    def owner_id(self) -> str:
+    def ownerId(self) -> str:
         return self.chat_id if self.context_type == "chat" else self.session_id  # type: ignore[return-value]
 
 
@@ -52,17 +54,27 @@ class ChatResponse(BaseModel):
 
 class ChatCreateRequest(BaseModel):
     title: str = "New Chat"
+    model_selection: Optional[ModelSelection] = None
 
 
 class ChatUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    title: str
+    title: Optional[str] = None
+    model_selection: Optional[ModelSelection] = None
+
+    @model_validator(mode="after")
+    def validateChange(self):
+        if self.title is None and self.model_selection is None:
+            raise ValueError("Provide title or model_selection")
+        return self
 
 
 class ChatRecordResponse(BaseModel):
     chat_id: str
     title: str
     approval_mode: str = "ask"
+    model_selection: Optional[ModelSelection] = None
+    model_available: bool = True
     created_at: str
     updated_at: str
     message_count: int = 0
@@ -73,13 +85,21 @@ class ChatRecordResponse(BaseModel):
 class SessionCreateRequest(BaseModel):
     workspace: str
     title: str = "New Session"
+    model_selection: Optional[ModelSelection] = None
 
 
 class SessionUpdateRequest(BaseModel):
     # Workspace is immutable: forbid any extra field (notably "workspace")
     # so attempts to mutate it via PATCH are rejected with 422.
     model_config = ConfigDict(extra="forbid")
-    title: str
+    title: Optional[str] = None
+    model_selection: Optional[ModelSelection] = None
+
+    @model_validator(mode="after")
+    def validateChange(self):
+        if self.title is None and self.model_selection is None:
+            raise ValueError("Provide title or model_selection")
+        return self
 
 
 class SessionResponse(BaseModel):
@@ -87,6 +107,8 @@ class SessionResponse(BaseModel):
     title: str
     workspace: str = ""
     approval_mode: str = "ask"
+    model_selection: Optional[ModelSelection] = None
+    model_available: bool = True
     created_at: str
     updated_at: str
     message_count: int = 0

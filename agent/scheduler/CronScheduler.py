@@ -37,27 +37,27 @@ class CronScheduler(Scheduler):
 
     def createTask(self, task: SchedulerTask) -> None:
         if not task.enabled:
-            self._tasks[task.task_id] = task
+            self._tasks[task.taskId] = task
             return
 
         # One-shot (run_at) -> DateTrigger; recurring -> CronTrigger.
         # README §7.2: both task types must be supported.
-        if task.is_one_shot:
+        if task.isOneShot:
             try:
-                run_date = datetime.fromisoformat(task.run_at)
+                run_date = datetime.fromisoformat(task.runAt)
             except (ValueError, TypeError) as e:
-                raise ValueError(f"Invalid run_at '{task.run_at}': {e}")
+                raise ValueError(f"Invalid run_at '{task.runAt}': {e}")
             trigger = DateTrigger(run_date=run_date)
         else:
-            if not task.cron_expression:
+            if not task.cronExpression:
                 raise ValueError("Task has neither cron_expression nor run_at")
             try:
-                trigger = CronTrigger.from_crontab(task.cron_expression)
+                trigger = CronTrigger.from_crontab(task.cronExpression)
             except Exception as e:
-                raise ValueError(f"Invalid cron expression '{task.cron_expression}': {e}")
+                raise ValueError(f"Invalid cron expression '{task.cronExpression}': {e}")
 
-        job_id = task.task_id
-        self._tasks[task.task_id] = task
+        job_id = task.taskId
+        self._tasks[task.taskId] = task
 
         self._scheduler.add_job(
             func=self._triggerTask,
@@ -68,7 +68,7 @@ class CronScheduler(Scheduler):
         )
 
     def updateTask(self, task: SchedulerTask) -> None:
-        self.deleteTask(task.task_id)
+        self.deleteTask(task.taskId)
         self.createTask(task)
 
     def deleteTask(self, task_id: str) -> None:
@@ -107,7 +107,7 @@ class CronScheduler(Scheduler):
     def listTasks(self) -> list[SchedulerTask]:
         return sorted(
             self._tasks.values(),
-            key=lambda t: t.created_at,
+            key=lambda t: t.createdAt,
         )
 
     def nextRunTime(self, task_id: str):
@@ -122,5 +122,5 @@ class CronScheduler(Scheduler):
 
     def _triggerTask(self, task: SchedulerTask) -> None:
         """Internal: called by APScheduler when a job triggers."""
-        logger.info(f"Triggering task: {task.name} ({task.task_id[:8]})")
+        logger.info(f"Triggering task: {task.name} ({task.taskId[:8]})")
         self._trigger_callback(task)

@@ -98,7 +98,7 @@ class SearchShuiyuanTool(Tool):
         query = str(tool_call.arguments.get("query", ""))
         if not query:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="search_shuiyuan",
                 result="query is required",
                 is_error=True,
@@ -106,13 +106,13 @@ class SearchShuiyuanTool(Tool):
         try:
             data = self._client.search(query)
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="search_shuiyuan",
                 result=_truncate(data),
             )
         except ShuiyuanApiError as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="search_shuiyuan",
                 result=str(e),
                 is_error=True,
@@ -164,7 +164,7 @@ class CheckShuiyuanRepliesTool(Tool):
             limit = int(tool_call.arguments.get("limit", 20) or 20)
         except (ValueError, TypeError):
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="check_shuiyuan_replies",
                 result="after_notification_id and limit must be integers",
                 is_error=True,
@@ -172,14 +172,14 @@ class CheckShuiyuanRepliesTool(Tool):
         unread_only = tool_call.arguments.get("unread_only", True)
         if not isinstance(unread_only, bool):
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="check_shuiyuan_replies",
                 result="unread_only must be a boolean",
                 is_error=True,
             )
         if after_id < 0 or not 1 <= limit <= 50:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="check_shuiyuan_replies",
                 result="after_notification_id must be >= 0 and limit must be between 1 and 50",
                 is_error=True,
@@ -255,13 +255,13 @@ class CheckShuiyuanRepliesTool(Tool):
                 ),
             }
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="check_shuiyuan_replies",
                 result=_truncate(result),
             )
         except ShuiyuanApiError as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="check_shuiyuan_replies",
                 result=str(e),
                 is_error=True,
@@ -316,7 +316,7 @@ class ReadShuiyuanTopicTool(Tool):
             topic_id = int(tool_call.arguments.get("topic_id", 0))
         except (ValueError, TypeError):
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_topic",
                 result="topic_id must be an integer",
                 is_error=True,
@@ -327,14 +327,14 @@ class ReadShuiyuanTopicTool(Tool):
             page = int(tool_call.arguments.get("page", 0) or 0)
         except (ValueError, TypeError):
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_topic",
                 result="post_number, visible_floor, and page must be integers",
                 is_error=True,
             )
         if any(value < 0 for value in (post_number, visible_floor, page)):
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_topic",
                 result="post_number, visible_floor, and page must be >= 1 when provided",
                 is_error=True,
@@ -342,7 +342,7 @@ class ReadShuiyuanTopicTool(Tool):
         selected_modes = sum(value > 0 for value in (post_number, visible_floor, page))
         if selected_modes > 1:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_topic",
                 result="Use only one of post_number, visible_floor, or page",
                 is_error=True,
@@ -365,7 +365,7 @@ class ReadShuiyuanTopicTool(Tool):
                         if isinstance(post, dict) and isinstance(post.get("post_number"), int)
                     ]
                     return ToolResult(
-                        tool_call_id=tool_call.tool_call_id,
+                        tool_call_id=tool_call.toolCallId,
                         tool_name="read_shuiyuan_topic",
                         result=json.dumps({
                             "error": "requested post_number was not returned",
@@ -392,13 +392,13 @@ class ReadShuiyuanTopicTool(Tool):
             if target:
                 self._client.setReplyTarget(topic_id, target)
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_topic",
                 result=_truncate(data),
             )
         except ShuiyuanApiError as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_topic",
                 result=str(e),
                 is_error=True,
@@ -430,7 +430,7 @@ class GetShuiyuanUserTool(Tool):
         username = str(tool_call.arguments.get("username", ""))
         if not username:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="get_shuiyuan_user",
                 result="username is required",
                 is_error=True,
@@ -438,13 +438,13 @@ class GetShuiyuanUserTool(Tool):
         try:
             data = self._client.getUser(username)
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="get_shuiyuan_user",
                 result=_truncate(data),
             )
         except ShuiyuanApiError as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="get_shuiyuan_user",
                 result=str(e),
                 is_error=True,
@@ -499,7 +499,7 @@ class LikeShuiyuanPostTool(Tool):
             post_id = 0
         if post_id <= 0:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="like_shuiyuan_post",
                 result="post_id must be a positive integer",
                 is_error=True,
@@ -507,13 +507,13 @@ class LikeShuiyuanPostTool(Tool):
         try:
             data = self._client.likePost(post_id)
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="like_shuiyuan_post",
                 result=_truncate(data),
             )
         except ShuiyuanApiError as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="like_shuiyuan_post",
                 result=str(e),
                 is_error=True,
@@ -575,7 +575,7 @@ class ReactShuiyuanPostTool(Tool):
         reaction = str(tool_call.arguments.get("reaction", "")).strip()
         if post_id <= 0 or not reaction:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="react_shuiyuan_post",
                 result="post_id must be a positive integer and reaction is required",
                 is_error=True,
@@ -583,13 +583,13 @@ class ReactShuiyuanPostTool(Tool):
         try:
             data = self._client.reactToPost(post_id, reaction)
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="react_shuiyuan_post",
                 result=_truncate(data),
             )
         except ShuiyuanApiError as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="react_shuiyuan_post",
                 result=str(e),
                 is_error=True,
@@ -625,7 +625,7 @@ class CreateShuiyuanTopicTool(Tool):
         category = int(tool_call.arguments.get("category", 0) or 0)
         if not title or not raw:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="create_shuiyuan_topic",
                 result="title and raw are required",
                 is_error=True,
@@ -633,13 +633,13 @@ class CreateShuiyuanTopicTool(Tool):
         try:
             data = self._client.createTopic(title, raw, category)
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="create_shuiyuan_topic",
                 result=_truncate(data),
             )
         except ShuiyuanApiError as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="create_shuiyuan_topic",
                 result=str(e),
                 is_error=True,
@@ -706,7 +706,7 @@ class ReplyShuiyuanTool(Tool):
             topic_id = int(tool_call.arguments.get("topic_id", 0))
         except (ValueError, TypeError):
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="reply_shuiyuan",
                 result="topic_id must be an integer",
                 is_error=True,
@@ -727,13 +727,13 @@ class ReplyShuiyuanTool(Tool):
             try:
                 data = self._client.reply(topic_id, dice_result, reply_to_post_number)
                 return ToolResult(
-                    tool_call_id=tool_call.tool_call_id,
+                    tool_call_id=tool_call.toolCallId,
                     tool_name="reply_shuiyuan",
                     result=_truncate(data),
                 )
             except ShuiyuanApiError as e:
                 return ToolResult(
-                    tool_call_id=tool_call.tool_call_id,
+                    tool_call_id=tool_call.toolCallId,
                     tool_name="reply_shuiyuan",
                     result=str(e),
                     is_error=True,
@@ -743,7 +743,7 @@ class ReplyShuiyuanTool(Tool):
         raw = str(tool_call.arguments.get("raw", ""))
         if not topic_id or not raw:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="reply_shuiyuan",
                 result="topic_id and raw are required",
                 is_error=True,
@@ -751,13 +751,13 @@ class ReplyShuiyuanTool(Tool):
         try:
             data = self._client.reply(topic_id, raw, reply_to_post_number)
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="reply_shuiyuan",
                 result=_truncate(data),
             )
         except ShuiyuanApiError as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="reply_shuiyuan",
                 result=str(e),
                 is_error=True,
@@ -805,7 +805,7 @@ class ReadShuiyuanPostsTool(Tool):
             topic_id = int(tool_call.arguments.get("topic_id", 0))
         except (ValueError, TypeError):
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_posts",
                 result="topic_id must be an integer",
                 is_error=True,
@@ -813,7 +813,7 @@ class ReadShuiyuanPostsTool(Tool):
         post_ids = tool_call.arguments.get("post_ids", [])
         if not isinstance(post_ids, list) or not post_ids:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_posts",
                 result="post_ids must be a non-empty array",
                 is_error=True,
@@ -832,7 +832,7 @@ class ReadShuiyuanPostsTool(Tool):
             ]
             if missing_ids:
                 return ToolResult(
-                    tool_call_id=tool_call.tool_call_id,
+                    tool_call_id=tool_call.toolCallId,
                     tool_name="read_shuiyuan_posts",
                     result=json.dumps({
                         "error": "one or more requested post_ids were not returned",
@@ -852,13 +852,13 @@ class ReadShuiyuanPostsTool(Tool):
             if target:
                 self._client.setReplyTarget(topic_id, target)
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_posts",
                 result=_truncate(data),
             )
         except (ShuiyuanApiError, ValueError, TypeError) as e:
             return ToolResult(
-                tool_call_id=tool_call.tool_call_id,
+                tool_call_id=tool_call.toolCallId,
                 tool_name="read_shuiyuan_posts",
                 result=str(e),
                 is_error=True,

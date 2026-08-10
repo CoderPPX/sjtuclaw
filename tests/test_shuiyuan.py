@@ -394,14 +394,14 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.search.return_value = {"topics": []}
         tool = SearchShuiyuanTool(mock_client)
         r = self._call(tool, {"query": "test"})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.search.assert_called_once_with("test")
 
     def test_search_tool_empty_query(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
         tool = SearchShuiyuanTool(mock_client)
         r = self._call(tool, {"query": ""})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_check_replies_filters_and_builds_cursor(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
@@ -461,7 +461,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
             "unread_only": True,
             "limit": 20,
         })
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         result = json.loads(r.result)
         self.assertEqual(result["count"], 1)
         self.assertEqual(result["replies"][0]["notification_id"], 14)
@@ -514,14 +514,14 @@ class ShuiyuanToolsTest(unittest.TestCase):
     def test_check_replies_rejects_invalid_arguments(self) -> None:
         tool = CheckShuiyuanRepliesTool(mock.Mock(spec=ShuiyuanClient))
         r = self._call(tool, {"unread_only": "true"})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_check_replies_missing_type_is_error(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
         mock_client.getNotificationTypes.return_value = {"mentioned": 1}
         tool = CheckShuiyuanRepliesTool(mock_client)
         r = self._call(tool, {})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("replied", r.result)
 
     def test_read_topic_tool(self) -> None:
@@ -529,7 +529,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.readTopic.return_value = {"id": 1}
         tool = ReadShuiyuanTopicTool(mock_client)
         r = self._call(tool, {"topic_id": 1})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.readTopic.assert_called_once_with(1, post_number=0, page=0)
 
     def test_read_topic_tool_with_post_number(self) -> None:
@@ -547,7 +547,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         }
         tool = ReadShuiyuanTopicTool(mock_client)
         r = self._call(tool, {"topic_id": 467752, "post_number": 905})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.readTopic.assert_called_once_with(467752, post_number=905, page=0)
         result = json.loads(r.result)
         self.assertEqual(
@@ -568,7 +568,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         }
         tool = ReadShuiyuanTopicTool(mock_client)
         r = self._call(tool, {"topic_id": 451690, "post_number": 3691})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         result = json.loads(r.result)
         self.assertEqual(result["requested_post_number"], 3691)
         self.assertEqual(result["returned_post_numbers"], [3674, 3675])
@@ -581,7 +581,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         }
         tool = ReadShuiyuanTopicTool(mock_client)
         r = self._call(tool, {"topic_id": 467752, "visible_floor": 909})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.readVisibleFloor.assert_called_once_with(467752, 909)
 
     def test_read_topic_tool_rejects_multiple_navigation_modes(self) -> None:
@@ -592,14 +592,14 @@ class ShuiyuanToolsTest(unittest.TestCase):
             "post_number": 2,
             "visible_floor": 2,
         })
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         mock_client.readTopic.assert_not_called()
 
     def test_read_topic_tool_bad_id(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
         tool = ReadShuiyuanTopicTool(mock_client)
         r = self._call(tool, {"topic_id": "not-a-number"})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_read_topic_records_target_for_post_number(self) -> None:
         """post_number mode records that post so reply threads under it."""
@@ -646,7 +646,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.getUser.return_value = {"user": {"username": "bob"}}
         tool = GetShuiyuanUserTool(mock_client)
         r = self._call(tool, {"username": "bob"})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
 
     def test_like_post_tool(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
@@ -655,7 +655,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         }
         tool = LikeShuiyuanPostTool(mock_client)
         r = self._call(tool, {"post_id": 9671613})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         self.assertTrue(json.loads(r.result)["changed"])
         mock_client.likePost.assert_called_once_with(9671613)
 
@@ -663,12 +663,12 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client = mock.Mock(spec=ShuiyuanClient)
         tool = LikeShuiyuanPostTool(mock_client)
         r = self._call(tool, {"post_id": 0})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         mock_client.likePost.assert_not_called()
 
     def test_like_post_tool_write_safety(self) -> None:
         tool = LikeShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safety_level, "write")
+        self.assertEqual(tool.definition.safetyLevel, "write")
 
     def test_like_post_tool_approval_hint(self) -> None:
         tool = LikeShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
@@ -681,7 +681,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.likePost.side_effect = ShuiyuanApiError("403 Forbidden")
         tool = LikeShuiyuanPostTool(mock_client)
         r = self._call(tool, {"post_id": 9671613})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("403", r.result)
 
     def test_react_post_tool(self) -> None:
@@ -693,7 +693,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         }
         tool = ReactShuiyuanPostTool(mock_client)
         r = self._call(tool, {"post_id": 9671613, "reaction": ":heart:"})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         self.assertEqual(json.loads(r.result)["reaction"], "heart")
         mock_client.reactToPost.assert_called_once_with(9671613, ":heart:")
 
@@ -701,12 +701,12 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client = mock.Mock(spec=ShuiyuanClient)
         tool = ReactShuiyuanPostTool(mock_client)
         r = self._call(tool, {"post_id": 0, "reaction": ""})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         mock_client.reactToPost.assert_not_called()
 
     def test_react_post_tool_write_safety(self) -> None:
         tool = ReactShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safety_level, "write")
+        self.assertEqual(tool.definition.safetyLevel, "write")
 
     def test_react_post_tool_approval_hint(self) -> None:
         tool = ReactShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
@@ -719,7 +719,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.reactToPost.side_effect = ShuiyuanApiError("reaction unavailable")
         tool = ReactShuiyuanPostTool(mock_client)
         r = self._call(tool, {"post_id": 9671613, "reaction": "heart"})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("unavailable", r.result)
 
     def test_tool_error_propagates(self) -> None:
@@ -727,7 +727,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.search.side_effect = ShuiyuanApiError("401")
         tool = SearchShuiyuanTool(mock_client)
         r = self._call(tool, {"query": "x"})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("401", r.result)
 
     def test_create_topic_tool(self) -> None:
@@ -735,25 +735,25 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.createTopic.return_value = {"id": 1, "topic_id": 100}
         tool = CreateShuiyuanTopicTool(mock_client)
         r = self._call(tool, {"title": "Test", "raw": "Body"})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.createTopic.assert_called_once_with("Test", "Body", 0)
 
     def test_create_topic_tool_missing_args(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
         tool = CreateShuiyuanTopicTool(mock_client)
         r = self._call(tool, {"title": "", "raw": ""})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_create_topic_tool_write_safety(self) -> None:
         tool = CreateShuiyuanTopicTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safety_level, "write")
+        self.assertEqual(tool.definition.safetyLevel, "write")
 
     def test_create_topic_tool_error(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
         mock_client.createTopic.side_effect = ShuiyuanApiError("403 Forbidden")
         tool = CreateShuiyuanTopicTool(mock_client)
         r = self._call(tool, {"title": "T", "raw": "B"})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("403", r.result)
 
     def test_reply_tool(self) -> None:
@@ -762,7 +762,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.reply.return_value = {"id": 2}
         tool = ReplyShuiyuanTool(mock_client)
         r = self._call(tool, {"topic_id": 100, "raw": "Reply"})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.reply.assert_called_once_with(100, "Reply", 0)
 
     def test_reply_tool_threads_under_read_post(self) -> None:
@@ -772,7 +772,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.reply.return_value = {"id": 2}
         tool = ReplyShuiyuanTool(mock_client)
         r = self._call(tool, {"topic_id": 100, "raw": "Reply"})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.replyTarget.assert_called_once_with(100)
         mock_client.reply.assert_called_once_with(100, "Reply", 905)
 
@@ -784,7 +784,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         tool = ReplyShuiyuanTool(mock_client)
         self.assertNotIn("reply_to_post_number", tool.definition.parameters["properties"])
         r = self._call(tool, {"topic_id": 100, "raw": "Reply", "reply_to_post_number": 905})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.reply.assert_called_once_with(100, "Reply", 0)  # recorded target wins
 
     def test_reply_tool_missing_args(self) -> None:
@@ -792,11 +792,11 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.replyTarget.return_value = 0
         tool = ReplyShuiyuanTool(mock_client)
         r = self._call(tool, {"topic_id": 0, "raw": ""})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_reply_tool_write_safety(self) -> None:
         tool = ReplyShuiyuanTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safety_level, "write")
+        self.assertEqual(tool.definition.safetyLevel, "write")
 
     def test_reply_tool_approval_hint_with_target(self) -> None:
         """approvalHint surfaces the code-resolved reply target to the user."""
@@ -821,7 +821,7 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.reply.return_value = {"id": 999}
         tool = ReplyShuiyuanTool(mock_client)
         r = self._call(tool, {"topic_id": 100, "dice_nums": 2, "dice_max": 6})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         call = mock_client.reply.call_args
         self.assertEqual(call[0][0], 100)  # topic_id
         raw_arg = call[0][1]
@@ -834,21 +834,21 @@ class ShuiyuanToolsTest(unittest.TestCase):
         mock_client.readPosts.return_value = {"post_stream": {"posts": [{"id": 9671613}]}}
         tool = ReadShuiyuanPostsTool(mock_client)
         r = self._call(tool, {"topic_id": 467752, "post_ids": [9671613]})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         mock_client.readPosts.assert_called_once_with(467752, [9671613])
 
     def test_read_posts_tool_empty_ids(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
         tool = ReadShuiyuanPostsTool(mock_client)
         r = self._call(tool, {"topic_id": 1, "post_ids": []})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_read_posts_tool_rejects_missing_ids(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
         mock_client.readPosts.return_value = {"post_stream": {"posts": []}}
         tool = ReadShuiyuanPostsTool(mock_client)
         r = self._call(tool, {"topic_id": 451690, "post_ids": [9668469]})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         result = json.loads(r.result)
         self.assertEqual(result["missing_post_ids"], [9668469])
 

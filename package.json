@@ -2,12 +2,23 @@
   "name": "sjtuclaw",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "SJTUClaw - a minimal AI Agent Runtime (course project).",
   "scripts": {
     "build:webgui": "bash scripts/build-webgui.sh",
-    "watch:webgui": "bash scripts/build-webgui.sh --watch"
+    "watch:webgui": "bash scripts/build-webgui.sh --watch",
+    "check:webgui": "bash scripts/check-webgui-bundle.sh",
+    "test:webgui": "node --test tests/webgui_lib.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.1"
+  },
+  "dependencies": {
+    "@mdit/plugin-katex": "^1.0.3",
+    "highlight.js": "^11.11.1",
+    "katex": "^0.17.0",
+    "markdown-it": "^14.3.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   }
 }

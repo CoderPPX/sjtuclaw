@@ -1,7 +1,7 @@
 """High-fidelity Textual widgets for the SJTUClaw CLI.
 
 This module is presentation-only. Runtime state and command behavior stay in
-``app.cli.app``; the widgets provide a restrained, terminal-native visual
+``app.cli.App``; the widgets provide a restrained, terminal-native visual
 system inspired by the WebGUI identity.
 """
 
@@ -61,9 +61,9 @@ class MessageBlock(Static):
         self._accent = accent
         self._detail = detail
         self._body_style = body_style
-        self.update(self._render_card())
+        self.update(self._renderCard())
 
-    def _render_card(self) -> Panel:
+    def _renderCard(self) -> Panel:
         return Panel(
             Text(self._body, style=self._body_style),
             title=_label(self._role, self._accent, self._detail),
@@ -90,7 +90,7 @@ class AssistantBubble(MessageBlock):
     def append(self, delta: str) -> None:
         self._buf.append(delta)
         self._body = "".join(self._buf)
-        self.update(self._render_card())
+        self.update(self._renderCard())
 
 
 class ToolChainBlock(Collapsible):
@@ -106,7 +106,7 @@ class ToolChainBlock(Collapsible):
             classes="tool-chain-message",
         )
 
-    def append_call(self, tool_name: str, arguments: dict[str, Any]) -> None:
+    def appendCall(self, tool_name: str, arguments: dict[str, Any]) -> None:
         self._events.append({
             "kind": "call",
             "tool_name": tool_name,
@@ -114,7 +114,7 @@ class ToolChainBlock(Collapsible):
         })
         self._refresh()
 
-    def append_result(self, tool_name: str, result: str, is_error: bool) -> None:
+    def appendResult(self, tool_name: str, result: str, is_error: bool) -> None:
         self._events.append({
             "kind": "result",
             "tool_name": tool_name,
@@ -124,17 +124,17 @@ class ToolChainBlock(Collapsible):
         self._refresh()
 
     def _refresh(self) -> None:
-        self.title = self._make_title()
-        self._body.update(self._render_body())
+        self.title = self._makeTitle()
+        self._body.update(self._renderBody())
 
-    def _make_title(self) -> str:
+    def _makeTitle(self) -> str:
         calls = [e for e in self._events if e["kind"] == "call"]
         tool_count = len(calls)
         if tool_count == 0:
             tool_count = len([e for e in self._events if e["kind"] == "result"])
         return f"Called {tool_count} {'tool' if tool_count == 1 else 'tools'}"
 
-    def _render_body(self) -> Group:
+    def _renderBody(self) -> Group:
         rows = []
         for idx, event in enumerate(self._events, 1):
             tool_name = event.get("tool_name", "tool")
@@ -173,15 +173,15 @@ class ConversationLog(VerticalScroll):
             # Newly mounted message cards don't have a final height until the
             # next layout pass. The two-stage defer first lets the mount event
             # run, then waits for its layout refresh before measuring the end.
-            self.call_later(self._scroll_after_mount)
+            self.call_later(self._scrollAfterMount)
         except Exception:
             pass
 
-    def _scroll_after_mount(self) -> None:
+    def _scrollAfterMount(self) -> None:
         self.call_after_refresh(self.scroll_end, animate=False)
 
-    def add_welcome(self, workspace: str, model: str, permission: str) -> None:
-        self._seal_tool_chain()
+    def addWelcome(self, workspace: str, model: str, permission: str) -> None:
+        self._sealToolChain()
         title = Text("SJTUCLAW  /  CONSOLE ONLINE", style=f"bold {PAPER}")
         title.append("\n")
         title.append("A focused interface for agent work.", style=DIM)
@@ -213,8 +213,8 @@ class ConversationLog(VerticalScroll):
         ))
         self._scroll()
 
-    def add_user(self, text: str) -> None:
-        self._seal_tool_chain()
+    def addUser(self, text: str) -> None:
+        self._sealToolChain()
         self.mount(MessageBlock(
             "you",
             text,
@@ -224,33 +224,33 @@ class ConversationLog(VerticalScroll):
         ))
         self._scroll()
 
-    def begin_assistant(self) -> AssistantBubble:
-        self._seal_tool_chain()
+    def beginAssistant(self) -> AssistantBubble:
+        self._sealToolChain()
         bubble = AssistantBubble()
         self.mount(bubble)
         self._scroll()
         return bubble
 
-    def add_tool_call(self, tool_name: str, arguments: dict[str, Any]) -> None:
-        chain = self._ensure_tool_chain()
-        chain.append_call(tool_name, arguments)
+    def addToolCall(self, tool_name: str, arguments: dict[str, Any]) -> None:
+        chain = self._ensureToolChain()
+        chain.appendCall(tool_name, arguments)
         self._scroll()
 
-    def add_tool_result(self, tool_name: str, result: str, is_error: bool) -> None:
-        chain = self._ensure_tool_chain()
-        chain.append_result(tool_name, result, is_error)
+    def addToolResult(self, tool_name: str, result: str, is_error: bool) -> None:
+        chain = self._ensureToolChain()
+        chain.appendResult(tool_name, result, is_error)
         self._scroll()
 
-    def add_system(self, text: str) -> None:
-        self._seal_tool_chain()
+    def addSystem(self, text: str) -> None:
+        self._sealToolChain()
         line = Text()
         line.append("◇  ", style=MUTED)
         line.append(text, style=f"italic {DIM}")
         self.mount(Static(line, classes="system-message"))
         self._scroll()
 
-    def add_error(self, text: str) -> None:
-        self._seal_tool_chain()
+    def addError(self, text: str) -> None:
+        self._sealToolChain()
         self.mount(MessageBlock(
             "error",
             text,
@@ -261,19 +261,19 @@ class ConversationLog(VerticalScroll):
         ))
         self._scroll()
 
-    def clear_all(self) -> None:
-        self._seal_tool_chain()
+    def clearAll(self) -> None:
+        self._sealToolChain()
         for child in list(self.children):
             child.remove()
 
-    def toggle_tool_chains(self) -> bool:
+    def toggleToolChains(self) -> bool:
         self._tool_chains_expanded = not self._tool_chains_expanded
         for child in self.children:
             if isinstance(child, ToolChainBlock):
                 child.collapsed = not self._tool_chains_expanded
         return self._tool_chains_expanded
 
-    def _ensure_tool_chain(self) -> ToolChainBlock:
+    def _ensureToolChain(self) -> ToolChainBlock:
         if self._active_tool_chain is None:
             self._active_tool_chain = ToolChainBlock(
                 collapsed=not self._tool_chains_expanded
@@ -281,7 +281,7 @@ class ConversationLog(VerticalScroll):
             self.mount(self._active_tool_chain)
         return self._active_tool_chain
 
-    def _seal_tool_chain(self) -> None:
+    def _sealToolChain(self) -> None:
         self._active_tool_chain = None
 
 
@@ -304,7 +304,7 @@ class InputBar(Horizontal):
     def cursor(self) -> int:
         return self.query_one("#msg-input", Input).cursor_position
 
-    def set_value(self, value: str) -> None:
+    def setValue(self, value: str) -> None:
         input_widget = self.query_one("#msg-input", Input)
         input_widget.value = value
         input_widget.cursor_position = len(value)
@@ -312,7 +312,7 @@ class InputBar(Horizontal):
     def clear(self) -> None:
         self.query_one("#msg-input", Input).value = ""
 
-    def focus_input(self) -> None:
+    def focusInput(self) -> None:
         self.query_one("#msg-input", Input).focus()
 
 
@@ -326,7 +326,7 @@ class CommandPalette(Static):
         self._selected = 0
         self.styles.height = 0
 
-    def set_items(self, items: list[dict[str, Any]], replace_from: int) -> None:
+    def setItems(self, items: list[dict[str, Any]], replace_from: int) -> None:
         self._items = items
         self._replace_from = replace_from
         self._selected = 0

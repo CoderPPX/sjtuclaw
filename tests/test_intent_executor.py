@@ -25,7 +25,7 @@ class IntentExecutorTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.sm = SessionManager(SessionStore(Path(self.tmp) / "sessions"))
         self.sess = self.sm.new(self.tmp, "T")
-        self.sid = self.sess.session_id
+        self.sid = self.sess.sessionId
         self.exe = IntentExecutor(self.sm)
 
     def tearDown(self):
@@ -51,7 +51,7 @@ class IntentExecutorTest(unittest.TestCase):
         self.assertTrue(o.result["lines"][0].startswith("* "))
 
     def test_fulfill_switch_by_id(self):
-        self.sess.approval_mode = "accept_edits"
+        self.sess.approvalMode = "accept_edits"
         o = self.exe.fulfill(SwitchSessionIntent(self.sid, by_id=True))
         self.assertEqual(o.kind, "result")
         self.assertEqual(o.result["intent_kind"], "switch_session")

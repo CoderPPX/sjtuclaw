@@ -134,6 +134,12 @@ class SkillLoader:
             raise SkillLoadError(f"Skill {directory_name} is missing frontmatter description")
         if not isinstance(compatibility, str):
             raise SkillLoadError(f"Skill {directory_name} compatibility must be a string")
+        requires_integrations = self._stringList(meta.get("requires_integrations", []), "requires_integrations", directory_name)
+        requires_capabilities = self._stringList(meta.get("requires_capabilities", []), "requires_capabilities", directory_name)
+        optional_resources = self._stringList(meta.get("optional_resources", []), "optional_resources", directory_name)
+        workflow_id = meta.get("workflow", "")
+        if not isinstance(workflow_id, str):
+            raise SkillLoadError(f"Skill {directory_name} workflow must be a string")
         ui = interface or {}
         return Skill(
             name=name,
@@ -143,7 +149,22 @@ class SkillLoader:
             display_name=ui.get("display_name", "").strip(),
             short_description=ui.get("short_description", "").strip(),
             default_prompt=ui.get("default_prompt", "").strip(),
+            requires_integrations=requires_integrations,
+            requires_capabilities=requires_capabilities,
+            optional_resources=optional_resources,
+            workflow_id=workflow_id.strip(),
         )
+
+    @staticmethod
+    def _stringList(value: Any, field_name: str, skill_name: str) -> list[str]:
+        """Normalize a YAML string or list of strings to a clean list."""
+        if isinstance(value, str):
+            value = [value]
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise SkillLoadError(f"Skill {skill_name} {field_name} must be a string or list of strings")
+        return [item.strip() for item in value if item.strip()]
 
     def _readInterface(self, skill_dir: Path) -> dict[str, str]:
         """Read optional agents/openai.yaml UI metadata."""

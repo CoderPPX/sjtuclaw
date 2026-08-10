@@ -40,7 +40,7 @@ class SessionNameCompleter:
         for s in sessions:
             title = s.title or ""
             if title.lower().startswith(p):
-                out.append(Completion(label=title, insert=title, detail=s.session_id[:8]))
+                out.append(Completion(label=title, insert=title, detail=s.sessionId[:8]))
         return out
 
 

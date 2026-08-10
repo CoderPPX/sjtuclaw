@@ -38,25 +38,29 @@ class SessionStore:
     def save(self, session: Session) -> None:
         """Save a session to disk."""
         data: dict[str, Any] = {
-            "session_id": session.session_id,
+            "session_id": session.sessionId,
             "title": session.title,
-            "workspace_path": session.workspace_path,
+            "workspace_path": session.workspacePath,
             "messages": [m.toDict() for m in session.conversation.getMessages()],
-            "created_at": session.created_at.isoformat(),
-            "updated_at": session.updated_at.isoformat(),
-            "compacted_up_to": session.compacted_up_to,
-            "approval_mode": session.approval_mode,
-            "presented_attachment_ids": sorted(session.presented_attachment_ids),
-            "skill_usage": list(session.skill_usage_records),
+            "created_at": session.createdAt.isoformat(),
+            "updated_at": session.updatedAt.isoformat(),
+            "compacted_up_to": session.compactedUpTo,
+            "approval_mode": session.approvalMode,
+            "model_selection": (
+                session.modelSelection.model_dump(mode="json")
+                if session.modelSelection is not None else None
+            ),
+            "presented_attachment_ids": sorted(session.presentedAttachmentIds),
+            "skill_usage": list(session.skillUsageRecords),
         }
 
-        if session.summary is not None and not session.summary.is_empty:
+        if session.summary is not None and not session.summary.isEmpty:
             data["summary"] = {
                 "content": session.summary.content,
-                "updated_at": session.summary.updated_at.isoformat(),
+                "updated_at": session.summary.updatedAt.isoformat(),
             }
 
-        path = self._sessionPath(session.session_id)
+        path = self._sessionPath(session.sessionId)
         try:
             with jsonFileLock(path):
                 atomicWriteJson(path, data)
@@ -86,6 +90,7 @@ class SessionStore:
             workspace_path=data.get("workspace_path", ""),
             compacted_up_to=compacted_up_to,
             approval_mode=data.get("approval_mode", "ask"),
+            model_selection=data.get("model_selection"),
         )
 
         # Load messages as Protocol Messages

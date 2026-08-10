@@ -27,3 +27,6 @@ config/*
 !config/.gitkeep
 !config/*.example.json
 !config/*.example.md
+!config/workflows/
+config/workflows/*
+!config/workflows/*.example.json

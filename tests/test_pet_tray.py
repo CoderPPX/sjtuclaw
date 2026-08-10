@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 from app.pet.PetConfig import (  # noqa: E402
     PET_SETTINGS_PATH, PetSettings, loadPetSettings, savePetSettings,
 )
-from app.pet.tray.factory import selectTrayBackend  # noqa: E402
+from app.pet.tray.Factory import selectTrayBackend  # noqa: E402
 from app.pet.tray.GnomeTrayBackend import GnomeTrayBackend  # noqa: E402
 from app.pet.tray.KdeTrayBackend import KdeTrayBackend  # noqa: E402
 from app.pet.tray.MacosTrayBackend import MacosTrayBackend  # noqa: E402

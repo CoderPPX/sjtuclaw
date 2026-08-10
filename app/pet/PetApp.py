@@ -102,10 +102,10 @@ class PetApp(QObject):
         chat = self._chat_manager.new(title="桌宠对话")
         PET_CHAT_FILE.parent.mkdir(parents=True, exist_ok=True)
         PET_CHAT_FILE.write_text(
-            json.dumps({"chat_id": chat.chat_id}, ensure_ascii=False, indent=2),
+            json.dumps({"chat_id": chat.chatId}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        return chat.chat_id
+        return chat.chatId
 
     def _toggleChat(self) -> None:
         if self._chat.isVisible():
@@ -175,10 +175,10 @@ class PetApp(QObject):
             self._openSettings()
         elif action == "new":
             chat = self._chat_manager.new(title="桌宠对话")
-            self._chat_id = chat.chat_id
+            self._chat_id = chat.chatId
             PET_CHAT_FILE.parent.mkdir(parents=True, exist_ok=True)
             PET_CHAT_FILE.write_text(
-                json.dumps({"chat_id": chat.chat_id}, ensure_ascii=False, indent=2),
+                json.dumps({"chat_id": chat.chatId}, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
             try:
@@ -200,7 +200,7 @@ class PetApp(QObject):
         self._window.setAlwaysOnTop(s.always_on_top)
         self._window.setAnimationSpeed(s.animation_speed)
         try:
-            getApprovalManager().setPermissionMode(s.approval_mode)
+            getApprovalManager().setPermissionMode(s.approvalMode)
         except Exception:
             pass
 

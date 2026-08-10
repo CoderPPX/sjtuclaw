@@ -1,3 +1,4 @@
+from copy import copy
 import sys
 from pathlib import Path
 
@@ -8,12 +9,13 @@ from agent.sessions.SessionStore import SessionStore, SessionStoreError
 class SessionManager:
     """Manages creation, switching, and lifecycle of sessions."""
 
-    def __init__(self, store: SessionStore | None = None) -> None:
+    def __init__(self, store: SessionStore | None = None, model_selection_factory=None) -> None:
         self._store = store or SessionStore()
         self._sessions: dict[str, Session] = {}
         self._current_session_id: str | None = None
         # Session-scoped stores whose data must be cascaded on delete.
         self._cleaners: list = []
+        self._model_selection_factory = model_selection_factory
         self._loadExistingSessions()
 
     def registerSessionCleaner(self, cleaner) -> None:
@@ -33,7 +35,7 @@ class SessionManager:
                 continue
             # Invariant: every session must have a bound workspace. Legacy
             # sessions persisted before workspace-binding are skipped.
-            if not session.workspace_path:
+            if not session.workspacePath:
                 print(f"Warning: Skipping session {sid[:8]}... (no bound workspace)", file=sys.stderr)
                 continue
             self._sessions[sid] = session
@@ -42,7 +44,7 @@ class SessionManager:
         else:
             self._current_session_id = None  # allow zero sessions; no auto-Default
 
-    def new(self, workspace_path: str, title: str = "New Session") -> Session:
+    def new(self, workspace_path: str, title: str = "New Session", model_selection=None) -> Session:
         """Create a new session bound to an immutable workspace, persist it,
         and set it as current.
 
@@ -54,10 +56,33 @@ class SessionManager:
         root = Path(workspace_path).expanduser()
         if not root.is_dir():
             raise ValueError(f"Workspace does not exist or is not a directory: {workspace_path}")
-        session = Session(title=title, workspace_path=str(root))
-        self._sessions[session.session_id] = session
-        self._current_session_id = session.session_id
+        selection = model_selection
+        if selection is None and self._model_selection_factory is not None:
+            selection = self._model_selection_factory()
+        session = Session(
+            title=title, workspace_path=str(root), model_selection=selection
+        )
+        self._sessions[session.sessionId] = session
+        self._current_session_id = session.sessionId
         self._store.save(session)  # SessionStoreError propagates (no silent drop)
+        return session
+
+    def updateModelSelection(self, session_id: str, selection) -> bool:
+        return self.updateMetadata(session_id, model_selection=selection) is not None
+
+    def updateMetadata(self, session_id: str, title=None, model_selection=None) -> Session | None:
+        """Persist metadata before publishing the updated in-memory object."""
+        session = self.loadOrGet(session_id)
+        if session is None:
+            return None
+        candidate = copy(session)
+        if title is not None:
+            candidate.title = title
+        if model_selection is not None:
+            candidate.modelSelection = model_selection
+        self._store.save(candidate)
+        # Preserve object identity for runtime/scheduler holders.
+        session.__dict__.update(candidate.__dict__)
         return session
 
     def switch(self, session_id: str) -> Session | None:
@@ -88,7 +113,7 @@ class SessionManager:
 
     def list(self) -> list[Session]:
         """Return all sessions sorted by creation time."""
-        return sorted(self._sessions.values(), key=lambda s: s.created_at)
+        return sorted(self._sessions.values(), key=lambda s: s.createdAt)
 
     def rename(self, session_id: str, title: str) -> bool:
         """Rename a session and persist to disk. Returns True on success."""
@@ -97,7 +122,7 @@ class SessionManager:
             return False
         # Check for duplicate names (no auto-numbering)
         for s in self._sessions.values():
-            if s.session_id != session_id and s.title == title:
+            if s.sessionId != session_id and s.title == title:
                 return False  # duplicate name — caller should report it
         session.title = title
         session.touch()
@@ -155,6 +180,6 @@ class SessionManager:
             try:
                 self._store.save(session)
             except SessionStoreError as e:
-                failed.append(f"{session.session_id[:8]}...: {e}")
+                failed.append(f"{session.sessionId[:8]}...: {e}")
         if failed:
             print(f"Warning: Failed to save {len(failed)} session(s)", file=sys.stderr)

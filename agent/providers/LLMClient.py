@@ -23,7 +23,7 @@ from anthropic import Anthropic
 from openai import OpenAI
 
 from agent.providers.AnthropicAdapter import AnthropicAdapter
-from agent.providers.ModelConfig import ModelConfig
+from agent.providers.ModelConfig import DEFAULT_EFFORT, LLMRequestOptions, ModelConfig
 from agent.providers.OpenAIAdapter import OpenAIAdapter
 from agent.providers.ProviderAdapter import ProviderAdapter
 from agent.runtime.ChatResponse import ChatResponse, StreamDelta
@@ -108,6 +108,7 @@ class LLMClient:
         self,
         messages: list[BaseMessage],
         tool_definitions: list[ToolDefinition] | None = None,
+        options: LLMRequestOptions | None = None,
     ) -> ChatResponse:
         """Send a chat completion request and return a ChatResponse.
 
@@ -131,6 +132,7 @@ class LLMClient:
                 }
                 if "tools" in request:
                     params["tools"] = request["tools"]
+                params.update(self._reasoningParams(options))
                 response = self._client.chat.completions.create(**params)
 
             elif self._config.type == "anthropic":
@@ -143,6 +145,7 @@ class LLMClient:
                     params["system"] = request["system"]
                 if "tools" in request:
                     params["tools"] = request["tools"]
+                params.update(self._reasoningParams(options))
                 response = self._client.messages.create(**params)
 
             return self._adapter.parseResponse(response)
@@ -154,6 +157,7 @@ class LLMClient:
         self,
         messages: list[BaseMessage],
         tool_definitions: list[ToolDefinition] | None = None,
+        options: LLMRequestOptions | None = None,
     ) -> Iterator[StreamDelta]:
         """Stream a chat completion, yielding StreamDelta chunks.
 
@@ -174,6 +178,7 @@ class LLMClient:
                 }
                 if "tools" in request:
                     params["tools"] = request["tools"]
+                params.update(self._reasoningParams(options))
                 stream = self._client.chat.completions.create(**params)
                 yield from self._adapter.parseStream(stream)
 
@@ -187,6 +192,7 @@ class LLMClient:
                     params["system"] = request["system"]
                 if "tools" in request:
                     params["tools"] = request["tools"]
+                params.update(self._reasoningParams(options))
                 # messages.stream is a context manager (MessageStreamManager);
                 # the inner MessageStream yields text via text_stream.
                 with self._client.messages.stream(**params) as stream:
@@ -204,6 +210,7 @@ class LLMClient:
         prompt: str,
         mime: str,
         max_tokens: int | None = None,
+        options: LLMRequestOptions | None = None,
     ) -> str:
         """OCR/understand an image via the configured vision model (plan §4.5/4.6).
 
@@ -216,13 +223,17 @@ class LLMClient:
         try:
             if self._config.type == "anthropic":
                 mt = max_tokens or self._config.max_tokens
-                with self._client.messages.stream(
-                    model=self._config.model,
-                    max_tokens=mt,
-                    messages=[{"role": "user", "content": [
+                params: dict[str, Any] = {
+                    "model": self._config.model,
+                    "max_tokens": mt,
+                    "messages": [{"role": "user", "content": [
                         {"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}},
                         {"type": "text", "text": prompt},
                     ]}],
+                }
+                params.update(self._reasoningParams(options))
+                with self._client.messages.stream(
+                    **params,
                 ) as stream:
                     parts: list[str] = []
                     for text in stream.text_stream:
@@ -230,13 +241,15 @@ class LLMClient:
                             parts.append(text)
                     return "".join(parts)
             elif self._config.type == "openai":
-                resp = self._client.chat.completions.create(
-                    model=self._config.model,
-                    messages=[{"role": "user", "content": [
+                params = {
+                    "model": self._config.model,
+                    "messages": [{"role": "user", "content": [
                         {"type": "text", "text": prompt},
                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                     ]}],
-                )
+                }
+                params.update(self._reasoningParams(options))
+                resp = self._client.chat.completions.create(**params)
                 return resp.choices[0].message.content or ""
             else:
                 raise LLMError(f"Unsupported provider type: {self._config.type}")
@@ -244,6 +257,35 @@ class LLMClient:
             raise
         except Exception as e:
             raise LLMError(f"visionMarkdown failed: {e}") from e
+
+    def _reasoningParams(
+        self, options: LLMRequestOptions | None
+    ) -> dict[str, Any]:
+        reasoning = self._config.reasoning
+        effort = options.effort if options is not None else DEFAULT_EFFORT
+        wire = reasoning.wire_format
+        if wire == "none":
+            return {}
+        if wire == "enable_thinking":
+            body: dict[str, Any] = {"enable_thinking": True}
+            budget = reasoning.budgets.get(effort)
+            if budget is not None:
+                body["thinking_budget"] = budget
+            return {"extra_body": body}
+        if wire == "reasoning_effort":
+            if self._config.type == "openai":
+                return {"reasoning_effort": effort}
+            return {"extra_body": {"reasoning_effort": effort}}
+        if wire == "openrouter_reasoning":
+            return {"extra_body": {"reasoning": {"effort": effort}}}
+        if wire == "anthropic_thinking":
+            budget = reasoning.budgets.get(effort)
+            if budget is None:
+                raise LLMError(
+                    f"No thinking budget configured for effort '{effort}'"
+                )
+            return {"thinking": {"type": "enabled", "budget_tokens": budget}}
+        raise LLMError(f"Unsupported reasoning wire format: {wire}")
 
     # Backward compatibility: old chat() that takes list[dict]
     def chatDict(self, messages: list[dict[str, Any]]) -> str:

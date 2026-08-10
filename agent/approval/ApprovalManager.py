@@ -17,7 +17,7 @@ from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_WRITE
 class ApprovalManager:
     """Manages tool approval lifecycle.
 
-    Approval is driven by ToolDefinition.safety_level (README §5.3/§8.5), the
+    Approval is driven by ToolDefinition.safetyLevel (README §5.3/§8.5), the
     single source of truth: read_only tools execute directly; write/shell tools
     go through approval.
 
@@ -51,7 +51,7 @@ class ApprovalManager:
     # ── Mode + rules (Phase 2) ──────────────────────────────────────────────
 
     @property
-    def permission_mode(self) -> str:
+    def permissionMode(self) -> str:
         return self._cfg.mode
 
     def setPermissionMode(self, mode: str) -> None:
@@ -127,24 +127,31 @@ class ApprovalManager:
 
     def _autoDecision(
         self, tool_name: str, arguments: dict[str, Any], safety: str,
+        permission_mode: str | None = None,
     ) -> tuple[str, str, str] | None:
         """Apply mode + rules. Returns (status, resolved_by, reason) for an
         auto-decision, or None if the request needs a user prompt.
 
-        Order (safety first): deny rules -> plan -> auto -> allow rules ->
-        accept_edits(write). 'ask' and unmatched requests fall through to None.
+        ``permission_mode`` binds a decision to its Session/Chat without
+        mutating the process-wide fallback mode. This is required when owners
+        run concurrently. Order (safety first): deny rules -> plan -> full ->
+        allow rules -> accept_edits(write). 'ask' and unmatched requests fall
+        through to None.
         """
+        mode = permission_mode or self._cfg.mode
+        if mode not in VALID_MODES:
+            mode = MODE_ASK
         rule = self.matchRule(tool_name, arguments, self._denyRules())
         if rule is not None:
             return ("rejected", "deny", f"denied by rule: {rule.tool} {rule.pattern}")
-        if self._cfg.mode == MODE_PLAN:
+        if mode == MODE_PLAN:
             return ("rejected", "plan", "plan mode: execution disabled")
-        if self._cfg.mode == MODE_FULL:
+        if mode == MODE_FULL:
             return ("approved", "auto:mode", "auto-approved (mode: full)")
         rule = self.matchRule(tool_name, arguments, self._allowRules())
         if rule is not None:
             return ("approved", "auto:rule", f"auto-approved (rule: {rule.tool} {rule.pattern})")
-        if self._cfg.mode == MODE_ACCEPT_EDITS and safety == SAFETY_WRITE:
+        if mode == MODE_ACCEPT_EDITS and safety == SAFETY_WRITE:
             return ("approved", "auto:mode", "auto-approved (mode: accept_edits)")
         return None
 
@@ -159,14 +166,14 @@ class ApprovalManager:
         self._interactive = value
 
     @property
-    def timeout_seconds(self) -> int:
+    def timeoutSeconds(self) -> int:
         return self._timeout_seconds
 
     def requiresApproval(self, safety_level: str) -> bool:
         """Whether a tool with this safety_level needs approval.
 
         read_only -> no approval; write/shell -> approval. Driven by
-        ToolDefinition.safety_level (single source of truth, README §5.3/§8.5).
+        ToolDefinition.safetyLevel (single source of truth, README §5.3/§8.5).
         """
         return safety_level != SAFETY_READ_ONLY
 
@@ -181,9 +188,9 @@ class ApprovalManager:
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=self._timeout_seconds)
         n = 0
         for approval in self._store.listPending():
-            if approval.created_at < cutoff:
+            if approval.createdAt < cutoff:
                 approval.status = "expired"
-                approval.resolved_by = "timeout"
+                approval.resolvedBy = "timeout"
                 self._store.save(approval)
                 n += 1
         return n
@@ -195,12 +202,14 @@ class ApprovalManager:
         tool_name: str,
         arguments: dict[str, Any],
         safety: str,
+        permission_mode: str | None = None,
     ) -> ApprovalRequest:
         """Create + decide an approval request (Phase 2 entry point).
 
-        Applies mode + deny/allow rules first; if an auto-decision applies the
-        request is recorded already-resolved (approved/rejected) with a reason
-        and resolved_by. Otherwise it falls through to createApproval (which
+        Applies the explicit context mode (or the process fallback) plus
+        deny/allow rules first; if an auto-decision applies the request is
+        recorded already-resolved (approved/rejected) with a reason and
+        resolved_by. Otherwise it falls through to createApproval (which
         prompts inline in CLI mode, or stays pending in Gateway mode).
 
         Returns the ApprovalRequest. status is one of:
@@ -208,7 +217,12 @@ class ApprovalManager:
         - "rejected" (auto via plan/deny, or user-rejected in interactive CLI)
         - "pending" (Gateway mode, awaiting user via /approvals API)
         """
-        auto = self._autoDecision(tool_name, arguments, safety)
+        auto = self._autoDecision(
+            tool_name,
+            arguments,
+            safety,
+            permission_mode=permission_mode,
+        )
         if auto is not None:
             status, resolved_by, reason = auto
             approval = ApprovalRequest(
@@ -245,10 +259,10 @@ class ApprovalManager:
                 user_input = input(self._approvalPrompt(tool_name, arguments)).strip().lower()
                 if user_input in ("y", "yes"):
                     approval.status = "approved"
-                    approval.resolved_by = "user"
+                    approval.resolvedBy = "user"
                 else:
                     approval.status = "rejected"
-                    approval.resolved_by = "user"
+                    approval.resolvedBy = "user"
                     try:
                         reason = input("Reason (optional, shown to claw): ").strip()
                     except (EOFError, KeyboardInterrupt):
@@ -256,7 +270,7 @@ class ApprovalManager:
                     approval.reason = reason or "rejected by user"
             except (EOFError, KeyboardInterrupt):
                 approval.status = "rejected"
-                approval.resolved_by = "user"
+                approval.resolvedBy = "user"
                 approval.reason = "no input"
         # Gateway mode: stays pending, returns to caller
 
@@ -286,7 +300,7 @@ class ApprovalManager:
         if approval is None:
             return None
         approval.status = "approved"
-        approval.resolved_by = "user"
+        approval.resolvedBy = "user"
         self._store.save(approval)
         return approval
 
@@ -296,7 +310,7 @@ class ApprovalManager:
             return None
         approval.status = "rejected"
         approval.reason = reason
-        approval.resolved_by = "user"
+        approval.resolvedBy = "user"
         self._store.save(approval)
         return approval
 

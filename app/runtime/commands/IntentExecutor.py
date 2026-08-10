@@ -45,7 +45,7 @@ class IntentExecutor:
             return None, "Session list is unavailable."
         if by_id:
             for session in sessions:
-                if session.session_id == selector:
+                if session.sessionId == selector:
                     return session, None
             return None, f"No session with id '{selector}'."
 
@@ -62,10 +62,10 @@ class IntentExecutor:
 
     @staticmethod
     def _sessionLine(session, current_id: str | None) -> str:
-        marker = "* " if session.session_id == current_id else "  "
+        marker = "* " if session.sessionId == current_id else "  "
         return (
-            f"{marker}{session.title} | id={session.session_id} | "
-            f"workspace={session.workspace_path}"
+            f"{marker}{session.title} | id={session.sessionId} | "
+            f"workspace={session.workspacePath}"
         )
 
     def fulfill(
@@ -97,9 +97,9 @@ class IntentExecutor:
                     message=error or f"No session matching '{intent.selector}'.",
                 )
             return CommandOutcome(kind="result", result={
-                "intent_kind": k, "session_id": session.session_id,
-                "approval_mode": session.approval_mode,
-                "title": "Switched session", "lines": [session.title, session.session_id],
+                "intent_kind": k, "session_id": session.sessionId,
+                "approval_mode": session.approvalMode,
+                "title": "Switched session", "lines": [session.title, session.sessionId],
             })
         if k == "rename_session":
             if not self._sm.rename(intent.session_id, intent.title):
@@ -118,7 +118,7 @@ class IntentExecutor:
                     kind="error",
                     message=error or f"No session matching '{intent.selector}'.",
                 )
-            session_id = session.session_id
+            session_id = session.sessionId
             title = session.title
             if not self._sm.delete(session_id):
                 return CommandOutcome(kind="error", message=f"Session not found: {session_id}")
@@ -155,12 +155,12 @@ class IntentExecutor:
             if owner_type == "chat" and self._cm is not None:
                 chat = self._cm.loadOrGet(owner_id)
                 if chat is not None:
-                    chat.approval_mode = mode
+                    chat.approvalMode = mode
                     self._cm.save(owner_id)
             elif self._sm is not None:
                 session = self._sm.loadOrGet(owner_id)
                 if session is not None:
-                    session.approval_mode = mode
+                    session.approvalMode = mode
                     self._sm.save(owner_id)
         except Exception:
             pass  # best-effort; in-memory mode already applied

@@ -39,8 +39,8 @@ class CompactionManager:
         tool_definitions: list[ToolDefinition] | None = None,
     ) -> dict:
         """Compact oldest whole turns until the request approaches its target."""
-        threshold = self._runtime_config.context_compaction_threshold
-        target = max(1, int(threshold * self._runtime_config.compaction_target_ratio))
+        threshold = self._runtime_config.contextCompactionThreshold
+        target = max(1, int(threshold * self._runtime_config.compactionTargetRatio))
         definitions = tool_definitions or []
         before = self._token_estimator.estimate(context_messages, definitions)
         if before <= threshold:
@@ -91,8 +91,8 @@ class CompactionManager:
         definitions = tool_definitions or []
         context = context_messages or self._fallbackContext(session)
         scaffold = self._contextScaffold(session, context)
-        threshold = self._runtime_config.context_compaction_threshold
-        target = max(1, int(threshold * self._runtime_config.compaction_target_ratio))
+        threshold = self._runtime_config.contextCompactionThreshold
+        target = max(1, int(threshold * self._runtime_config.compactionTargetRatio))
         before = self._token_estimator.estimate(context, definitions)
         compacted_count = 0
         failed = False
@@ -149,7 +149,7 @@ class CompactionManager:
         # preference.  If the latest N turns themselves exceed the budget,
         # progressively cross that soft boundary while preserving the newest
         # (possibly in-flight) turn.
-        keep = self._runtime_config.keep_recent_turns
+        keep = self._runtime_config.keepRecentTurns
         first_candidate = max(1, len(spans) - keep)
         selected_end = spans[first_candidate].start
         for span in spans[first_candidate:]:
@@ -166,7 +166,7 @@ class CompactionManager:
         spans = conversationTurnSpans(uncompacted)
         if len(spans) <= 1:
             return []
-        keep = self._runtime_config.keep_recent_turns
+        keep = self._runtime_config.keepRecentTurns
         if len(spans) > keep:
             selected_end = spans[-keep].start
         else:
@@ -191,7 +191,7 @@ class CompactionManager:
         # can eventually consume the context they are meant to save.
         max_summary_tokens = max(
             128,
-            min(1024, self._runtime_config.context_compaction_threshold // 4),
+            min(1024, self._runtime_config.contextCompactionThreshold // 4),
         )
         new_content = self._token_estimator.truncateText(
             new_content.strip(),
@@ -202,7 +202,7 @@ class CompactionManager:
             session.summary = Summary(content=new_content)
         else:
             session.summary.content = new_content
-        session.compacted_up_to += len(old_turns)
+        session.compactedUpTo += len(old_turns)
         return ""
 
     def _contextScaffold(
@@ -239,7 +239,7 @@ class CompactionManager:
         recent: list[BaseMessage],
     ) -> list[BaseMessage]:
         messages = list(scaffold)
-        if session.summary and not session.summary.is_empty:
+        if session.summary and not session.summary.isEmpty:
             messages.append(SystemMessage(content=f"[Summary] {session.summary.content}"))
         messages.extend(recent)
         return messages
@@ -247,7 +247,7 @@ class CompactionManager:
     @staticmethod
     def _uncompacted(session: Any) -> list[BaseMessage]:
         messages = session.conversation.getMessages()
-        cursor = min(max(0, session.compacted_up_to), len(messages))
+        cursor = min(max(0, session.compactedUpTo), len(messages))
         return messages[cursor:]
 
     def _fallbackContext(self, session: Any) -> list[BaseMessage]:
@@ -266,7 +266,7 @@ class CompactionManager:
         blocked: bool,
         error: str = "",
     ) -> dict:
-        recent = len(session.conversation.getMessages()) - session.compacted_up_to
+        recent = len(session.conversation.getMessages()) - session.compactedUpTo
         return {
             "compacted": compacted,
             "recent": recent,

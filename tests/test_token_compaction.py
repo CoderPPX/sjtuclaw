@@ -17,10 +17,10 @@ from agent.tools.ToolDefinition import ToolDefinition
 
 
 class _RuntimeConfig:
-    context_compaction_threshold = 1024
-    keep_recent_turns = 10
-    compaction_target_ratio = 0.8
-    max_tool_result_context_tokens = 512
+    contextCompactionThreshold = 1024
+    keepRecentTurns = 10
+    compactionTargetRatio = 0.8
+    maxToolResultContextTokens = 512
 
 
 class _Summarizer:
@@ -70,7 +70,7 @@ class TokenDrivenCompactionTest(unittest.TestCase):
 
         result = self.manager.compactIfNeeded(chat, context)
 
-        self.assertEqual(chat.compacted_up_to, 11)
+        self.assertEqual(chat.compactedUpTo, 11)
         self.assertEqual(result["compacted"], 11)
         self.assertLess(result["after_tokens"], result["before_tokens"])
         self.assertTrue(self.summarizer.calls)
@@ -99,8 +99,8 @@ class TokenDrivenCompactionTest(unittest.TestCase):
 
         self.manager.compactIfNeeded(chat, context)
 
-        self.assertEqual(chat.compacted_up_to, 2)
-        recent = chat.conversation.getMessages()[chat.compacted_up_to:]
+        self.assertEqual(chat.compactedUpTo, 2)
+        recent = chat.conversation.getMessages()[chat.compactedUpTo:]
         self.assertIsInstance(recent[0], UserMessage)
         self.assertIsInstance(recent[1], ToolCallMessage)
         self.assertIsInstance(recent[2], ToolResultMessage)
@@ -113,7 +113,7 @@ class TokenDrivenCompactionTest(unittest.TestCase):
         result = self.manager.compactNow(chat)
 
         self.assertEqual(result["compacted"], 4)
-        self.assertEqual(chat.compacted_up_to, 4)
+        self.assertEqual(chat.compactedUpTo, 4)
         self.assertEqual(result["recent"], 2)
 
     def test_tool_definitions_and_arguments_are_estimated(self):
@@ -152,7 +152,7 @@ class TokenDrivenCompactionTest(unittest.TestCase):
         self.assertIn("full result remains in history", bounded[0].result)
         self.assertLessEqual(
             sum(self.estimator.estimateText(item.result) for item in bounded),
-            _RuntimeConfig.max_tool_result_context_tokens + 4,
+            _RuntimeConfig.maxToolResultContextTokens + 4,
         )
 
 

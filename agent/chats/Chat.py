@@ -8,6 +8,7 @@ from agent.runtime.Conversation import Conversation
 
 if TYPE_CHECKING:
     from agent.context.Summary import Summary
+    from agent.providers.ModelConfig import ModelSelection
 
 
 class Chat:
@@ -19,6 +20,7 @@ class Chat:
         title: str = "New Chat",
         compacted_up_to: int = 0,
         approval_mode: str = "ask",
+        model_selection: "ModelSelection | dict | None" = None,
     ) -> None:
         self._chat_id = chat_id or str(uuid.uuid4())
         self._title = title
@@ -30,14 +32,19 @@ class Chat:
         # Permission mode persisted with the chat (ask/accept_edits/plan/full),
         # applied to the shared ApprovalManager when the chat is activated.
         self._approval_mode = approval_mode
+        if model_selection is None:
+            self._model_selection = None
+        else:
+            from agent.providers.ModelConfig import selectionFrom
+            self._model_selection = selectionFrom(model_selection)
         self._presented_attachment_ids: set[str] = set()
 
     @property
-    def chat_id(self) -> str:
+    def chatId(self) -> str:
         return self._chat_id
 
     @property
-    def session_id(self) -> str:
+    def sessionId(self) -> str:
         """Internal owner-id compatibility for shared context services."""
         return self._chat_id
 
@@ -55,11 +62,11 @@ class Chat:
         return self._conversation
 
     @property
-    def created_at(self) -> datetime:
+    def createdAt(self) -> datetime:
         return self._created_at
 
     @property
-    def updated_at(self) -> datetime:
+    def updatedAt(self) -> datetime:
         return self._updated_at
 
     @property
@@ -72,34 +79,44 @@ class Chat:
         self.touch()
 
     @property
-    def compacted_up_to(self) -> int:
+    def compactedUpTo(self) -> int:
         return self._compacted_up_to
 
-    @compacted_up_to.setter
-    def compacted_up_to(self, value: int) -> None:
+    @compactedUpTo.setter
+    def compactedUpTo(self, value: int) -> None:
         if value < 0:
             raise ValueError("compacted_up_to must be non-negative")
         self._compacted_up_to = value
         self.touch()
 
     @property
-    def approval_mode(self) -> str:
+    def approvalMode(self) -> str:
         return self._approval_mode
 
-    @approval_mode.setter
-    def approval_mode(self, value: str) -> None:
+    @approvalMode.setter
+    def approvalMode(self, value: str) -> None:
         self._approval_mode = value
         self.touch()
 
     @property
-    def presented_attachment_ids(self) -> set[str]:
+    def modelSelection(self) -> "ModelSelection | None":
+        return self._model_selection
+
+    @modelSelection.setter
+    def modelSelection(self, value: "ModelSelection | dict | None") -> None:
+        from agent.providers.ModelConfig import selectionFrom
+        self._model_selection = selectionFrom(value)
+        self.touch()
+
+    @property
+    def presentedAttachmentIds(self) -> set[str]:
         return self._presented_attachment_ids
 
     def markAttachmentPresented(self, attachment_id: str) -> None:
         self._presented_attachment_ids.add(attachment_id)
 
     @property
-    def selected_skill(self) -> None:
+    def selectedSkill(self) -> None:
         """Chats never carry selected-skill state."""
         return None
 

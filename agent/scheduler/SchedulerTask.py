@@ -43,23 +43,23 @@ class SchedulerTask:
         self._updated_at = updated_at or datetime.now(timezone.utc)
 
     @property
-    def task_id(self) -> str:
+    def taskId(self) -> str:
         return self._task_id
 
     @property
-    def session_id(self) -> str:
+    def sessionId(self) -> str:
         return self._session_id
 
     @property
-    def owner_type(self) -> str:
+    def ownerType(self) -> str:
         return self._owner_type
 
     @property
-    def owner_id(self) -> str:
+    def ownerId(self) -> str:
         return self._session_id
 
     @property
-    def chat_id(self) -> str | None:
+    def chatId(self) -> str | None:
         return self._session_id if self._owner_type == "chat" else None
 
     @property
@@ -81,26 +81,26 @@ class SchedulerTask:
         self._updated_at = datetime.now(timezone.utc)
 
     @property
-    def cron_expression(self) -> str | None:
+    def cronExpression(self) -> str | None:
         return self._cron_expression
 
-    @cron_expression.setter
-    def cron_expression(self, value: str | None) -> None:
+    @cronExpression.setter
+    def cronExpression(self, value: str | None) -> None:
         self._cron_expression = value
         self._updated_at = datetime.now(timezone.utc)
 
     @property
-    def run_at(self) -> str | None:
+    def runAt(self) -> str | None:
         """ISO-8601 datetime for a one-shot task (README §7.2). None = recurring."""
         return self._run_at
 
-    @run_at.setter
-    def run_at(self, value: str | None) -> None:
+    @runAt.setter
+    def runAt(self, value: str | None) -> None:
         self._run_at = value
         self._updated_at = datetime.now(timezone.utc)
 
     @property
-    def is_one_shot(self) -> bool:
+    def isOneShot(self) -> bool:
         """True if this is a one-shot task (run_at set), False if recurring (cron)."""
         return self._run_at is not None
 
@@ -125,11 +125,11 @@ class SchedulerTask:
         self._updated_at = datetime.now(timezone.utc)
 
     @property
-    def created_at(self) -> datetime:
+    def createdAt(self) -> datetime:
         return self._created_at
 
     @property
-    def updated_at(self) -> datetime:
+    def updatedAt(self) -> datetime:
         return self._updated_at
 
     def touch(self) -> None:
@@ -140,13 +140,13 @@ class SchedulerTask:
             "task_id": self._task_id,
             "session_id": self._session_id,
             "owner_type": self._owner_type,
-            "owner_id": self.owner_id,
-            "chat_id": self.chat_id,
+            "owner_id": self.ownerId,
+            "chat_id": self.chatId,
             "name": self._name,
             "prompt": self._prompt,
             "cron_expression": self._cron_expression,
             "run_at": self._run_at,
-            "one_shot": self.is_one_shot,
+            "one_shot": self.isOneShot,
             "enabled": self._enabled,
             "status": self._status,
             "created_at": self._created_at.isoformat(),

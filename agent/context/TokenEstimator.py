@@ -37,14 +37,14 @@ class TokenEstimator:
             # Per-message framing overhead plus the provider-visible payload.
             total_units += 16 + self._charWeight(msg.role)
             if isinstance(msg, ToolCallMessage):
-                total_units += self._charWeight(msg.tool_call_id)
-                total_units += self._charWeight(msg.tool_name)
+                total_units += self._charWeight(msg.toolCallId)
+                total_units += self._charWeight(msg.toolName)
                 total_units += self._charWeight(self._json(msg.arguments))
                 if msg.content:
                     total_units += self._charWeight(msg.content)
             elif isinstance(msg, ToolResultMessage):
-                total_units += self._charWeight(msg.tool_call_id)
-                total_units += self._charWeight(msg.tool_name)
+                total_units += self._charWeight(msg.toolCallId)
+                total_units += self._charWeight(msg.toolName)
                 # Adapters send ``result``; do not double-count the mirrored
                 # BaseMessage.content field.
                 total_units += self._charWeight(msg.result)

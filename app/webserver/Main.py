@@ -4,7 +4,7 @@ Usage:
     python -m app.webserver              # production mode, default port 8000
     python -m app.webserver --dev        # development mode (no static cache)
     python -m app.webserver --port 9000  # custom port
-    python app/webserver/main.py         # direct script invocation
+    python app/webserver/Main.py         # direct script invocation
 
 Then open http://localhost:<port> in a browser.
 """
@@ -15,7 +15,7 @@ import argparse
 import os
 import sys
 
-# When launched as `python app/webserver/main.py` (script mode) the `app`
+# When launched as `python app/webserver/Main.py` (script mode) the `app`
 # package isn't on sys.path; add the project root so imports resolve the
 # same way as `python -m app.webserver`.
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,7 +25,7 @@ if _PROJECT_ROOT not in sys.path:
 import uvicorn
 
 from app.runtime import buildRuntime, getRuntime, getSessionManager
-from app.webserver.server import createWebServerApp
+from app.webserver.Server import createWebServerApp
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8000

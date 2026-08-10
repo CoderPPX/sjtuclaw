@@ -28,14 +28,14 @@ def buildMemoryCommands(memory_store) -> list[SlashCommand]:
         m = memory_store.add(name, content)
         return CommandOutcome(
             kind="result",
-            result={"title": "Memory added", "lines": [f"{m.name}  {m.memory_id}  {m.content}"]},
+            result={"title": "Memory added", "lines": [f"{m.name}  {m.memoryId}  {m.content}"]},
         )
 
     def _list(parsed) -> CommandOutcome:
         mems = memory_store.list()
         if not mems:
             return CommandOutcome(kind="result", result={"title": "Memories (0)", "lines": ["(no memories)"]})
-        lines = [f"{m.name}  {m.memory_id}  {m.content}" for m in mems]
+        lines = [f"{m.name}  {m.memoryId}  {m.content}" for m in mems]
         return CommandOutcome(kind="result", result={"title": f"Memories ({len(mems)})", "lines": lines})
 
     def _delete(parsed) -> CommandOutcome:
@@ -57,15 +57,15 @@ def buildMemoryCommands(memory_store) -> list[SlashCommand]:
         if not matches:
             return CommandOutcome(kind="error", message=f"No memory named: {name}")
         if len(matches) > 1:
-            ids = ", ".join(m.memory_id for m in matches)
+            ids = ", ".join(m.memoryId for m in matches)
             return CommandOutcome(
                 kind="error",
                 message=f"Multiple memories named '{name}'; use --id to disambiguate: {ids}",
             )
         m = matches[0]
-        memory_store.delete(m.memory_id)
+        memory_store.delete(m.memoryId)
         return CommandOutcome(
-            kind="result", result={"title": "Memory deleted", "lines": [f"{m.name}  {m.memory_id}"]},
+            kind="result", result={"title": "Memory deleted", "lines": [f"{m.name}  {m.memoryId}"]},
         )
 
     return [

@@ -22,13 +22,13 @@ from app.runtime.commands.TaskCommands import buildTaskCommands  # noqa: E402
 class _FakeTask:
     def __init__(self, task_id, session_id, owner_type, name, prompt,
                  cron_expression=None, run_at=None, status="waiting"):
-        self.task_id = task_id
-        self.session_id = session_id
-        self.owner_type = owner_type
+        self.taskId = task_id
+        self.sessionId = session_id
+        self.ownerType = owner_type
         self.name = name
         self.prompt = prompt
-        self.cron_expression = cron_expression
-        self.run_at = run_at
+        self.cronExpression = cron_expression
+        self.runAt = run_at
         self.status = status
 
 

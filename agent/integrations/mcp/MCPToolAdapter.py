@@ -39,7 +39,7 @@ class MCPToolAdapter(Tool):
             err = result.error or "MCP tool failed"
             text = err + (f"\n{result.content}" if result.content else "")
         return ToolResult(
-            tool_call_id=tool_call.tool_call_id,
+            tool_call_id=tool_call.toolCallId,
             tool_name=self._info.public_name,
             result=text,
             is_error=not result.ok,

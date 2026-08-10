@@ -65,7 +65,7 @@ class ReadAttachmentPdfParseTest(unittest.TestCase):
             "r.pdf", "application/pdf", "upload",
         )
         r = self.tool.execute(_call("read_attachment", {"attachment_id": att.attachment_id}, self.sid))
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         self.assertIn("WATERMELON", r.result)
         self.assertIn("parsed", r.result)
 
@@ -92,16 +92,16 @@ class ReadFilePdfParseTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_pdf_workspace_file_parsed(self) -> None:
-        self.ws.root_path.joinpath("r.pdf").write_bytes(_makePdf("Secret keyword WATERMELON."))
+        self.ws.rootPath.joinpath("r.pdf").write_bytes(_makePdf("Secret keyword WATERMELON."))
         r = self.tool.execute(_call("read_file", {"path": "r.pdf"}, "s2"))
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         self.assertIn("WATERMELON", r.result)
 
     def test_text_file_still_decodes(self) -> None:
         # Non-document text files still go through the UTF-8 decode path.
-        self.ws.root_path.joinpath("r.txt").write_text("plain text EGGPLANT")
+        self.ws.rootPath.joinpath("r.txt").write_text("plain text EGGPLANT")
         r = self.tool.execute(_call("read_file", {"path": "r.txt"}, "s2"))
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         self.assertIn("EGGPLANT", r.result)
 
 

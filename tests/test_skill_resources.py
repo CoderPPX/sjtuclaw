@@ -141,20 +141,20 @@ class SkillResourceToolsTest(unittest.TestCase):
 
     def test_read_text_resource(self):
         r = self._call(self.reader, {"skill_name": "demo-skill", "resource_path": "references/guide.md"})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         self.assertIn("Guide", r.result)
         self.assertIn("mime_type", r.result)
 
     def test_read_binary_resource_metadata_only(self):
         r = self._call(self.reader, {"skill_name": "demo-skill", "resource_path": "assets/data.bin"})
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         payload = json.loads(r.result)
         self.assertTrue(payload["binary"])
         self.assertNotIn("This is a text reference", r.result)
 
     def test_read_missing_resource(self):
         r = self._call(self.reader, {"skill_name": "demo-skill", "resource_path": "references/missing.md"})
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_run_script_returns_stdout(self):
         r = self._call(self.runner, {
@@ -162,7 +162,7 @@ class SkillResourceToolsTest(unittest.TestCase):
             "script_path": "scripts/echo_args.py",
             "args": ["hello", "world"],
         })
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         payload = json.loads(r.result)
         self.assertEqual(payload["exit_code"], 0)
         self.assertIn("hello world", payload["stdout"])
@@ -178,7 +178,7 @@ class SkillResourceToolsTest(unittest.TestCase):
             "script_path": "scripts/notes.txt",
             "args": [],
         })
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
     def test_run_script_args_validation(self):
         r = self._call(self.runner, {
@@ -186,7 +186,7 @@ class SkillResourceToolsTest(unittest.TestCase):
             "script_path": "scripts/echo_args.py",
             "args": "not-a-list",
         })
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
 
 class SkillRouterTest(unittest.TestCase):

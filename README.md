@@ -9,34 +9,52 @@ SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期�
 - Memory：跨 Session 的长期记忆，支持 `/memory add/list/delete`。
 - Compaction：Session/Chat 按完整 turn 和实际 token 预算自动压缩，也可使用 `/compact` 手动压缩；完整历史仍保留在本地。
 - Scheduler：支持 cron 周期任务和 ISO-8601 一次性任务，任务结果写回所属 Session 或 Chat。
-- Skills：扫描 `skills/`，支持显式 `/skill <name> <task>` 和模型自主选择。
+- Skills：扫描 `skills/`，支持显式 `/skill <name> <task>` 和模型自主选择；`shuiyuan-deepsearch` 提供水源社区多来源只读调研流程。
+- Workflows：在普通 Agent loop 之外提供有预算、阶段、并发和 abort 边界的长任务；当前 `shuiyuan_deepsearch` 通过通用 `run_workflow` 工具暴露。
 - Gateway/Web：提供 Session、Chat、附件、审批、任务和 Skill 管理接口及网页界面。
 - Shuiyuan：可选的 SJTU 水源论坛搜索、阅读、回复、点赞、reaction 和回复监听。
 
 ## 环境要求
 
 - Python 3.10+
-- Node.js 18+（仅在修改 Web UI 时需要）
+- Node.js 24+（仅在修改 Web UI、重新打包前端时需要）
 - Git
 
-安装 Python 依赖：
+## 快速部署
+
+以下步骤适用于 Linux/macOS；Windows PowerShell 将 `source .venv/bin/activate` 替换为 `.venv\Scripts\Activate.ps1`。
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate       # Windows PowerShell: .venv\Scripts\Activate.ps1
+git clone <repo-url> sjtuclaw
+cd sjtuclaw
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## 配置
-
-当前项目使用 `config/models.json` 保存模型配置；真实配置文件已被 `.gitignore` 忽略。可从示例开始：
+复制并填写运行所需配置（至少包括模型、运行时、文档解析和提示词配置）：
 
 ```bash
 cp config/models.example.json config/models.json
 cp config/runtime.example.json config/runtime.json
+cp config/documents.example.json config/documents.json
 cp config/system_prompt.example.md config/system_prompt.md
 cp config/soul.example.md config/soul.md
 ```
+
+编辑 `config/models.json`，填入 provider 的 `base_url`、`api_key` 和模型名称。配置文件只保存在本机，不要提交到 Git。
+
+启动 Web UI（适合常驻部署）：
+
+```bash
+python -m app.webserver --host 0.0.0.0 --port 8000
+```
+
+然后访问 `http://<服务器地址>:8000`。本地终端使用 `python -m app.cli`；首次启动不会自动创建 Session，需要手动创建或切换。修改 Web UI 源码后再执行 `npm install` 和 `./scripts/build-webgui.sh`。
+
+## 配置
+
+快速部署步骤已经创建了运行所需的本地配置文件；它们均被 `.gitignore` 忽略。
 
 然后编辑 `config/models.json`，填写 provider、base_url、api_key、model 和 max_tokens。不要把真实配置提交到 Git。
 
@@ -46,6 +64,7 @@ cp config/soul.example.md config/soul.md
 - `config/system_prompt.md`、`config/soul.md`：由示例复制的本地系统提示和人格设定，启动 Runtime 时必需。
 - `config/shuiyuan.json`：水源 API 配置。
 - `config/feishu.json`：飞书机器人配置。
+- `config/workflows/shuiyuan-deepsearch.json`：DeepSearch 的查询、主题、并发和总调用上限；即使被调大，代码仍保留安全上限。
 
 ## 启动
 
@@ -93,6 +112,25 @@ Web 界面支持：
 
 Chat 模式不提供工作区文件读写、shell 或 Skill；Chat 定时任务也继承相同工具边界。Session 模式才提供完整工作区工具。
 
+### DeepSearch
+
+选择 `shuiyuan-deepsearch` Skill 后，模型会优先调用：
+
+```json
+{
+  "workflow_id": "shuiyuan_deepsearch",
+  "input": {"question": "你要研究的水源问题"}
+}
+```
+
+工作流只使用已有 Shuiyuan 只读客户端，最多 2 轮检索、5 个初始查询、8 个主题和 3 路并发；搜索与读取会在工作流内部并发，普通同一轮 LLM 工具调用仍按顺序执行。报告中的证据包含主题 ID、帖子信息和真实 URL，失败或材料不足会显式返回。
+
+### 架构演进
+
+详细设计、迁移边界和未来 Integration 接入协议见 [`prompts/architecture.md`](prompts/architecture.md)。核心边界是：Integration 管理外部 API，Tool 声明 capability，Skill 描述方法和依赖，Workflow 管理多阶段任务，CLI/Web/飞书只消费 Runtime 结果。
+
+DeepSearch 的代码硬约束和验证规则见 [`prompts/shuiyuan-deepsearch-hardening.md`](prompts/shuiyuan-deepsearch-hardening.md)。
+
 ## 开发和测试
 
 运行完整测试：
@@ -138,6 +176,5 @@ tests/       Python unittest 测试
 
 ## 相关文档
 
-- [课程原始要求](COURSE_REQUIREMENTS.md)
 - [Skill 目录](skills/)
 - [水源交接说明](prompts/shuiyuan/)

@@ -59,7 +59,7 @@ class MemoryStore:
                     memories.append(memory)
             except MemoryStoreError:
                 pass
-        return sorted(memories, key=lambda m: m.created_at)
+        return sorted(memories, key=lambda m: m.createdAt)
 
     def load(self, memory_id: str) -> Memory | None:
         """Load a single memory by ID."""
@@ -74,12 +74,12 @@ class MemoryStore:
 
     def _saveSingle(self, memory: Memory) -> None:
         data = {
-            "memory_id": memory.memory_id,
+            "memory_id": memory.memoryId,
             "name": memory.name,
             "content": memory.content,
-            "created_at": memory.created_at.isoformat(),
+            "created_at": memory.createdAt.isoformat(),
         }
-        path = self._dir / f"{memory.memory_id}.json"
+        path = self._dir / f"{memory.memoryId}.json"
         try:
             atomicWriteJson(path, data)
         except OSError as e:

@@ -62,21 +62,21 @@ class SchedulerHistoryTest(unittest.TestCase):
         t = _task("t-fail")
         sm._handleTrigger(t)
         self.assertEqual(t.status, "failed")
-        runs = sm.listRuns(t.task_id)
+        runs = sm.listRuns(t.taskId)
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0]["status"], "failed")
         self.assertEqual(runs[0]["error"], "boom")
-        sm.deleteTask(t.task_id)
-        self.assertEqual(sm.getTask(t.task_id).status, "canceled")
-        self.assertEqual(len(sm.listRuns(t.task_id)), 1)
+        sm.deleteTask(t.taskId)
+        self.assertEqual(sm.getTask(t.taskId).status, "canceled")
+        self.assertEqual(len(sm.listRuns(t.taskId)), 1)
 
     def test_success_trigger_records_reply(self):
         sm = SchedulerManager(_FakeRT(reply="ok"), _FakeSM())
         t = _task("t-ok")
         sm._handleTrigger(t)
         self.assertEqual(t.status, "completed")
-        self.assertEqual(sm.listRuns(t.task_id)[0]["reply"], "ok")
-        sm.deleteTask(t.task_id)
+        self.assertEqual(sm.listRuns(t.taskId)[0]["reply"], "ok")
+        sm.deleteTask(t.taskId)
 
     def test_trigger_marks_queued_before_running_when_owner_busy(self):
         rt = _QueuedRT()
@@ -93,8 +93,8 @@ class SchedulerHistoryTest(unittest.TestCase):
         sm._scheduler.createTask(t)
         sm._handleTrigger(t)
         sm.deleteForSession("s1")
-        self.assertIsNone(sm.getTask(t.task_id))
-        self.assertEqual(sm.listRuns(t.task_id), [])
+        self.assertIsNone(sm.getTask(t.taskId))
+        self.assertEqual(sm.listRuns(t.taskId), [])
 
     def test_status_persists_in_toDict_roundtrip(self):
         t = _task()

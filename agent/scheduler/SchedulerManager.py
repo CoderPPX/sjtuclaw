@@ -64,26 +64,26 @@ class SchedulerManager:
 
         markRunning()
         try:
-            if task.owner_type == "chat":
+            if task.ownerType == "chat":
                 if self._chat_manager is None:
                     raise RuntimeError("chat manager is not configured")
-                chat = self._chat_manager.loadOrGet(task.owner_id)
+                chat = self._chat_manager.loadOrGet(task.ownerId)
                 if chat is None:
-                    raise RuntimeError(f"chat {task.owner_id} not found")
-                logger.info(f"Running task: {task.name} in chat {task.owner_id[:8]}")
+                    raise RuntimeError(f"chat {task.ownerId} not found")
+                logger.info(f"Running task: {task.name} in chat {task.ownerId[:8]}")
                 reply = self._agent_runtime.runChatUnattendedStream(
-                    task.owner_id,
+                    task.ownerId,
                     task.prompt,
                     on_queued=markQueued,
                     on_started=markRunning,
                 ) or ""
             else:
-                session = self._session_manager.loadOrGet(task.session_id)
+                session = self._session_manager.loadOrGet(task.sessionId)
                 if session is None:
-                    raise RuntimeError(f"session {task.session_id} not found")
-                logger.info(f"Running task: {task.name} in session {task.session_id[:8]}")
+                    raise RuntimeError(f"session {task.sessionId} not found")
+                logger.info(f"Running task: {task.name} in session {task.sessionId[:8]}")
                 reply = self._agent_runtime.runUnattendedStream(
-                    task.session_id,
+                    task.sessionId,
                     task.prompt,
                     on_queued=markQueued,
                     on_started=markRunning,
@@ -100,17 +100,17 @@ class SchedulerManager:
             # tasks stay enabled for the next cron tick. Preserve the terminal
             # status (completed/failed) - the enabled setter resets status to
             # "disabled", so re-assert it afterwards.
-            if task.is_one_shot:
+            if task.isOneShot:
                 terminal = task.status
                 task.enabled = False
                 task.status = terminal
             # Only re-save if the task still exists (a concurrent session
             # delete could cascade-remove it mid-trigger - don't resurrect it).
-            if self._store.load(task.task_id) is not None:
+            if self._store.load(task.taskId) is not None:
                 self._store.save(task)
-            self._runs.append(task.task_id, {
+            self._runs.append(task.taskId, {
                 "run_id": str(uuid.uuid4()),
-                "task_id": task.task_id,
+                "task_id": task.taskId,
                 "started_at": started.isoformat(),
                 "finished_at": datetime.now(timezone.utc).isoformat(),
                 "status": task.status,
@@ -180,7 +180,7 @@ class SchedulerManager:
         if prompt is not None:
             task.prompt = prompt
         if cron_expression is not None:
-            task.cron_expression = cron_expression
+            task.cronExpression = cron_expression
         if enabled is not None:
             task.enabled = enabled
 
@@ -244,9 +244,9 @@ class SchedulerManager:
     def deleteForSession(self, session_id: str) -> None:
         """Delete all tasks belonging to a session (cascade on session delete)."""
         for task in self._store.list():
-            if task.owner_id == session_id:
+            if task.ownerId == session_id:
                 # Session deletion is a lifecycle cascade, so unlike user
                 # cancellation it removes the task and its history entirely.
-                self._scheduler.deleteTask(task.task_id)
-                self._store.delete(task.task_id)
-                self._runs.deleteForTask(task.task_id)
+                self._scheduler.deleteTask(task.taskId)
+                self._store.delete(task.taskId)
+                self._runs.deleteForTask(task.taskId)

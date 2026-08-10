@@ -2,7 +2,7 @@
 
 Covers ``config/webgui.json`` / ``config/webserver.json`` loading
 (``app.webgui.UiConfig``) and the WebServer's injection of the config into
-``index.html`` as ``window.__UI_CONFIG__`` (``app.webserver.server``).
+``index.html`` as ``window.__UI_CONFIG__`` (``app.webserver.Server``).
 """
 
 import json
@@ -10,29 +10,39 @@ import json
 import pytest
 
 from app.webgui import UiConfig
-from app.webgui.UiConfig import UiConfigError, loadUiConfig
+from app.webgui.UiConfig import UiConfigConflict, UiConfigError, loadUiConfig
 
 
 def test_default_when_file_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
     cfg = loadUiConfig("webgui")
-    assert cfg.default_theme == "nocturne"
-    assert len(cfg.themes) == 6
-    assert {t.id for t in cfg.themes} == {
-        "linen", "gallery", "frost", "nocturne", "aubergine", "graphite",
-    }
+    assert cfg.default_theme == "dark"
+    assert len(cfg.themes) == 2
+    assert {t.id for t in cfg.themes} == {"light", "dark"}
+    assert cfg.default_accent == "green"
+    assert cfg.revision == 0
+    assert {a.id for a in cfg.accents} == {"green", "blue", "purple", "orange", "yellow", "rose"}
 
 
-def test_real_webgui_config_defaults_light():
-    # The committed config/webgui.json is the desktop entry -> light default.
+def test_webgui_example_defaults_light(tmp_path, monkeypatch):
+    # User preference files are mutable and ignored; validate the committed
+    # product default from the example template instead.
+    source = UiConfig.CONFIG_DIR / "webgui.example.json"
+    (tmp_path / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
     cfg = loadUiConfig("webgui")
-    assert cfg.default_theme == "linen"
-    assert any(t.id == "linen" and t.tone == "light" for t in cfg.themes)
+    assert cfg.default_theme == "light"
+    assert any(t.id == "light" and t.tone == "light" for t in cfg.themes)
+    assert cfg.default_accent == "green"
 
 
-def test_real_webserver_config_defaults_dark():
+def test_webserver_example_defaults_dark(tmp_path, monkeypatch):
+    source = UiConfig.CONFIG_DIR / "webserver.example.json"
+    (tmp_path / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
     cfg = loadUiConfig("webserver")
-    assert cfg.default_theme == "nocturne"
+    assert cfg.default_theme == "dark"
+    assert cfg.default_accent == "green"
 
 
 def test_custom_config(tmp_path, monkeypatch):
@@ -50,30 +60,74 @@ def test_custom_config(tmp_path, monkeypatch):
     assert cfg.themes[0].swatches == ["#a", "#b"]
 
 
-def test_malformed_json_raises(tmp_path, monkeypatch):
+def test_malformed_json_falls_back(tmp_path, monkeypatch):
     monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
     (tmp_path / "webgui.json").write_text("{not json", encoding="utf-8")
-    with pytest.raises(UiConfigError):
-        loadUiConfig("webgui")
+    cfg = loadUiConfig("webgui")
+    assert cfg.default_theme == "dark"
+    assert cfg.default_accent == "green"
 
 
-def test_missing_fields_raises(tmp_path, monkeypatch):
+def test_missing_fields_falls_back(tmp_path, monkeypatch):
     monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
     (tmp_path / "webgui.json").write_text(
         json.dumps({"default_theme": "linen"}), encoding="utf-8",
     )
-    with pytest.raises(UiConfigError):
-        loadUiConfig("webgui")
+    cfg = loadUiConfig("webgui")
+    assert cfg.default_theme == "dark"
+    assert cfg.default_accent == "green"
 
 
-def test_default_not_in_themes_raises(tmp_path, monkeypatch):
+def test_invalid_default_theme_falls_back(tmp_path, monkeypatch):
     monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
     (tmp_path / "webgui.json").write_text(json.dumps({
         "default_theme": "linen",
         "themes": [{"id": "nocturne", "name": "N", "tone": "dark", "desc": "", "swatches": []}],
     }), encoding="utf-8")
-    with pytest.raises(UiConfigError):
-        loadUiConfig("webgui")
+    cfg = loadUiConfig("webgui")
+    assert cfg.default_theme == "dark"
+    assert {theme.id for theme in cfg.themes} == {"light", "dark"}
+
+
+def test_invalid_default_accent_falls_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+    (tmp_path / "webgui.json").write_text(json.dumps({
+        "default_theme": "light",
+        "default_accent": "amber",
+        "themes": [{"id": "light", "name": "L", "tone": "light", "desc": "", "swatches": []}],
+        "accents": [{"id": "green", "name": "G", "color": "#0a7", "desc": ""}],
+    }), encoding="utf-8")
+    cfg = loadUiConfig("webgui")
+    assert cfg.default_accent == "green"
+
+
+def test_save_ui_preferences_creates_and_updates_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+    (tmp_path / "webgui.example.json").write_text(json.dumps({
+        "default_theme": "dark",
+        "default_accent": "green",
+        "themes": [
+            {"id": "light", "name": "Light", "tone": "light", "desc": "", "swatches": []},
+            {"id": "dark", "name": "Dark", "tone": "dark", "desc": "", "swatches": []},
+        ],
+        "accents": [{"id": "green", "name": "Green", "color": "#0a7", "desc": ""},
+                    {"id": "orange", "name": "Orange", "color": "#f90", "desc": ""}],
+    }), encoding="utf-8")
+    cfg = UiConfig.saveUiPreferences("webgui", default_theme="light", default_accent="orange")
+    assert cfg.default_theme == "light"
+    assert cfg.default_accent == "orange"
+    persisted = json.loads((tmp_path / "webgui.json").read_text(encoding="utf-8"))
+    assert persisted["default_theme"] == "light"
+    assert persisted["default_accent"] == "orange"
+    assert persisted["revision"] == 1
+
+
+def test_save_ui_preferences_rejects_stale_revision(tmp_path, monkeypatch):
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+    first = UiConfig.saveUiPreferences("webgui", default_theme="light", expected_revision=0)
+    assert first.revision == 1
+    with pytest.raises(UiConfigConflict):
+        UiConfig.saveUiPreferences("webgui", default_accent="orange", expected_revision=0)
 
 
 def test_unknown_entry_raises():
@@ -107,7 +161,7 @@ def test_json_overrides_example(tmp_path, monkeypatch):
 
 
 def test_renderIndex_injects_per_entry_config(tmp_path, monkeypatch):
-    from app.webserver import server
+    from app.webserver import Server
     monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
     (tmp_path / "webgui.json").write_text(json.dumps({
         "default_theme": "linen",
@@ -118,17 +172,20 @@ def test_renderIndex_injects_per_entry_config(tmp_path, monkeypatch):
         "themes": [{"id": "nocturne", "name": "Nocturne", "tone": "dark", "desc": "", "swatches": ["#y"]}],
     }), encoding="utf-8")
 
-    gui_html = server._renderIndex("webgui")
+    gui_html = Server._renderIndex("webgui")
     assert "window.__UI_CONFIG__" in gui_html
     assert '"default_theme": "linen"' in gui_html
+    assert '/static/chatgpt.css?v=' in gui_html
+    assert '/static/katex.css?v=' in gui_html
 
-    ws_html = server._renderIndex("webserver")
+    ws_html = Server._renderIndex("webserver")
     assert '"default_theme": "nocturne"' in ws_html
 
 
-def test_renderIndex_null_on_config_error(tmp_path, monkeypatch):
-    from app.webserver import server
+def test_renderIndex_uses_fallback_on_config_error(tmp_path, monkeypatch):
+    from app.webserver import Server
     monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
     (tmp_path / "webgui.json").write_text("{broken", encoding="utf-8")
-    html = server._renderIndex("webgui")
-    assert "window.__UI_CONFIG__=null" in html
+    html = Server._renderIndex("webgui")
+    assert 'window.__UI_CONFIG__={"default_theme": "dark"' in html
+    assert 'window.__UI_ENTRY__="webgui"' in html

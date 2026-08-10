@@ -228,7 +228,7 @@ class MCPToolAdapterTests(unittest.TestCase):
         )
         d = MCPToolAdapter(self._StubClient(MCPToolResult(True, "x")), info).definition
         self.assertEqual(d.name, "mcp__fs__read")
-        self.assertEqual(d.safety_level, "shell")
+        self.assertEqual(d.safetyLevel, "shell")
         self.assertIn("[MCP:fs]", d.description)
 
     def test_execute_ok(self) -> None:
@@ -237,7 +237,7 @@ class MCPToolAdapterTests(unittest.TestCase):
         adapter = MCPToolAdapter(stub, info)
         tc = ToolCall(tool_name="mcp__fs__read", arguments={"path": "/a"})
         r = adapter.execute(tc)
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
         self.assertEqual(r.result, "output text")
         self.assertEqual(stub.last_args, {"path": "/a"})
 
@@ -246,7 +246,7 @@ class MCPToolAdapterTests(unittest.TestCase):
         stub = self._StubClient(MCPToolResult(False, "partial", "server crashed"))
         adapter = MCPToolAdapter(stub, info)
         r = adapter.execute(ToolCall(tool_name="mcp__fs__read", arguments={}))
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
         self.assertIn("server crashed", r.result)
         self.assertIn("partial", r.result)
 

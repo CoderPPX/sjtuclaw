@@ -14,8 +14,8 @@ from agent.documents.DocumentParser import DocumentParser
 from agent.documents.DocumentPreviewService import DocumentPreviewService
 from agent.documents.MultimodalDocumentBackend import LLMMultimodalDocumentBackend
 from pathlib import Path
-from agent.providers.ModelLoader import loadModel
-from agent.providers.LLMClient import LLMClient
+from agent.providers.ModelLoader import loadModelCatalog
+from agent.providers.ModelCatalog import CatalogLLMClient, ModelCatalog
 from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
 from agent.sessions.SessionManager import SessionManager
 from agent.chats.ChatManager import ChatManager
@@ -70,6 +70,7 @@ from agent.integrations.shuiyuan.ShuiyuanTools import (
     ReplyShuiyuanTool,
     SearchShuiyuanTool,
 )
+from agent.integrations.IntegrationRegistry import IntegrationManifest, IntegrationRegistry
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
@@ -87,6 +88,11 @@ from app.runtime.commands.FileCommands import buildFileCommands
 from app.runtime.commands.ApprovalCommands import buildApprovalCommands
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.scheduler.SchedulerManager import SchedulerManager
+from agent.tools.WorkflowTools import RunWorkflowTool
+from agent.workflows.WorkflowRegistry import WorkflowRegistry
+from agent.workflows.ShuiyuanDeepSearchWorkflow import ShuiyuanDeepSearchWorkflow
+from agent.workflows.WorkflowConfig import loadWorkflowConfig
+from agent.workflows.RunStore import RunStore
 
 
 # ── Echo tool ──────────────────────────────────────────────────────────────
@@ -97,7 +103,7 @@ class EchoTool(Tool):
             name="echo", description="Echo back the input text",
             parameters={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
     def execute(self, tc: ToolCall) -> ToolResult:
-        return ToolResult(tool_call_id=tc.tool_call_id, tool_name="echo", result=tc.arguments.get("text", ""))
+        return ToolResult(tool_call_id=tc.toolCallId, tool_name="echo", result=tc.arguments.get("text", ""))
 
 
 # ── Global singletons ──────────────────────────────────────────────────────
@@ -119,6 +125,10 @@ _runtime_config: RuntimeConfig | None = None
 _tool_registry: ToolRegistry | None = None
 _command_registry: CommandRegistry | None = None
 _model_name: str = ""
+_model_catalog: ModelCatalog | None = None
+_integration_registry: IntegrationRegistry | None = None
+_workflow_registry: WorkflowRegistry | None = None
+_workflow_run_store: RunStore | None = None
 
 
 def buildRuntime(interactive: bool = False) -> None:
@@ -138,15 +148,18 @@ def _buildRuntime(interactive: bool = False) -> None:
     global _runtime, _session_manager, _chat_manager, _memory_store, _skill_registry
     global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry, _preview_service
     global _approval_manager, _scheduler_manager
-    global _tool_registry, _model_name, _context_builder, _runtime_config, _command_registry
+    global _tool_registry, _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
+    global _integration_registry, _workflow_registry, _workflow_run_store
 
     if _runtime is not None:
         return
 
-    config = loadModel()
-    _model_name = f"{config.type}:{config.model}"
+    _model_catalog = loadModelCatalog()
+    default_context = _model_catalog.resolve()
+    config = default_context.config
+    _model_name = f"{default_context.selection.provider_id}:{config.model}"
     doc_config = loadDocumentConfig()
-    client = LLMClient(config)
+    client = CatalogLLMClient(_model_catalog)
     rc = RuntimeConfig()
     cb = ContextBuilder(rc)
     cb.setImageConfig(doc_config.image)
@@ -175,6 +188,9 @@ def _buildRuntime(interactive: bool = False) -> None:
     _approval_manager.interactive = interactive
 
     _tool_registry = ToolRegistry()
+    _integration_registry = IntegrationRegistry()
+    _workflow_registry = WorkflowRegistry()
+    _workflow_run_store = RunStore()
     _tool_registry.register(EchoTool())
     _tool_registry.register(GetWorkspaceTool(_workspace_manager))
     _tool_registry.register(CurrentTimeTool())
@@ -195,72 +211,97 @@ def _buildRuntime(interactive: bool = False) -> None:
     _tool_registry.register(SelectSkillTool(_skill_registry))
     _tool_registry.register(ReadSkillResourceTool(_skill_registry))
     _tool_registry.register(RunSkillScriptTool(_skill_registry))
+    _tool_registry.register(RunWorkflowTool(_workflow_registry, _workflow_run_store))
 
-    # Shuiyuan (Discourse) tools - register if API key configured.
+    # Shuiyuan (Discourse) integration.  The manifest keeps the client/config
+    # closure local while making activation discoverable to future integrations.
     _shuiyuan_config = loadShuiyuanConfig()
-    if _shuiyuan_config.hasApiKey:
-        _shuiyuan_client = ShuiyuanClient(_shuiyuan_config)
-        _tool_registry.register(SearchShuiyuanTool(_shuiyuan_client))
-        _tool_registry.register(CheckShuiyuanRepliesTool(_shuiyuan_client))
-        _tool_registry.register(ReadShuiyuanTopicTool(_shuiyuan_client))
-        _tool_registry.register(GetShuiyuanUserTool(_shuiyuan_client))
-        _tool_registry.register(LikeShuiyuanPostTool(_shuiyuan_client))
-        _tool_registry.register(ReactShuiyuanPostTool(_shuiyuan_client))
-        _tool_registry.register(CreateShuiyuanTopicTool(_shuiyuan_client))
-        _tool_registry.register(ReplyShuiyuanTool(_shuiyuan_client))
-        _tool_registry.register(ReadShuiyuanPostsTool(_shuiyuan_client))
-    else:
-        print("[runtime] Shuiyuan API key not configured; run 'python -m app.shuiyuan' to set up.")
-
+    _shuiyuan_client = ShuiyuanClient(_shuiyuan_config) if _shuiyuan_config.hasApiKey else None
+    def _registerShuiyuan(registry: ToolRegistry) -> str:
+        assert _shuiyuan_client is not None
+        for tool_cls in (
+            SearchShuiyuanTool, CheckShuiyuanRepliesTool, ReadShuiyuanTopicTool,
+            GetShuiyuanUserTool, LikeShuiyuanPostTool, ReactShuiyuanPostTool,
+            CreateShuiyuanTopicTool, ReplyShuiyuanTool, ReadShuiyuanPostsTool,
+        ):
+            registry.register(tool_cls(_shuiyuan_client))
+        assert _workflow_registry is not None
+        _workflow_registry.register(ShuiyuanDeepSearchWorkflow(
+            _shuiyuan_client, client, loadWorkflowConfig()
+        ).spec())
+        return "Shuiyuan tools and shuiyuan_deepsearch workflow registered"
+    _integration_registry.register(IntegrationManifest(
+        name="shuiyuan",
+        capabilities=frozenset({"shuiyuan.read", "shuiyuan.write"}),
+        enabled=lambda: _shuiyuan_client is not None,
+        register_tools=_registerShuiyuan,
+    ))
     # MCP (Model Context Protocol) tools - register if config/mcp.json has any
     # enabled server. Each discovered remote tool becomes a Tool via
     # MCPToolAdapter; safety defaults to shell (external commands are untrusted)
     # so calls go through the ApprovalManager unless a server overrides it.
     _mcp_servers = loadMCPConfig()
-    if _mcp_servers:
-        _mcp_client = MCPClient(_mcp_servers)
+    _mcp_client = MCPClient(_mcp_servers) if _mcp_servers else None
+    def _registerMcp(registry: ToolRegistry) -> str:
+        assert _mcp_client is not None
         try:
             _mcp_tools = _mcp_client.discoverTools()
         except Exception as exc:
             _mcp_tools = []
             print(f"[runtime] MCP discovery failed: {exc}", file=sys.stderr)
         for _mcp_info in _mcp_tools:
-            _tool_registry.register(MCPToolAdapter(_mcp_client, _mcp_info))
-        print(
-            f"[runtime] MCP: {len(_mcp_tools)} tool(s) from "
-            f"{len(_mcp_servers)} server(s).",
-            file=sys.stderr,
-        )
+            registry.register(MCPToolAdapter(_mcp_client, _mcp_info))
+        return f"MCP: {len(_mcp_tools)} tool(s) from {len(_mcp_servers)} server(s)"
+    _integration_registry.register(IntegrationManifest(
+        name="mcp",
+        capabilities=frozenset({"mcp.call"}),
+        enabled=lambda: _mcp_client is not None,
+        register_tools=_registerMcp,
+    ))
 
     # Canvas LMS tools - register if config/canvas.json has a token. Read-only
     # tools list/fetch academic data and may be exposed in Chat; write tools
     # either land files in the session workspace or submit to Canvas, so they
     # remain Session-only through AgentRuntime's Chat allow-list.
     _canvas_config = loadCanvasConfig()
-    if _canvas_config.hasToken:
-        _canvas_client = CanvasClient(_canvas_config.base_url, _canvas_config.token)
+    _canvas_client = CanvasClient(_canvas_config.base_url, _canvas_config.token) if _canvas_config.hasToken else None
+    def _registerCanvas(registry: ToolRegistry) -> str:
+        assert _canvas_client is not None
         for _CT in (ListCoursesTool, ListAssignmentsTool, GetAssignmentDetailTool,
                     ListAnnouncementsTool, ListQuizzesTool, GetTodoTool, ListFilesTool,
                     GetCourseUpdatesTool):
-            _tool_registry.register(_CT(_canvas_client))
-        _tool_registry.register(ExtractAssignmentLinksTool(_canvas_client, client))
-        _tool_registry.register(DownloadFileTool(_canvas_client, _workspace_manager))
-        _tool_registry.register(UploadSubmissionFileTool(_canvas_client, _workspace_manager))
-        _tool_registry.register(SubmitAssignmentTool(_canvas_client))
-        print(
-            f"[runtime] Canvas tools registered "
-            f"(upload_strategy={CanvasClient.UPLOAD_STRATEGY}).",
-            file=sys.stderr,
-        )
-    else:
+            registry.register(_CT(_canvas_client))
+        registry.register(ExtractAssignmentLinksTool(_canvas_client, client))
+        registry.register(DownloadFileTool(_canvas_client, _workspace_manager))
+        registry.register(UploadSubmissionFileTool(_canvas_client, _workspace_manager))
+        registry.register(SubmitAssignmentTool(_canvas_client))
+        return f"Canvas tools registered (upload_strategy={CanvasClient.UPLOAD_STRATEGY})"
+    _integration_registry.register(IntegrationManifest(
+        name="canvas",
+        capabilities=frozenset({"canvas.read", "canvas.write"}),
+        enabled=lambda: _canvas_client is not None,
+        register_tools=_registerCanvas,
+    ))
+
+    activation = _integration_registry.activateAll(_tool_registry)
+    if _shuiyuan_client is None:
+        print("[runtime] Shuiyuan API key not configured; run 'python -m app.shuiyuan' to set up.")
+    if _canvas_client is None:
         print(
             "[runtime] Canvas token not configured; set 'token' in config/canvas.json",
             file=sys.stderr,
         )
+    for _name, _message in activation.items():
+        if _message:
+            print(f"[runtime] {_message}", file=sys.stderr)
 
     executor = ToolExecutor(_tool_registry)
-    _session_manager = SessionManager()
-    _chat_manager = ChatManager()
+    _session_manager = SessionManager(
+        model_selection_factory=lambda: _model_catalog.defaultSelection
+    )
+    _chat_manager = ChatManager(
+        model_selection_factory=lambda: _model_catalog.defaultSelection
+    )
     _memory_store = MemoryStore()
 
     _runtime = AgentRuntime(
@@ -270,6 +311,7 @@ def _buildRuntime(interactive: bool = False) -> None:
         runtime_config=rc, approval_manager=_approval_manager,
         workspace_manager=_workspace_manager,
         chat_manager=_chat_manager,
+        model_catalog=_model_catalog,
     )
     _runtime.setSkillRegistry(_skill_registry)
 
@@ -388,19 +430,23 @@ def getCommandRegistry() -> CommandRegistry:
 def getModelName() -> str:
     return _model_name
 
+def getModelCatalog() -> ModelCatalog:
+    assert _model_catalog is not None
+    return _model_catalog
+
 def reloadModels() -> str:
-    """Re-read config/models.json and rebuild the active LLM client.
+    """Re-read config/models.json and atomically swap the catalog snapshot.
 
     Called by the config router after the user changes the default model.
     Returns the new model display name (or empty string on failure).
     """
     global _model_name
-    if _runtime is None:
+    if _runtime is None or _model_catalog is None:
         return ""
     try:
-        config = loadModel()
-        _model_name = f"{config.type}:{config.model}"
-        _runtime.setLlmClient(LLMClient(config))
+        _model_catalog.reload()
+        context = _model_catalog.resolve()
+        _model_name = f"{context.selection.provider_id}:{context.config.model}"
         return _model_name
     except Exception:
         return _model_name
@@ -424,6 +470,18 @@ def reloadShell() -> str:
 def getToolRegistry() -> ToolRegistry:
     assert _tool_registry is not None
     return _tool_registry
+
+def getIntegrationRegistry() -> IntegrationRegistry:
+    assert _integration_registry is not None
+    return _integration_registry
+
+def getWorkflowRegistry() -> WorkflowRegistry:
+    assert _workflow_registry is not None
+    return _workflow_registry
+
+def getWorkflowRunStore() -> RunStore:
+    assert _workflow_run_store is not None
+    return _workflow_run_store
 
 def getContextBuilder() -> ContextBuilder:
     assert _context_builder is not None
@@ -450,6 +508,7 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         context_builder=getContextBuilder(),
         runtime_config=getRuntimeConfig(),
         model_reloader=reloadModels,
+        model_catalog=getModelCatalog(),
         shell_reloader=reloadShell,
         workspace_manager=getWorkspaceManager(),
         download_registry=getDownloadRegistry(),
@@ -460,4 +519,6 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         preview_service=getPreviewService(),
         skill_registry=getSkillRegistry(),
         chat_manager=getChatManager(),
+        workflow_registry=getWorkflowRegistry(),
+        workflow_run_store=getWorkflowRunStore(),
     )

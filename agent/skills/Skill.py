@@ -18,8 +18,12 @@ class Skill:
     assets: list[str] = field(default_factory=list)
     templates: list[str] = field(default_factory=list)
     checklists: list[str] = field(default_factory=list)
+    requires_integrations: list[str] = field(default_factory=list)
+    requires_capabilities: list[str] = field(default_factory=list)
+    optional_resources: list[str] = field(default_factory=list)
+    workflow_id: str = ""
 
-    def toIndexEntry(self) -> dict[str, str]:
+    def toIndexEntry(self) -> dict[str, object]:
         """Return lightweight routing and UI metadata."""
         return {
             "name": self.name,
@@ -27,6 +31,9 @@ class Skill:
             "display_name": self.display_name or self.name,
             "short_description": self.short_description or self.description,
             "default_prompt": self.default_prompt,
+            "requires_integrations": self.requires_integrations,
+            "requires_capabilities": self.requires_capabilities,
+            "workflow": self.workflow_id,
         }
 
     def toContextBlock(self) -> str:
@@ -37,6 +44,14 @@ class Skill:
         ]
         if self.compatibility:
             parts.append(f"Compatibility: {self.compatibility}")
+        if self.requires_integrations:
+            parts.append("Integrations: " + ", ".join(self.requires_integrations))
+        if self.requires_capabilities:
+            parts.append("Capabilities: " + ", ".join(self.requires_capabilities))
+        if self.workflow_id:
+            parts.append(f"Workflow: {self.workflow_id}")
+        if self.optional_resources:
+            parts.append("Optional resources: " + ", ".join(self.optional_resources))
         parts.extend(["", "### Instructions", self.instructions])
         if self.resources:
             parts.append("\n### Bundled resources (load on demand)")

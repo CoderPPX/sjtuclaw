@@ -215,7 +215,7 @@ class ContextBuilderAttachmentTest(unittest.TestCase):
         return [m for m in self.cb.build(self.session) if (m.content or "").startswith("[Attachment id=")]
 
     def test_small_text_inlined(self):
-        self.idx.createAttachment(self.session.session_id, b"hello note", "n.txt", "text/plain", "web_upload")
+        self.idx.createAttachment(self.session.sessionId, b"hello note", "n.txt", "text/plain", "web_upload")
         self.cb.presentNewAttachments(self.session)
         ps = self._presentations()
         self.assertEqual(len(ps), 1)
@@ -223,7 +223,7 @@ class ContextBuilderAttachmentTest(unittest.TestCase):
         self.assertIn("hello note", ps[0].content)  # inlined
 
     def test_large_file_metadata_only(self):
-        self.idx.createAttachment(self.session.session_id, b"x" * 20000, "big.txt", "text/plain", "web_upload")
+        self.idx.createAttachment(self.session.sessionId, b"x" * 20000, "big.txt", "text/plain", "web_upload")
         self.cb.presentNewAttachments(self.session)
         ps = self._presentations()
         self.assertEqual(len(ps), 1)
@@ -234,7 +234,7 @@ class ContextBuilderAttachmentTest(unittest.TestCase):
     def test_presented_once_not_reinlined(self):
         # An attachment is presented exactly once; a second call must not append
         # another presentation (so compaction, not re-inlining, bounds context).
-        self.idx.createAttachment(self.session.session_id, b"hi", "n.txt", "text/plain", "web_upload")
+        self.idx.createAttachment(self.session.sessionId, b"hi", "n.txt", "text/plain", "web_upload")
         self.cb.presentNewAttachments(self.session)
         self.cb.presentNewAttachments(self.session)
         ps = [m for m in self.session.conversation.getMessages() if (m.content or "").startswith("[Attachment id=")]
@@ -247,7 +247,7 @@ class ContextBuilderAttachmentTest(unittest.TestCase):
         # The ephemeral [Attachments] manifest is injected every build (even
         # before/without once-only presentation) so the model always knows the
         # attachment ids and how to read them.
-        a = self.idx.createAttachment(self.session.session_id, b"hi", "n.txt", "text/plain", "web_upload")
+        a = self.idx.createAttachment(self.session.sessionId, b"hi", "n.txt", "text/plain", "web_upload")
         msgs = self.cb.build(self.session)
         manifest = [m for m in msgs if (m.content or "").startswith("[Attachments]")]
         self.assertEqual(len(manifest), 1)
@@ -261,7 +261,7 @@ class ContextBuilderAttachmentTest(unittest.TestCase):
     def test_presentation_precedes_user_message(self):
         # presentNewAttachments is called before the user message is appended
         # (AgentRuntime._prepare), so the presentation precedes the question.
-        self.idx.createAttachment(self.session.session_id, b"hi", "n.txt", "text/plain", "web_upload")
+        self.idx.createAttachment(self.session.sessionId, b"hi", "n.txt", "text/plain", "web_upload")
         self.cb.presentNewAttachments(self.session)
         self.session.conversation.appendUser("summarize n.txt")
         contents = [m.content or "" for m in self.cb.build(self.session)]
@@ -295,7 +295,7 @@ class ReadAttachmentToolTest(unittest.TestCase):
         a = self.idx.createAttachment(self.sid, b"hello", "n.txt", "text/plain", "web_upload")
         r = self._call(a.attachment_id)
         self.assertIn("hello", r.result)
-        self.assertFalse(r.is_error)
+        self.assertFalse(r.isError)
 
     def test_binary_attachment_summary(self):
         a = self.idx.createAttachment(self.sid, b"\x00\x01\x02", "b.bin", "application/octet-stream", "web_upload")
@@ -304,7 +304,7 @@ class ReadAttachmentToolTest(unittest.TestCase):
 
     def test_not_found(self):
         r = self._call("nope")
-        self.assertTrue(r.is_error)
+        self.assertTrue(r.isError)
 
 
 class ApprovalSafetyLevelTest(unittest.TestCase):
@@ -334,9 +334,9 @@ class SessionDeleteCascadeTest(unittest.TestCase):
         sm.registerSessionCleaner(c2)
         tmp = tempfile.mkdtemp()
         sess = sm.new(tmp, "T")
-        sm.delete(sess.session_id)
-        self.assertEqual(c1.deleted, [sess.session_id])
-        self.assertEqual(c2.deleted, [sess.session_id])
+        sm.delete(sess.sessionId)
+        self.assertEqual(c1.deleted, [sess.sessionId])
+        self.assertEqual(c2.deleted, [sess.sessionId])
 
 
 class AttachmentIndexDeleteSessionTest(unittest.TestCase):

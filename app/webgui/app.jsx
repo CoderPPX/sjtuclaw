@@ -1,88 +1,44 @@
-const { useState, useEffect, useRef, useCallback, useReducer } = React;
-// Same-origin relative API base — works whether served by the DesktopApp
-// gateway (port 8765) or the standalone WebServer (port 8000).
-const API = "";
-marked.setOptions({ breaks: true, gfm: true });
-
-function fmtSize(n) { if(n<1024)return n+" B"; if(n<1048576)return (n/1024).toFixed(1)+" KB"; return (n/1048576).toFixed(1)+" MB"; }
-function short(id) { return id ? id.slice(0,8) : ""; }
-function contextId(item, mode) { return item ? (mode === "chat" ? item.chat_id : item.session_id) : ""; }
-function ownerKey(mode, id) { return id ? `${mode}:${id}` : ""; }
-function ownerQuery(mode, id) {
-  return (mode === "chat" ? "chat_id=" : "session_id=") + encodeURIComponent(id || "");
-}
-function isNativePreview(att) {
-  if (!att) return false;
-  const mime = (att.mime_type || "").toLowerCase();
-  const name = (att.filename || "").toLowerCase();
-  return mime.startsWith("image/") || mime.includes("pdf") || name.endsWith(".pdf");
-}
-
-/* ── Streaming SSE parser ────────────────────────────────────────── */
-async function* parseSSE(reader) {
-  const decoder = new TextDecoder();
-  let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split("\n");
-    buf = lines.pop() || "";
-    for (const line of lines) {
-      if (line.startsWith("data: ")) {
-        try { yield JSON.parse(line.slice(6)); } catch (e) { /* skip partial */ }
-      }
-    }
-  }
-}
-
-/* ── Message types reducer ───────────────────────────────────────── */
-function msgReducer(msgs, action) {
-  switch (action.type) {
-    case "set": return Array.isArray(action.msgs) ? action.msgs.filter(m => m && m.type) : [];
-    case "add": return action.msg ? [...msgs, action.msg] : msgs;
-    case "widen": { /* streaming: append to last assistant, or start a new one */
-      const next = [...msgs];
-      if (next.length && next[next.length - 1].type === "assistant") {
-        next[next.length - 1] = { ...next[next.length - 1], content: next[next.length - 1].content + (action.text||"") };
-      } else {
-        next.push({ type:"assistant", content: action.text||"" });
-      }
-      return next;
-    }
-    case "add-tool": {
-      const next = [...msgs];
-      // Drop an empty assistant placeholder when the LLM calls a tool with no
-      // preamble text (matches the backend, which stores no AssistantMessage
-      // for an empty turn).
-      if (next.length && next[next.length - 1].type === "assistant" && !(next[next.length - 1].content||"").trim()) {
-        next.pop();
-      }
-      next.push({ type:"tool_call", tool_call_id:action.tool_call_id, tool_name:action.tool_name, arguments:action.arguments });
-      return next;
-    }
-    case "add-result": return [...msgs, { type:"tool_result", tool_call_id:action.tool_call_id, tool_name:action.tool_name, result:action.result, is_error:!!action.is_error }];
-    case "add-image": return [...msgs, { type:"image", attachment_id:action.attachment_id, filename:action.filename, mime_type:action.mime_type }];
-    case "add-error": return [...msgs, { type:"error", content:action.content }];
-    case "add-cmd": return [...msgs, { type:"cmd", result:action.result }];
-    case "add-uploaded": return [...msgs, {
-      type:"uploaded",
-      filename:action.filename || (action.attachment && action.attachment.filename) || "",
-      attachment:action.attachment || null,
-    }];
-    default: return msgs;
-  }
-}
-
-function asCopyText(value) {
-  if (typeof value === "string") return value;
-  try { return JSON.stringify(value == null ? "" : value, null, 2); }
-  catch (e) { return String(value == null ? "" : value); }
-}
-
-function isLongToolText(text, threshold=320, lineThreshold=7) {
-  const value = asCopyText(text);
-  return value.length > threshold || value.split("\n").length > lineThreshold;
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { createRoot } from "react-dom/client";
+import { API, parseSSE, requestJson } from "./lib/api.js";
+import {
+  contextId, ownerKey, ownerQuery, selectedContextForMode, isNativePreview, short, fmtTime, fmtTaskTime,
+  WEEKDAYS, pad2, localDateInputValue, localTimeInputValue, isoWithLocalOffset,
+  localDateTimeToIso,
+} from "./lib/context.js";
+import { renderAssistantMarkdown, renderPreviewMarkdown } from "./lib/markdown.js";
+import {
+  asCopyText, isLongToolText,
+  groupToolRuns, toolGroupCopyText,
+} from "./lib/messages.js";
+import { resizeComposerTextarea } from "./lib/composer.js";
+import { DEFAULT_EFFORT, EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "./lib/models.js";
+import { useConversationState } from "./hooks/useConversationState.js";
+function Icon({ name, size=18 }) {
+  const common = {
+    className: `ui-icon ui-icon-${name}`,
+    width: size,
+    height: size,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.8",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true",
+  };
+  if (name === "plus") return <svg {...common}><path d="M12 5v14M5 12h14"/></svg>;
+  if (name === "settings") return <svg {...common}><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>;
+  if (name === "tasks") return <svg {...common}><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 1.5"/></svg>;
+  if (name === "menu") return <svg {...common}><path d="M5 7h14M5 12h14M5 17h14"/></svg>;
+  if (name === "paperclip") return <svg {...common}><path d="m9.5 12.5 5.1-5.1a3 3 0 0 1 4.2 4.2l-7.3 7.3a5 5 0 0 1-7.1-7.1l7.5-7.5"/><path d="m7.6 14.7 7.1-7.1"/></svg>;
+  if (name === "files") return <svg {...common}><path d="M8 7.5V5.8A1.8 1.8 0 0 1 9.8 4h7.4A1.8 1.8 0 0 1 19 5.8v9.4a1.8 1.8 0 0 1-1.8 1.8h-1.7"/><rect x="5" y="7" width="11" height="13" rx="2"/></svg>;
+  if (name === "send") return <svg {...common}><path d="M12 19V5M6.5 10.5 12 5l5.5 5.5"/></svg>;
+  if (name === "stop") return <svg {...common} fill="currentColor" stroke="none"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>;
+  if (name === "close") return <svg {...common}><path d="m7 7 10 10M17 7 7 17"/></svg>;
+  if (name === "check") return <svg {...common}><path d="m5 12 4.2 4.2L19 6.5"/></svg>;
+  if (name === "copy") return <svg {...common}><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6.8A1.8 1.8 0 0 0 14.2 5H6.8A1.8 1.8 0 0 0 5 6.8v7.4A1.8 1.8 0 0 0 6.8 16H8"/></svg>;
+  return null;
 }
 
 function CopyButton({ text }) {
@@ -100,7 +56,9 @@ function CopyButton({ text }) {
     setTimeout(() => setCopied(false), 1400);
   };
   return <button type="button" className={"copy-btn"+(copied?" copied":"")} onClick={copy}
-    title="Copy this message">{copied ? "Copied" : "Copy"}</button>;
+    title={copied ? "Copied" : "Copy"} aria-label={copied ? "Copied" : "Copy message"}>
+    <Icon name={copied ? "check" : "copy"} size={15}/>
+  </button>;
 }
 
 function StepFrame({ kind, copyText, children, streaming=false }) {
@@ -138,72 +96,6 @@ function ToolDisclosure({ kind, toolName, text, isError=false }) {
       <pre>{value}</pre>
     </details>
   );
-}
-
-function isToolMessage(msg) {
-  return msg && (msg.type === "tool_call" || msg.type === "tool_result");
-}
-
-function buildToolSteps(events) {
-  const steps = [];
-  const byId = new Map();
-  for (const ev of events) {
-    const id = ev.tool_call_id || "";
-    if (ev.type === "tool_call") {
-      const step = { id: id || `tool-${steps.length}`, call: ev, result: null };
-      steps.push(step);
-      if (id) byId.set(id, step);
-      continue;
-    }
-    let step = id ? byId.get(id) : null;
-    if (!step) step = steps.find(item => item.call && !item.result);
-    if (!step) {
-      step = { id: id || `result-${steps.length}`, call: null, result: ev };
-      steps.push(step);
-      if (id) byId.set(id, step);
-    } else {
-      step.result = ev;
-    }
-  }
-  return steps;
-}
-
-function groupToolRuns(messages) {
-  const out = [];
-  let buffer = [];
-  const flush = () => {
-    if (!buffer.length) return;
-    if (buffer.length >= 2) {
-      out.push({
-        type: "tool_group",
-        steps: buildToolSteps(buffer),
-        raw: buffer,
-      });
-    } else {
-      out.push(buffer[0]);
-    }
-    buffer = [];
-  };
-  for (const msg of messages) {
-    if (isToolMessage(msg)) {
-      buffer.push(msg);
-    } else {
-      flush();
-      out.push(msg);
-    }
-  }
-  flush();
-  return out;
-}
-
-function toolGroupCopyText(group) {
-  return JSON.stringify((group.steps||[]).map(step => ({
-    tool_name: (step.call && step.call.tool_name) || (step.result && step.result.tool_name) || "",
-    tool_call_id: (step.call && step.call.tool_call_id) || (step.result && step.result.tool_call_id) || "",
-    arguments: step.call ? step.call.arguments : null,
-    result: step.result ? step.result.result : null,
-    is_error: !!(step.result && step.result.is_error),
-  })), null, 2);
 }
 
 function ToolGroup({ group }) {
@@ -272,8 +164,7 @@ function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
   if (t === "assistant") return (
     <StepFrame kind="assistant" streaming={streaming} copyText={msg.content||""}>
       <div className="paper">
-        <div className="paper-meta">SJTUClaw · reply{streaming ? " · streaming" : ""}</div>
-        <div className="paper-body" dangerouslySetInnerHTML={{__html: marked.parse(msg.content||"")+(streaming?"<span class='streaming-cursor'></span>":"")}}/>
+        <div className="paper-body" dangerouslySetInnerHTML={{__html: renderAssistantMarkdown(msg.content||"", {streaming})+(streaming?"<span class='streaming-cursor'></span>":"")}}/>
       </div>
     </StepFrame>);
   if (t === "tool_call") {
@@ -326,61 +217,15 @@ function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
 
 function Pending() { return (<div className="step step-pending"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="pending">working<span className="dots"><span>.</span><span>.</span><span>.</span></span></div></div></div>); }
 
+const MemoizedStep = React.memo(Step);
+const MemoizedToolGroup = React.memo(ToolGroup);
+
 // Truncate text to at most `maxLines` lines, appending an ellipsis if cut.
 function truncateLines(text, maxLines) {
   if (!text) return "";
   const lines = String(text).split("\n");
   if (lines.length <= maxLines) return text;
   return lines.slice(0, maxLines).join("\n") + `\n… (${lines.length - maxLines} more lines)`;
-}
-
-function fmtTime(iso) {
-  if (!iso) return "";
-  try { const d = new Date(iso); return d.toLocaleString(undefined, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"}); }
-  catch (e) { return iso; }
-}
-
-function fmtTaskTime(iso) {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(undefined, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
-  } catch (e) { return iso; }
-}
-
-const WEEKDAYS = [
-  { value:"1", short:"Mon", long:"Monday" },
-  { value:"2", short:"Tue", long:"Tuesday" },
-  { value:"3", short:"Wed", long:"Wednesday" },
-  { value:"4", short:"Thu", long:"Thursday" },
-  { value:"5", short:"Fri", long:"Friday" },
-  { value:"6", short:"Sat", long:"Saturday" },
-  { value:"0", short:"Sun", long:"Sunday" },
-];
-
-function pad2(n) { return String(n).padStart(2, "0"); }
-
-function localDateInputValue(d) {
-  return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
-}
-
-function localTimeInputValue(d) {
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
-
-function isoWithLocalOffset(d) {
-  const offset = -d.getTimezoneOffset();
-  const sign = offset >= 0 ? "+" : "-";
-  const abs = Math.abs(offset);
-  return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:00${sign}${pad2(Math.floor(abs/60))}:${pad2(abs%60)}`;
-}
-
-function localDateTimeToIso(date, time) {
-  const value = new Date(`${date}T${time || "00:00"}:00`);
-  if (Number.isNaN(value.getTime())) return { error:"Choose a valid date and time." };
-  if (value.getTime() <= Date.now()) return { error:"One-shot tasks must be scheduled in the future." };
-  return { iso: isoWithLocalOffset(value) };
 }
 
 function defaultTaskDraft() {
@@ -561,25 +406,12 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint }) {
 function Hero({ onStart }) { return (
   <div className="empty session-empty">
     <section className="hero-copy session-hero-copy">
-      <div className="hero-mark"><span className="hero-mark-dot"></span>WORKSPACE READY · 01</div>
-      <h1 className="hero-thesis">Begin with <em>a clear outcome.</em></h1>
-      <p className="hero-sub">Open a workspace, describe what should change, and review every result in one focused session.</p>
+      <h1 className="hero-thesis">What are we <em>working on?</em></h1>
       <div className="session-hero-actions">
         <button className="hero-primary" onClick={onStart}>
-          <span>Start a Session</span>
+          <span>Choose a workspace</span>
           <span className="hero-primary-icon" aria-hidden="true">↗</span>
         </button>
-        <span className="session-hero-note">Workspace-bound · approval-aware</span>
-      </div>
-    </section>
-    <section className="session-signal" aria-label="Session readiness">
-      <div className="session-signal-core">
-        <div className="session-signal-index">01 / READY</div>
-        <div className="session-signal-orbit" aria-hidden="true">
-          <span></span><i></i>
-        </div>
-        <p>One workspace.<em>One objective.</em></p>
-        <div className="session-signal-status"><span></span>Awaiting direction</div>
       </div>
     </section>
   </div>);}
@@ -587,173 +419,218 @@ function Hero({ onStart }) { return (
 function ChatHero() { return (
   <div className="empty chat-empty">
     <section className="hero-copy chat-hero-copy">
-      <div className="hero-mark"><span className="hero-mark-dot"></span>PURE CONVERSATION · 02</div>
-      <h1 className="hero-thesis">Talk freely. Keep the <em>workspace closed.</em></h1>
-      <p className="hero-sub">Chat is a quiet conversation surface with attachments and Shuiyuan access. It cannot read project files, write to a workspace, or open a shell.</p>
-      <div className="hero-proof" aria-label="Chat boundaries">
-        <span>Persistent dialogue</span>
-        <span>Attachments</span>
-        <span>Shuiyuan</span>
-      </div>
-    </section>
-    <section className="chat-boundary" aria-label="Chat security boundary">
-      <div className="chat-boundary-index">CHAT / ZERO WORKSPACE</div>
-      <div className="chat-boundary-orbit" aria-hidden="true"><span></span><i></i><i></i></div>
-      <h2>Conversation without project authority.</h2>
-      <p>Upload context when you choose. Files outside this chat remain unavailable.</p>
-      <div className="chat-boundary-tags"><span>NO SHELL</span><span>NO FILE I/O</span><span>NO SKILLS</span></div>
+      <h1 className="hero-thesis">Ask anything.</h1>
     </section>
   </div>);}
 
-/* ── Settings: Models tab ─────────────────────────────────────────── */
-function ModelsTab() {
-  const [cfg, setCfg] = useState({default:"", models:{}});
+/* ── Settings: Providers tab ──────────────────────────────────────── */
+function ModelNameInput({value, onCommit}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(()=>setDraft(value),[value]);
+  const commit = () => {
+    const clean = draft.trim();
+    if (!clean) setDraft(value);
+    else if (onCommit(clean) === false) setDraft(value);
+  };
+  return <input className="mc-input mono" value={draft}
+    onChange={event=>setDraft(event.target.value)} onBlur={commit}
+    onKeyDown={event=>{
+      if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+      if (event.key === "Escape") { event.preventDefault(); setDraft(value); event.currentTarget.blur(); }
+    }}/>;
+}
+
+function ProvidersTab() {
+  const [cfg, setCfg] = useState(null);
+  const [draft, setDraft] = useState(null);
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState("");
-  const [drafts, setDrafts] = useState({});        // key -> {type,base_url,api_key,model,max_tokens}
-  const [reveal, setReveal] = useState({});         // key -> bool (show API key)
-  const [errors, setErrors] = useState({});         // key -> validation message
-  const [adding, setAdding] = useState(false);
-  const [nd, setNd] = useState({type:"anthropic", model:"", base_url:"", api_key:"", max_tokens:8192});
-  const [ndErr, setNdErr] = useState("");
-  const [ndReveal, setNdReveal] = useState(false);
+  const [reveal, setReveal] = useState({});
 
   const load = useCallback(async () => {
     try {
-      const c = await fetch(API+"/config/models").then(r=>r.json());
-      setCfg(c);
-      const d = {}; for (const [k,m] of Object.entries(c.models||{})) d[k] = {...m, max_tokens: m.max_tokens!=null ? m.max_tokens : 8192};
-      setDrafts(d);
+      const response = await fetch(API+"/config/models");
+      if (!response.ok) throw new Error("Couldn't load providers.");
+      const value = await response.json();
+      setCfg(value);
+      setDraft(JSON.parse(JSON.stringify(value)));
     } catch(e) { setFlash("Couldn't load models."); }
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const save = async (newCfg) => {
+  const save = async () => {
+    if (!draft) return;
+    const validationError = validateCatalogDraft(draft);
+    if (validationError) { setFlash(validationError); return; }
     setSaving(true);
     try {
-      await fetch(API+"/config/models", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(newCfg)});
-      setCfg(newCfg);
-      const d = {}; for (const [k,m] of Object.entries(newCfg.models||{})) d[k] = {...m};
-      setDrafts(d);
-      setFlash("Saved - models.json updated, active client rebuilt.");
+      const response = await fetch(API+"/config/models", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(draft)});
+      if (!response.ok) {
+        let detail = ""; try { detail = (await response.json()).detail || ""; } catch (_) {}
+        throw new Error(detail || "Provider configuration is invalid.");
+      }
+      const value = await response.json();
+      setCfg(value);
+      setDraft(JSON.parse(JSON.stringify(value)));
+      window.dispatchEvent(new Event("sjtuclaw-model-catalog-changed"));
+      setFlash("Saved. New runs now use the updated provider catalog.");
       setTimeout(()=>setFlash(""), 3500);
-    } catch(e) { setFlash("Save failed."); }
+    } catch(e) { setFlash(`Save failed: ${e.message || e}`); }
     setSaving(false);
   };
 
-  const draftOf = (k) => drafts[k] || {type:"openai", base_url:"", api_key:"", model:k, max_tokens:8192};
-  const isDirty = (k) => {
-    const o = cfg.models[k], d = drafts[k];
-    if (!o || !d) return false;
-    return o.type!==d.type || o.base_url!==(d.base_url||"") || o.api_key!==(d.api_key||"") || (o.max_tokens||8192)!==(d.max_tokens||8192) || k!==(d.model||"").trim();
-  };
-  const setField = (k, f, v) => setDrafts(s => ({...s, [k]: {...s[k], [f]: v}}));
-
-  const saveCard = (k) => {
-    const d = drafts[k]; if (!d) return;
-    const name = (d.model||"").trim();
-    if (!name) { setErrors(s=>({...s,[k]:"Model name is required."})); return; }
-    if (Object.keys(cfg.models).some(x => x!==k && x===name)) { setErrors(s=>({...s,[k]:"A model with this name already exists."})); return; }
-    setErrors(s=>({...s,[k]:""}));
-    const newModels = {};
-    for (const [ok,om] of Object.entries(cfg.models)) {
-      newModels[ok===k ? name : ok] = ok===k ? {type:d.type, base_url:d.base_url||"", api_key:d.api_key||"", model:name, max_tokens:(d.max_tokens||8192)} : om;
+  const updateProvider = (providerId, field, value) => setDraft(current => ({
+    ...current,
+    providers: {...current.providers, [providerId]: {...current.providers[providerId], [field]:value}},
+  }));
+  const updateModel = (providerId, modelId, field, value) => setDraft(current => {
+    const provider = current.providers[providerId];
+    return {...current, providers:{...current.providers, [providerId]:{
+      ...provider, models:{...provider.models, [modelId]:{...provider.models[modelId], [field]:value}},
+    }}};
+  });
+  const updateBudget = (providerId, modelId, effort, value) => setDraft(current => {
+    const provider = current.providers[providerId];
+    const model = provider.models[modelId];
+    return {...current, providers:{...current.providers, [providerId]:{
+      ...provider, models:{...provider.models, [modelId]:{
+        ...model, reasoning:{...model.reasoning, budgets:{...model.reasoning.budgets,[effort]:Math.max(1,Number(value)||1)}},
+      }},
+    }}};
+  });
+  const changeWireFormat = (providerId, modelId, wireFormat) => setDraft(current => {
+    const provider = current.providers[providerId];
+    const model = provider.models[modelId];
+    let reasoning = wireFormat === "none"
+      ? {...model.reasoning, wire_format:"none"}
+      : {...model.reasoning, wire_format:wireFormat};
+    if (wireFormat === "anthropic_thinking") {
+      const budgets = {...reasoning.budgets};
+      EFFORT_LEVELS.forEach(value=>{
+        if (!budgets[value]) budgets[value] = 2048;
+      });
+      reasoning = {...reasoning,budgets};
     }
-    save({default: cfg.default===k ? name : cfg.default, models:newModels});
+    return {...current, providers:{...current.providers,[providerId]:{
+      ...provider,models:{...provider.models,[modelId]:{...model,reasoning}},
+    }}};
+  });
+  const updateCapability = (providerId, modelId, field, value) => setDraft(current => {
+    const provider = current.providers[providerId];
+    const model = provider.models[modelId];
+    return {...current, providers:{...current.providers, [providerId]:{
+      ...provider, models:{...provider.models, [modelId]:{
+        ...model, capabilities:{...model.capabilities, [field]:value},
+      }},
+    }}};
+  });
+  const uniqueId = (base, items) => {
+    let index = 1; let candidate = base;
+    while (items[candidate]) candidate = `${base}-${++index}`;
+    return candidate;
   };
-  const revertCard = (k) => { setDrafts(s=>({...s,[k]:{...cfg.models[k]}})); setErrors(s=>({...s,[k]:""})); };
-  const setDefault = (k) => save({...cfg, default:k});
-  const deleteModel = (k) => {
-    const newModels = {...cfg.models}; delete newModels[k];
-    save({default: cfg.default===k ? (Object.keys(newModels)[0]||"") : cfg.default, models:newModels});
-  };
+  const newModel = () => ({
+    max_tokens:8192,
+    capabilities:{tools:true, vision:false},
+    reasoning:{wire_format:"none", budgets:{}},
+  });
+  const addProvider = () => setDraft(current => {
+    const providerId = uniqueId("new-provider", current.providers);
+    const modelId = "new-model";
+    return {...current, providers:{...current.providers, [providerId]:{
+      name:"New provider", protocol:"openai_chat", base_url:"https://api.example.com/v1",
+      api_key:"", models:{[modelId]:newModel()},
+    }}};
+  });
+  const addModel = providerId => setDraft(current => {
+    const provider = current.providers[providerId];
+    const modelId = uniqueId("new-model", provider.models);
+    return {...current, providers:{...current.providers, [providerId]:{
+      ...provider, models:{...provider.models, [modelId]:newModel()},
+    }}};
+  });
+  const deleteProvider = providerId => setDraft(current => {
+    if (Object.keys(current.providers).length <= 1) return current;
+    const providers = {...current.providers}; delete providers[providerId];
+    let nextDefault = current.default;
+    if (nextDefault.provider_id === providerId) {
+      const nextProviderId = Object.keys(providers)[0];
+      const nextModelId = Object.keys(providers[nextProviderId].models)[0];
+      nextDefault = {provider_id:nextProviderId, model_name:nextModelId};
+    }
+    return {...current, providers, default:nextDefault};
+  });
+  const deleteModel = (providerId, modelId) => setDraft(current => {
+    const provider = current.providers[providerId];
+    if (Object.keys(provider.models).length <= 1) return current;
+    const models = {...provider.models}; delete models[modelId];
+    let nextDefault = current.default;
+    if (nextDefault.provider_id === providerId && nextDefault.model_name === modelId) {
+      const nextModelId = Object.keys(models)[0];
+      nextDefault = {provider_id:providerId, model_name:nextModelId};
+    }
+    return {...current, providers:{...current.providers, [providerId]:{...provider, models}}, default:nextDefault};
+  });
+  const setDefault = (providerId, modelId) => setDraft(current => {
+    return {...current, default:{provider_id:providerId, model_name:modelId}};
+  });
+  const renameModel = (providerId, modelId, nextName) => setDraft(current => {
+    const clean = nextName.trim();
+    const provider = current.providers[providerId];
+    if (!clean || clean === modelId || provider.models[clean]) return current;
+    const models = {};
+    Object.entries(provider.models).forEach(([name, model]) => {
+      models[name === modelId ? clean : name] = model;
+    });
+    const nextDefault = current.default.provider_id === providerId && current.default.model_name === modelId
+      ? {...current.default, model_name:clean} : current.default;
+    return {...current, default:nextDefault, providers:{...current.providers,[providerId]:{...provider,models}}};
+  });
 
-  const addModel = () => {
-    const name = (nd.model||"").trim();
-    if (!name) { setNdErr("Model name is required."); return; }
-    if (Object.keys(cfg.models).includes(name)) { setNdErr("A model with this name already exists."); return; }
-    setNdErr("");
-    save({...cfg, models:{...cfg.models, [name]: {type:nd.type, base_url:nd.base_url||"", api_key:nd.api_key||"", model:name, max_tokens:(nd.max_tokens||8192)}}, default: cfg.default || name});
-    setNd({type:"anthropic", model:"", base_url:"", api_key:"", max_tokens:8192}); setAdding(false);
-  };
-  const cancelAdd = () => { setNd({type:"anthropic", model:"", base_url:"", api_key:"", max_tokens:8192}); setNdErr(""); setAdding(false); };
-
-  const seg = (active, onPick) => (["anthropic","openai"].map(p =>
-    <button key={p} className={"mc-seg-btn"+(active===p?" active":"")} onClick={()=>onPick(p)}>{p}</button>));
-
-  const renderFields = (d, k, onName, onType, onUrl, onKey, onMax, revealOn, toggleReveal, err) => (
-    <>
-      <div className="mc-card-head">
-        <span className={"mc-badge "+(d.type||"openai")}><span className="dot"></span>{d.type||"?"}</span>
-        <input className="mc-input mc-name" value={d.model||""} onChange={e=>onName(e.target.value)} placeholder="model name"/>
-        {k && (cfg.default===k
-          ? <span className="mc-pill">★ default</span>
-          : <button className="mc-icon-btn" onClick={()=>setDefault(k)}>Set default</button>)}
-        {k && <button className="mc-icon-btn danger" onClick={()=>deleteModel(k)}>Delete</button>}
-      </div>
-      <div className="mc-body">
-        <div className="mc-field"><label>Provider</label><div className="mc-seg">{seg(d.type||"openai", onType)}</div></div>
-        <div className="mc-field"><label>Base URL</label>
-          <input className="mc-input mono" value={d.base_url||""} onChange={e=>onUrl(e.target.value)} placeholder="https://api.example.com/v1"/></div>
-        <div className="mc-field"><label>API key</label>
-          <div className="mc-key-row">
-            <input className="mc-input mono" type={revealOn?"text":"password"} value={d.api_key||""} onChange={e=>onKey(e.target.value)} placeholder="sk-..."/>
-            <button className="mc-eye" onClick={toggleReveal} title={revealOn?"Hide":"Show"}>{revealOn?"🙈":"👁"}</button>
-          </div></div>
-        <div className="mc-field"><label>Max tokens</label>
-          <input className="mc-input mono" type="number" min="256" max="131072" step="256"
-            value={d.max_tokens||8192} onChange={e=>onMax(parseInt(e.target.value,10)||8192)}/></div>
-      </div>
-      {err && <div className="mc-error">{err}</div>}
-    </>
-  );
+  if (!draft) return <div className="settings-note">Loading provider catalog…</div>;
+  const dirty = JSON.stringify(cfg) !== JSON.stringify(draft);
+  const validationError = validateCatalogDraft(draft);
 
   return (
-    <div className="mc-list">
-      <div className="mc-head-label">
-        <span className="settings-section-label" style={{marginBottom:0}}>Connected models</span>
-        <span className="mc-count">{Object.keys(cfg.models).length}</span>
-      </div>
-
-      {Object.keys(cfg.models).length === 0 && !adding && (
-        <div className="mc-empty">
-          <div className="mc-empty-title">No models yet</div>
-          <div className="mc-empty-sub">Add a model to start running sessions.</div>
-          <button className="mc-add-btn" onClick={()=>setAdding(true)}>+ Add model</button>
-        </div>
-      )}
-
-      {Object.entries(cfg.models).map(([key,_]) => {
-        const d = draftOf(key); const dr = isDirty(key); const err = errors[key];
-        return (
-          <div key={key} className={"mc-card"+(cfg.default===key?" default":"")+(dr?" dirty":"")}>
-            {renderFields(d, key, v=>setField(key,"model",v), p=>setField(key,"type",p), v=>setField(key,"base_url",v), v=>setField(key,"api_key",v), v=>setField(key,"max_tokens",v), !!reveal[key], ()=>setReveal(s=>({...s,[key]:!s[key]})), err)}
-            {dr && (
-              <div className="mc-footer">
-                <button className="mc-icon-btn" onClick={()=>revertCard(key)}>Revert</button>
-                <button className="dialog-confirm" onClick={()=>saveCard(key)} disabled={saving}>Save changes</button>
-              </div>
-            )}
+    <div className="mc-list provider-catalog">
+      {Object.entries(draft.providers).map(([providerId, provider]) => (
+        <section className="provider-card" key={providerId}>
+          <div className="provider-card-head">
+            <div><strong>{provider.name || "Unnamed provider"}</strong></div>
+            <button className="mc-icon-btn danger" type="button" onClick={()=>deleteProvider(providerId)} disabled={Object.keys(draft.providers).length<=1}>Delete</button>
           </div>
-        );
-      })}
-
-      {adding && (
-        <div className="mc-card add">
-          {renderFields(nd, null, v=>setNd({...nd,model:v}), p=>setNd({...nd,type:p}), v=>setNd({...nd,base_url:v}), v=>setNd({...nd,api_key:v}), v=>setNd({...nd,max_tokens:v}), ndReveal, ()=>setNdReveal(v=>!v), ndErr)}
-          <div className="mc-footer">
-            <button className="mc-icon-btn" onClick={cancelAdd}>Cancel</button>
-            <button className="dialog-confirm" onClick={addModel} disabled={saving||!(nd.model||"").trim()}>Add model</button>
+          <div className="provider-fields">
+            <div className="mc-field"><label>Name</label><input className="mc-input" value={provider.name} onChange={e=>updateProvider(providerId,"name",e.target.value)}/></div>
+            <div className="mc-field"><label>Protocol</label><select className="mc-input" value={provider.protocol} onChange={e=>updateProvider(providerId,"protocol",e.target.value)}><option value="openai_chat">OpenAI Chat</option><option value="anthropic_messages">Anthropic Messages</option></select></div>
+            <div className="mc-field wide"><label>Base URL</label><input className="mc-input mono" value={provider.base_url} onChange={e=>updateProvider(providerId,"base_url",e.target.value)}/></div>
+            <div className="mc-field wide"><label>API key</label><div className="mc-key-row"><input className="mc-input mono" type={reveal[providerId]?"text":"password"} value={provider.api_key} onChange={e=>updateProvider(providerId,"api_key",e.target.value)}/><button className="mc-eye" type="button" onClick={()=>setReveal(current=>({...current,[providerId]:!current[providerId]}))}>{reveal[providerId]?"Hide":"Show"}</button></div></div>
           </div>
-        </div>
-      )}
-
-      {!adding && Object.keys(cfg.models).length > 0 && (
-        <button className="mc-add-btn" onClick={()=>setAdding(true)}>+ Add model</button>
-      )}
-
+          <div className="provider-models">
+            {Object.entries(provider.models).map(([modelId, model]) => {
+              const isDefault = draft.default.provider_id===providerId && draft.default.model_name===modelId;
+              return <div className={"provider-model"+(isDefault?" default":"")} key={modelId}>
+                <div className="provider-model-head"><div><strong>{modelId}</strong></div><div>{isDefault?<span className="mc-pill">Default</span>:<button className="mc-icon-btn" type="button" onClick={()=>setDefault(providerId,modelId)}>Set default</button>}<button className="mc-icon-btn danger" type="button" onClick={()=>deleteModel(providerId,modelId)} disabled={Object.keys(provider.models).length<=1}>Delete</button></div></div>
+                <div className="provider-model-grid">
+                  <div className="mc-field"><label>Model name</label><ModelNameInput value={modelId} onCommit={value=>{
+                    if (value !== modelId && provider.models[value]) return false;
+                    renameModel(providerId,modelId,value);
+                    return true;
+                  }}/></div>
+                  <div className="mc-field"><label>Max tokens</label><input className="mc-input mono" type="number" min="1" value={model.max_tokens} onChange={e=>updateModel(providerId,modelId,"max_tokens",Number(e.target.value)||1)}/></div>
+                  <div className="mc-field"><label>Reasoning format</label><select className="mc-input" value={model.reasoning.wire_format} onChange={e=>changeWireFormat(providerId,modelId,e.target.value)}><option value="none">None</option><option value="reasoning_effort">reasoning_effort</option><option value="openrouter_reasoning">OpenRouter reasoning</option><option value="anthropic_thinking">Anthropic thinking</option><option value="enable_thinking">enable_thinking</option></select></div>
+                  {model.reasoning.wire_format==="anthropic_thinking" && EFFORT_LEVELS.map(effort=><div className="mc-field" key={effort}><label>{effort} token budget</label><input className="mc-input mono" type="number" min="1" value={model.reasoning.budgets?.[effort]||1} onChange={e=>updateBudget(providerId,modelId,effort,e.target.value)}/></div>)}
+                </div>
+                <div className="provider-capabilities"><label><input type="checkbox" checked={!!model.capabilities.tools} onChange={e=>updateCapability(providerId,modelId,"tools",e.target.checked)}/> Tools</label><label><input type="checkbox" checked={!!model.capabilities.vision} onChange={e=>updateCapability(providerId,modelId,"vision",e.target.checked)}/> Vision</label></div>
+              </div>;
+            })}
+            <button className="mc-add-btn compact" type="button" onClick={()=>addModel(providerId)}>Add model</button>
+          </div>
+        </section>
+      ))}
+      <button className="mc-add-btn" type="button" onClick={addProvider}>Add provider</button>
       {flash && <div className="mc-flash">{flash}</div>}
-      <div className="settings-note" style={{marginTop:"6px"}}>Changes write to config/models.json and rebuild the active LLM client immediately - no restart needed.</div>
+      {validationError && <div className="mc-flash error">{validationError}</div>}
+      <div className="mc-footer provider-save"><button className="mc-icon-btn" type="button" disabled={!dirty||saving} onClick={()=>setDraft(JSON.parse(JSON.stringify(cfg)))}>Revert</button><button className="dialog-confirm" type="button" disabled={!dirty||saving||!!validationError} onClick={save}>{saving?"Saving…":"Save providers"}</button></div>
     </div>
   );
 }
@@ -849,7 +726,7 @@ function RuntimeTab() {
         setFlash("Save failed" + (detail ? ": " + detail : "")); setTimeout(()=>setFlash(""), 5000);
       } else {
         setVals(runtimeDraft(body));
-        setFlash("Saved — runtime.json updated (applied immediately)."); setTimeout(()=>setFlash(""), 3000);
+        setFlash("Saved and applied."); setTimeout(()=>setFlash(""), 3000);
       }
     } catch(e) { setFlash("Save failed"); } setSaving(false);
   };
@@ -858,7 +735,6 @@ function RuntimeTab() {
   };
   return (
     <div>
-      <div className="settings-section-label">Runtime (config/runtime.json)</div>
       <RuntimeNumberField label="Context Compaction Threshold" value={vals.context_compaction_threshold}
         onValueChange={value=>setNumber("context_compaction_threshold", value)} min="1"
         hint="Token count above which old turns are summarized."/>
@@ -897,14 +773,14 @@ function PersonalizeTab() {
   const save = async () => {
     setSaving(true);
     try { await fetch(API+"/config/personalize", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
-      setFlash("Saved — system_prompt.md & soul.md updated (applied immediately)."); setTimeout(()=>setFlash(""), 3500);
+      setFlash("Saved and applied."); setTimeout(()=>setFlash(""), 3500);
     } catch(e) { setFlash("Save failed"); } setSaving(false);
   };
   return (
     <div>
-      <div className="settings-section-label">System Prompt (config/system_prompt.md)</div>
+      <div className="settings-section-label">System prompt</div>
       <div className="settings-field"><textarea value={data.system_prompt} onChange={e=>setData({...data, system_prompt:e.target.value})}/></div>
-      <div className="settings-section-label" style={{marginTop:"14px"}}>Soul (config/soul.md)</div>
+      <div className="settings-section-label" style={{marginTop:"14px"}}>Soul</div>
       <div className="settings-field"><textarea value={data.soul} onChange={e=>setData({...data, soul:e.target.value})}/></div>
       <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving}>Save</button></div>
       {flash && <div className="settings-note" style={{color:"var(--petrol)"}}>{flash}</div>}
@@ -916,29 +792,49 @@ function PersonalizeTab() {
 // Fallback themes used when no config is injected (or config is null). Kept in
 // sync with DEFAULT_THEMES in app/webgui/UiConfig.py.
 const FALLBACK_THEMES = [
-  {id:"linen", tone:"light", name:"Linen", desc:"Warm editorial paper with oxblood accents.", swatches:["#f2ede3","#fffdf8","#9c4b35","#20211e"]},
-  {id:"gallery", tone:"light", name:"Gallery", desc:"Museum white, mineral grey, and quiet forest.", swatches:["#f3f4ef","#ffffff","#3f6558","#1c2420"]},
-  {id:"frost", tone:"light", name:"Frost", desc:"Cool daylight with precise cobalt details.", swatches:["#edf2f6","#fbfdff","#315f91","#172431"]},
-  {id:"nocturne", tone:"dark", name:"Nocturne", desc:"Deep ink, porcelain type, and mint signal.", swatches:["#090c0c","#121716","#a4e8cb","#ecf3ef"]},
-  {id:"aubergine", tone:"dark", name:"Aubergine", desc:"Plum-black atmosphere with orchid light.", swatches:["#130e16","#1d1621","#d7a9ea","#f4ecf5"]},
-  {id:"graphite", tone:"dark", name:"Graphite", desc:"Warm carbon with amber instrument light.", swatches:["#11110f","#1b1a17","#e8aa69","#f0ece4"]},
+  {id:"light", tone:"light", name:"Light", desc:"Quiet white canvas with neutral conversation surfaces.", swatches:["#ffffff","#f9f9f9","#10a37f","#0d0d0d"]},
+  {id:"dark", tone:"dark", name:"Dark", desc:"ChatGPT-inspired charcoal canvas with restrained contrast.", swatches:["#212121","#171717","#10a37f","#ececec"]},
+];
+const FALLBACK_ACCENTS = [
+  {id:"green", name:"Green", color:"#10a37f", desc:"ChatGPT-inspired calm green."},
+  {id:"blue", name:"Blue", color:"#60a5fa", desc:"A clear, readable blue."},
+  {id:"purple", name:"Purple", color:"#a78bfa", desc:"A focused, cool purple."},
+  {id:"orange", name:"Orange", color:"#f2994a", desc:"A warm, energetic orange."},
+  {id:"yellow", name:"Yellow", color:"#e2b857", desc:"A soft, readable yellow."},
+  {id:"rose", name:"Rose", color:"#ef8eb1", desc:"A soft rose highlight."},
 ];
 // The WebServer injects window.__UI_CONFIG__ per entry (config/webgui.json for
 // the desktop, config/webserver.json for the browser) so each can default to a
-// different theme. Falls back to FALLBACK_THEMES + nocturne when absent/null.
+// different theme. Preferences are persisted by the Gateway into that config
+// file. Falls back to FALLBACK_THEMES + dark when absent/null.
 const UI_CONFIG = (typeof window !== "undefined" && window.__UI_CONFIG__) || null;
-const THEMES = (UI_CONFIG && Array.isArray(UI_CONFIG.themes) && UI_CONFIG.themes.length)
-  ? UI_CONFIG.themes : FALLBACK_THEMES;
+const UI_ENTRY = (typeof window !== "undefined" && window.__UI_ENTRY__ === "webgui")
+  ? "webgui"
+  : "webserver";
+const CONFIG_THEMES = UI_CONFIG && Array.isArray(UI_CONFIG.themes) ? UI_CONFIG.themes : [];
+// Keep the public picker intentionally small even if an older local config
+// still contains the pre-UI-refresh theme catalogue.
+const THEMES = CONFIG_THEMES.filter(t => t && (t.id === "light" || t.id === "dark")).length
+  ? CONFIG_THEMES.filter(t => t && (t.id === "light" || t.id === "dark"))
+  : FALLBACK_THEMES;
+const CONFIG_ACCENTS = UI_CONFIG && Array.isArray(UI_CONFIG.accents) ? UI_CONFIG.accents : [];
+const ACCENTS = CONFIG_ACCENTS.filter(a => a && a.id && a.color).length
+  ? CONFIG_ACCENTS.filter(a => a && a.id && a.color)
+  : FALLBACK_ACCENTS;
 const DEFAULT_THEME = (() => {
-  const d = (UI_CONFIG && UI_CONFIG.default_theme) ? UI_CONFIG.default_theme : "nocturne";
-  return THEMES.some(t => t.id === d) ? d : "nocturne";
+  const d = (UI_CONFIG && UI_CONFIG.default_theme) ? UI_CONFIG.default_theme : "dark";
+  return THEMES.some(t => t.id === d) ? d : "dark";
+})();
+const DEFAULT_ACCENT = (() => {
+  const d = (UI_CONFIG && UI_CONFIG.default_accent) ? UI_CONFIG.default_accent : "green";
+  return ACCENTS.some(a => a.id === d) ? d : "green";
 })();
 
 const LEGACY_THEME_MAP = {
-  dark:"nocturne", light:"linen", "dark-plus":"graphite", monokai:"graphite",
-  "one-dark":"nocturne", dracula:"aubergine", "tokyo-night":"aubergine",
-  "github-dark":"nocturne", nord:"nocturne", "solarized-dark":"nocturne",
-  catppuccin:"aubergine",
+  nocturne:"dark", aubergine:"dark", graphite:"dark", "dark-plus":"dark",
+  monokai:"dark", "one-dark":"dark", dracula:"dark", "tokyo-night":"dark",
+  "github-dark":"dark", nord:"dark", "solarized-dark":"dark", catppuccin:"dark",
+  linen:"light", gallery:"light", frost:"light",
 };
 function normalizeTheme(value, themes) {
   const list = themes || THEMES;
@@ -946,25 +842,37 @@ function normalizeTheme(value, themes) {
   return list.some(t => t.id === mapped) ? mapped : DEFAULT_THEME;
 }
 
-function UITab({theme, setTheme}) {
+function normalizeAccent(value, accents) {
+  const list = accents || ACCENTS;
+  return list.some(a => a.id === value) ? value : DEFAULT_ACCENT;
+}
+
+function UITab({theme, setTheme, accent, setAccent}) {
   return (
     <div>
-      {["light", "dark"].map(tone => (
-        <section className="theme-group" key={tone}>
-          <div className="settings-section-label">{tone === "light" ? "Light studios" : "Dark studios"}</div>
-          <div className="theme-grid">
-            {THEMES.filter(t => t.tone === tone).map(t => (
-              <button key={t.id} type="button" aria-pressed={theme===t.id}
-                className={"theme-card" + (theme===t.id?" active":"")} onClick={()=>setTheme(t.id)}>
-                <span className="theme-swatch">{t.swatches.map((c,i)=><i key={i} style={{background:c}}></i>)}</span>
-                <span className="tname">{t.name}<small>{theme===t.id ? "Selected" : tone}</small></span>
-                <span className="tdesc">{t.desc}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      ))}
-      <div className="settings-note theme-note">Your selection is stored in this browser and applied instantly.</div>
+      <div className="settings-section-label">Theme</div>
+      <div className="theme-grid theme-mode-grid">
+        {THEMES.filter(t => t.id === "light" || t.id === "dark").map(t => (
+          <button key={t.id} type="button" aria-pressed={theme===t.id}
+            className={"theme-card" + (theme===t.id?" active":"")} onClick={()=>setTheme(t.id)}>
+            <span className="theme-swatch">{t.swatches.map((c,i)=><i key={i} style={{background:c}}></i>)}</span>
+            <span className="tname">{t.name}</span>
+            <span className="choice-check" aria-hidden="true">{theme===t.id ? "✓" : ""}</span>
+          </button>
+        ))}
+      </div>
+      <div className="settings-section-label accent-label">Accent</div>
+      <div className="accent-grid">
+        {ACCENTS.map(a => (
+          <button key={a.id} type="button" aria-pressed={accent===a.id}
+            className={"accent-card" + (accent===a.id ? " active" : "")}
+            onClick={() => setAccent(a.id)}>
+            <span className="accent-dot" style={{background:a.color}}></span>
+            <span className="accent-copy"><strong>{a.name}</strong></span>
+            <span className="choice-check" aria-hidden="true">{accent===a.id ? "✓" : ""}</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -981,51 +889,58 @@ function ParsedPreview({ att, ownerId, ownerType }) {
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setError(""); setManifest(null); setPageData(null); setPage(1);
     (async () => {
       try {
-        let m = await fetch(base + "/preview?" + q).then(r => r.json());
+        let m = await requestJson(base + "/preview?" + q, {signal: controller.signal});
         if (m.status === "pending") {
-          await fetch(base + "/preview/prepare?" + q, {method: "POST"}).then(r => r.json());
+          await requestJson(base + "/preview/prepare?" + q, {method: "POST", signal: controller.signal});
         }
         let tries = 0;
         while (m.status === "pending" || m.status === "parsing") {
           if (cancelled) return;
           await new Promise(r => setTimeout(r, 700));
-          m = await fetch(base + "/preview?" + q).then(r => r.json());
+          if (cancelled) return;
+          m = await requestJson(base + "/preview?" + q, {signal: controller.signal});
           if (++tries > 60) { setError("解析超时"); return; }
         }
         if (cancelled) return;
         if (m.status === "error") { setError(m.error || "解析失败"); return; }
         setManifest(m);
-      } catch (e) { setError("加载预览失败: " + e); }
+      } catch (e) {
+        if (!cancelled && e?.name !== "AbortError") setError("加载预览失败: " + e.message);
+      }
     })();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [att.attachment_id, ownerId, ownerType]);
 
   useEffect(() => {
     if (!manifest || page < 1 || page > (manifest.page_count || 0)) { setPageData(null); return; }
-    fetch(base + "/preview/pages/" + page + "?" + q).then(r => r.json())
-      .then(d => setPageData(d)).catch(() => setPageData(null));
+    const controller = new AbortController();
+    requestJson(base + "/preview/pages/" + page + "?" + q, {signal: controller.signal})
+      .then(d => setPageData(d))
+      .catch(e => { if (e?.name !== "AbortError") setPageData(null); });
+    return () => controller.abort();
   }, [manifest, page, att.attachment_id, ownerId, ownerType]);
 
-  if (error) return <div style={{color:"#d44", padding:"16px"}}>{error}</div>;
-  if (!manifest) return <div style={{padding:"24px", color:"#888"}}>解析中…（扫描件多模态 OCR 可能需要一些时间）</div>;
+  if (error) return <div className="preview-error" role="alert">{error}</div>;
+  if (!manifest) return <div className="preview-loading" role="status">解析中…（扫描件多模态 OCR 可能需要一些时间）</div>;
   return (
-    <div style={{textAlign:"left"}}>
+    <div className="parsed-preview">
       {manifest.warnings && manifest.warnings.length > 0 && (
-        <div style={{background:"rgba(255,180,0,.12)", padding:"6px 10px", fontSize:"12px", marginBottom:"8px", borderRadius:"4px"}}>
+        <div className="preview-warning-list">
           {manifest.warnings.map((w,i) => <div key={i}>⚠ {w}</div>)}
         </div>
       )}
       {(manifest.page_count || 0) > 1 && (
-        <div style={{display:"flex", alignItems:"center", gap:"12px", justifyContent:"center", marginBottom:"8px"}}>
-          <button onClick={() => setPage(Math.max(1, page-1))} disabled={page<=1} style={{cursor:"pointer"}}>‹</button>
+        <div className="preview-pagination" aria-label="Preview pages">
+          <button className="preview-page-button" aria-label="Previous page" onClick={() => setPage(Math.max(1, page-1))} disabled={page<=1}>‹</button>
           <span>{page} / {manifest.page_count}</span>
-          <button onClick={() => setPage(Math.min(manifest.page_count, page+1))} disabled={page>=manifest.page_count} style={{cursor:"pointer"}}>›</button>
+          <button className="preview-page-button" aria-label="Next page" onClick={() => setPage(Math.min(manifest.page_count, page+1))} disabled={page>=manifest.page_count}>›</button>
         </div>
       )}
-      <div className="paper-body" style={{maxHeight:"70vh", overflow:"auto"}} dangerouslySetInnerHTML={{__html: marked.parse((pageData && pageData.markdown) || "(空)")}}/>
+      <div className="paper-body preview-markdown" dangerouslySetInnerHTML={{__html: renderPreviewMarkdown((pageData && pageData.markdown) || "(空)")}}/>
     </div>
   );
 }
@@ -1079,34 +994,64 @@ function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect
   );
 }
 
-function SettingsDialog({ onClose, theme, setTheme }) {
-  const [tab, setTab] = useState("models");
+function useDialogLifecycle(onClose, initialFocusRef) {
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+  useEffect(() => {
+    const previouslyFocused = document.activeElement;
+    initialFocusRef.current?.focus();
+    const onKeyDown = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (previouslyFocused && typeof previouslyFocused.focus === "function") previouslyFocused.focus();
+    };
+  }, [initialFocusRef]);
+}
+
+function SettingsDialog({ onClose, theme, setTheme, accent, setAccent }) {
+  const [tab, setTab] = useState("ui");
+  const closeRef = useRef(null);
+  useDialogLifecycle(onClose, closeRef);
   const tabs = [
-    {id:"models", num:"01", label:"Models"},
-    {id:"runtime", num:"02", label:"Runtime"},
-    {id:"personalize", num:"03", label:"Personalize"},
-    {id:"ui", num:"04", label:"UI"},
+    {id:"ui", label:"Appearance"},
+    {id:"providers", label:"Providers"},
+    {id:"runtime", label:"Runtime"},
+    {id:"personalize", label:"Personalization"},
   ];
+  const activeTab = tabs.find(t => t.id === tab) || tabs[0];
   return (
     <div className="overlay settings-overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
-      <div className="settings-dialog">
+      <div className="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="settings-head">
-          <div className="title">Settings</div>
-          <button className="close" onClick={onClose}>×</button>
+          <div className="title" id="settings-title">Settings</div>
+          <button ref={closeRef} className="close" onClick={onClose} aria-label="Close settings"><Icon name="close"/></button>
         </div>
         <div className="settings-body">
-          <div className="settings-tabs">
+          <nav className="settings-tabs" role="tablist" aria-label="Settings sections">
             {tabs.map(t => (
-              <button key={t.id} className={"settings-tab" + (tab===t.id?" active":"")} onClick={()=>setTab(t.id)}>
-                <span className="tab-num">{t.num}</span>{t.label}
+              <button key={t.id} type="button" role="tab" aria-selected={tab===t.id}
+                aria-controls={`settings-panel-${t.id}`} id={`settings-tab-${t.id}`}
+                className={"settings-tab" + (tab===t.id?" active":"")} onClick={()=>setTab(t.id)}>
+                {t.label}
               </button>
             ))}
-          </div>
-          <div className="settings-content">
-            {tab==="models" && <ModelsTab/>}
+          </nav>
+          <div className="settings-content" role="tabpanel" id={`settings-panel-${tab}`} aria-labelledby={`settings-tab-${tab}`}>
+            <header className="settings-pane-head">
+              <h2>{activeTab.label}</h2>
+            </header>
+            {tab==="providers" && <ProvidersTab/>}
             {tab==="runtime" && <RuntimeTab/>}
             {tab==="personalize" && <PersonalizeTab/>}
-            {tab==="ui" && <UITab theme={theme} setTheme={setTheme}/>}
+            {tab==="ui" && (
+              <UITab theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent}/>
+            )}
           </div>
         </div>
       </div>
@@ -1118,11 +1063,11 @@ function RenameDialog({ item, mode, onRename, onClose }) {
   const [name, setName] = useState(item ? item.title : "");
   const ownerId = contextId(item, mode);
   const ref = useRef(null);
-  useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+  useDialogLifecycle(onClose, ref);
   return (
     <div className="overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
-      <div className="dialog">
-        <div className="dialog-title">Rename {mode === "chat" ? "Chat" : "Session"}</div>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="rename-dialog-title">
+        <div className="dialog-title" id="rename-dialog-title">Rename {mode === "chat" ? "Chat" : "Session"}</div>
         <input ref={ref} value={name} onChange={e => setName(e.target.value)}
                onKeyDown={e => { if (e.key==="Enter" && name.trim()) { onRename(ownerId, name.trim()); onClose(); } }} />
         <div className="dialog-row">
@@ -1137,7 +1082,8 @@ function NewChatDialog({ onCreate, onClose }) {
   const [name, setName] = useState("New Chat");
   const [creating, setCreating] = useState(false);
   const ref = useRef(null);
-  useEffect(() => { if (ref.current) { ref.current.focus(); ref.current.select(); } }, []);
+  useDialogLifecycle(onClose, ref);
+  useEffect(() => { ref.current?.select(); }, []);
   const create = async () => {
     if (!name.trim() || creating) return;
     setCreating(true);
@@ -1146,10 +1092,8 @@ function NewChatDialog({ onCreate, onClose }) {
   };
   return (
     <div className="overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
-      <div className="dialog chat-dialog">
-        <div className="chat-dialog-kicker">ZERO WORKSPACE</div>
-        <div className="dialog-title">Start a Chat</div>
-        <p className="chat-dialog-copy">A persistent conversation with attachments and Shuiyuan access only.</p>
+      <div className="dialog chat-dialog" role="dialog" aria-modal="true" aria-labelledby="new-chat-dialog-title">
+        <div className="dialog-title" id="new-chat-dialog-title">Start a Chat</div>
         <input ref={ref} value={name} onChange={e => setName(e.target.value)}
           onKeyDown={e => { if (e.key==="Enter") create(); }} />
         <div className="dialog-row">
@@ -1174,8 +1118,11 @@ function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) 
   const inputRef = useRef(null);
   const popupRef = useRef(null);
   const compTimer = useRef(null);
-  useEffect(() => { if (inputRef.current) inputRef.current.focus(); }, []);
+  useDialogLifecycle(onClose, inputRef);
   useEffect(() => { if (initialPath) validate(initialPath); /* mount only */ }, []);
+  useEffect(() => () => {
+    if (compTimer.current) clearTimeout(compTimer.current);
+  }, []);
 
   /* Close popup on outside click */
   useEffect(() => {
@@ -1235,8 +1182,8 @@ function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) 
 
   return (
     <div className="overlay" onClick={e=>{if(e.target===e.currentTarget) onClose();}}>
-      <div className="dialog ws-dialog">
-        <div className="dialog-title">Select Workspace</div>
+      <div className="dialog ws-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-dialog-title">
+        <div className="dialog-title" id="workspace-dialog-title">Select Workspace</div>
         <div className="ws-thesis">Where does this session live?</div>
         <div className="settings-field" style={{position:"relative"}}>
           <label>Workspace directory — absolute path</label>
@@ -1291,9 +1238,10 @@ function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) 
 function CommandPopup({items, selected, onSelect, popupRef}) {
   if (!items || items.length === 0) return null;
   return (
-    <div className="cmd-popup" ref={popupRef}>
+    <div className="cmd-popup" ref={popupRef} role="listbox" aria-label="Commands">
       {items.map((it, i) => (
-        <div key={i} className={"cmd-item"+(i===selected?" active":"")} onClick={()=>onSelect(i)}>
+        <div key={i} className={"cmd-item"+(i===selected?" active":"")} role="option"
+          aria-selected={i===selected} onClick={()=>onSelect(i)}>
           <span className="cmd-label">{it.label}</span>
           {it.detail ? <span className="cmd-detail">{it.detail}</span> : null}
         </div>
@@ -1302,35 +1250,229 @@ function CommandPopup({items, selected, onSelect, popupRef}) {
   );
 }
 
+const PERMISSION_MODES = [
+  {value: "ask", label: "ask", hint: "Approve each tool call"},
+  {value: "accept_edits", label: "accept edits", hint: "Auto-accept file edits"},
+  {value: "plan", label: "plan", hint: "Plan before changing files"},
+  {value: "full", label: "full", hint: "Allow all available tools"},
+];
+
+/* Native <select> popups cannot be consistently rounded or positioned above
+ * the composer across browsers. Keep this small list custom so it follows
+ * the same surface, radius, and focus language as the rest of the UI. */
+function PermissionPicker({value, onChange, disabled}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
+  const triggerRef = useRef(null);
+  const optionRefs = useRef([]);
+  const selected = PERMISSION_MODES.find(item => item.value === value) || PERMISSION_MODES[0];
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const selectedIndex = Math.max(0, PERMISSION_MODES.findIndex(item => item.value === selected.value));
+    const focusFrame = requestAnimationFrame(() => optionRefs.current[selectedIndex]?.focus());
+    const onPointerDown = event => {
+      if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false);
+    };
+    const onKeyDown = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      const currentIndex = optionRefs.current.findIndex(node => node === document.activeElement);
+      let nextIndex = currentIndex;
+      if (event.key === "ArrowDown") nextIndex = Math.min(PERMISSION_MODES.length - 1, Math.max(0, currentIndex + 1));
+      else if (event.key === "ArrowUp") nextIndex = Math.max(0, currentIndex < 0 ? selectedIndex : currentIndex - 1);
+      else if (event.key === "Home") nextIndex = 0;
+      else if (event.key === "End") nextIndex = PERMISSION_MODES.length - 1;
+      else return;
+      event.preventDefault();
+      optionRefs.current[nextIndex]?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, selected.value]);
+
+  const toggle = () => {
+    if (!disabled) setOpen(current => !current);
+  };
+  const choose = next => {
+    setOpen(false);
+    onChange(next);
+    triggerRef.current?.focus();
+  };
+
+  return (
+    <div className="permission-picker" ref={rootRef}>
+      <button ref={triggerRef} type="button"
+        className="perm-mode perm-mode-trigger"
+        aria-haspopup="listbox" aria-expanded={open}
+        aria-controls="permission-mode-listbox"
+        disabled={disabled} onClick={toggle}
+        onKeyDown={event => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            if (!disabled) setOpen(true);
+          }
+        }}
+        title="Permission mode: how write/shell tools are approved">
+        <span>{selected.label}</span>
+      </button>
+      {open && (
+        <div className="perm-mode-menu" id="permission-mode-listbox" role="listbox" aria-label="Permission mode">
+          {PERMISSION_MODES.map((item, index) => (
+            <button key={item.value} ref={node => { optionRefs.current[index] = node; }} type="button" role="option"
+              aria-selected={item.value === selected.value}
+              className={"perm-mode-option" + (item.value === selected.value ? " active" : "")}
+              onClick={() => choose(item.value)}>
+              <span className="perm-mode-option-copy">
+                <strong>{item.label}</strong>
+                <small>{item.hint}</small>
+              </span>
+              {item.value === selected.value && <Icon name="check" size={15}/>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ComposerChoicePicker({id, label, title, options, value, onChange, disabled, footer=null}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
+  const triggerRef = useRef(null);
+  const optionRefs = useRef([]);
+  const selectedIndex = Math.max(0, options.findIndex(option => option.value === value));
+
+  useEffect(() => {
+    if (!open) return undefined;
+    optionRefs.current = optionRefs.current.slice(0, options.length);
+    const frame = requestAnimationFrame(() => optionRefs.current[selectedIndex]?.focus());
+    const onPointerDown = event => {
+      if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false);
+    };
+    const onKeyDown = event => {
+      if (event.key === "Escape") {
+        event.preventDefault(); setOpen(false); triggerRef.current?.focus(); return;
+      }
+      const current = optionRefs.current.findIndex(node => node === document.activeElement);
+      let next = current;
+      if (event.key === "ArrowDown") next = Math.min(options.length - 1, Math.max(0, current + 1));
+      else if (event.key === "ArrowUp") next = Math.max(0, current < 0 ? selectedIndex : current - 1);
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = options.length - 1;
+      else return;
+      event.preventDefault(); optionRefs.current[next]?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, options, selectedIndex]);
+
+  const choose = option => {
+    setOpen(false); onChange(option); triggerRef.current?.focus();
+  };
+  return <div className="composer-choice-picker" ref={rootRef}>
+    <button ref={triggerRef} className="composer-choice-trigger" type="button"
+      disabled={disabled || options.length===0} title={title}
+      aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-listbox`}
+      onClick={()=>!disabled&&setOpen(current=>!current)}
+      onKeyDown={event=>{
+        if (event.key==="ArrowDown"||event.key==="ArrowUp") {
+          event.preventDefault(); if (!disabled) setOpen(true);
+        }
+      }}>
+      <span>{label}</span><span className="composer-choice-chevron" aria-hidden="true">⌄</span>
+    </button>
+    {open && <div className="composer-choice-menu" id={`${id}-listbox`} role="listbox" aria-label={title}>
+      {options.map((option,index)=><React.Fragment key={option.value}>
+        {option.group && option.groupStart && <div className="composer-choice-group" role="presentation">{option.group}</div>}
+        <button ref={node=>{optionRefs.current[index]=node;}} type="button" role="option"
+          aria-selected={option.value===value}
+          className={"composer-choice-option"+(option.value===value?" active":"")}
+          onClick={()=>choose(option)}>
+          <span><strong>{option.label}</strong>{option.hint&&<small>{option.hint}</small>}</span>
+          {option.value===value&&<Icon name="check" size={15}/>}
+        </button>
+      </React.Fragment>)}
+      {footer}
+    </div>}
+  </div>;
+}
+
+function ModelPicker({catalog, selection, onChange, disabled}) {
+  const entries = useMemo(()=>modelEntries(catalog),[catalog]);
+  const seen = new Set();
+  const options = entries.map(entry=>{
+    const group = entry.provider.name || entry.providerId;
+    const groupStart = !seen.has(entry.providerId); seen.add(entry.providerId);
+    return {value:`${entry.providerId}/${entry.modelName}`, label:entry.modelName,
+      group, groupStart, entry};
+  });
+  const effort = EFFORT_LEVELS.includes(selection?.effort) ? selection.effort : DEFAULT_EFFORT;
+  const effortIndex = EFFORT_LEVELS.indexOf(effort);
+  const value = selection ? `${selection.provider_id}/${selection.model_name}` : "";
+  return <ComposerChoicePicker id="composer-model" value={value}
+    label={`${modelLabel(catalog,selection)} · ${effort === "xhigh" ? "x-high" : effort}`}
+    title="Model and reasoning effort" options={options} disabled={disabled}
+    onChange={option=>onChange(selectionForModel(option.entry,effort))}
+    footer={<div className="model-effort-control">
+      <div className="model-effort-head"><span>Effort</span><strong>{effort === "xhigh" ? "x-high" : effort}</strong></div>
+      <input type="range" min="0" max={EFFORT_LEVELS.length-1} step="1" value={effortIndex}
+        aria-label="Reasoning effort" disabled={disabled || !selection}
+        onChange={event=>onChange({...selection,effort:EFFORT_LEVELS[Number(event.target.value)]})}/>
+      <div className="model-effort-labels" aria-hidden="true">
+        {EFFORT_LEVELS.map(value=><span key={value}>{value === "xhigh" ? "x-high" : value}</span>)}
+      </div>
+    </div>}/>;
+}
+
 /* ── App ──────────────────────────────────────────────────────────── */
 function App() {
-  const [mode, setModeState] = useState(() => localStorage.getItem("sjtuclaw-context-mode") === "chat" ? "chat" : "session");
+  // Chat is the neutral entry point; switching to Session is an explicit action
+  // from the centered mode control rather than a persisted startup context.
+  const [mode, setModeState] = useState("chat");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sessions, setSessions] = useState([]);
   const [chats, setChats] = useState([]);
   const [currentByMode, setCurrentByMode] = useState({session:"", chat:""});
   const currentId = currentByMode[mode] || "";
   const currentKey = ownerKey(mode, currentId);
-  const [runsByOwner, setRunsByOwner] = useState({});
-  const currentRun = runsByOwner[currentKey] || null;
+  const {
+    messages, dispatchMsg, runsByOwner, setRunsByOwner, currentRun,
+    currentKeyRef, streamAbortRef, setOwnerRun, clearOwnerRun,
+  } = useConversationState(currentKey);
   const pendingApproval = currentRun?.pendingApproval || null;
   const loading = !!currentRun;
   const streaming = currentRun?.status === "streaming";
-  const [messages, dispatchMsg] = useReducer(msgReducer, []);
   // Textarea is UNCONTROLLED: React must not own its value, otherwise during
   // IME composition a streaming/upload re-render triggers updateWrapper to
   // reset node.value back to stale state, killing the fcitx5 candidate.
   const [hasText, setHasText] = useState(false);
   const taRef = useRef(null);
   const [attachments, setAttachments] = useState([]);
+  const [stagedAttachments, setStagedAttachments] = useState([]);
   const [toast, setToast] = useState("");
   const [rejecting, setRejecting] = useState(false); // reject form expanded?
   const [rejectDraft, setRejectDraft] = useState(""); // user's reject reason
   const [permMode, setPermMode] = useState("ask"); // permission mode (Phase 2)
+  const [modelCatalog, setModelCatalog] = useState(null);
+  const [modelSelection, setModelSelection] = useState(null);
   const [notice, setNotice] = useState(""); // positive transient toast (auto-approved, rule added)
   const [permTimeout, setPermTimeout] = useState(300); // approval timeout (s), from /permissions (Phase 3)
   const [approvalCountdown, setApprovalCountdown] = useState(0); // live countdown for the pending banner
-  const [showHistory, setShowHistory] = useState(false); // approval history panel (Phase 3)
-  const [history, setHistory] = useState([]); // approvals from GET /approvals
   const [showTasks, setShowTasks] = useState(false); // scheduler task panel
   const [tasks, setTasks] = useState([]);
   const [taskDraft, setTaskDraft] = useState(defaultTaskDraft);
@@ -1341,46 +1483,68 @@ function App() {
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [previewAtt, setPreviewAtt] = useState(null);
-  const [theme, setThemeState] = useState(() => normalizeTheme(localStorage.getItem("sjtuclaw-theme")));
+  const [theme, setThemeState] = useState(() => normalizeTheme(UI_CONFIG && UI_CONFIG.default_theme));
+  const [accent, setAccentState] = useState(() => normalizeAccent(UI_CONFIG && UI_CONFIG.default_accent));
   const [dropActive, setDropActive] = useState(false);
   const [uploading, setUploading] = useState(0); // 0=done, 0-100=percent
+  // The workspace stage owns the page scrollbar; keeping the ref on that
+  // viewport preserves auto-scroll while leaving the message column centered.
   const convRef = useRef(null);
   const composingRef = useRef(false);
+  const refreshAbortRef = useRef(null);
+  const creatingChatRef = useRef(false);
+  const creatingChatPromiseRef = useRef(null);
   const menuRef = useRef(null);
   const dropCounter = useRef(0);
   const taskStatusRef = useRef({});
   const taskRefreshPendingRef = useRef(false);
-  const currentKeyRef = useRef(currentKey);
+  const uiRevisionRef = useRef(Number(UI_CONFIG && UI_CONFIG.revision) || 0);
+  const uiSaveChainRef = useRef(Promise.resolve());
   const [cmd, setCmd] = useState({open:false, items:[], replaceFrom:0, selected:0});
   const [wsInit, setWsInit] = useState(null); // {path, name} prefill for the WorkspaceDialog
   const cmdTimer = useRef(null);
   const cmdPopupRef = useRef(null);
   const dispatchingRef = useRef(false); // re-entry guard for slash dispatch (across the async boundary)
 
+  const activeItems = useMemo(() => mode === "chat" ? chats : sessions, [mode, chats, sessions]);
+  const validMessages = useMemo(
+    () => messages.filter(m => m && m.type),
+    [messages],
+  );
+  const renderedMessages = useMemo(
+    () => groupToolRuns(validMessages),
+    [validMessages],
+  );
+  const previewableAttachments = useMemo(
+    () => attachments.filter(isNativePreview),
+    [attachments],
+  );
+  const selectedModel = useMemo(
+    () => findModel(modelCatalog, modelSelection),
+    [modelCatalog, modelSelection],
+  );
+  const modelReady = !!selectedModel;
+  const schedulePreview = useMemo(() => taskPreview(taskDraft), [taskDraft]);
+
+  const setComposerValue = useCallback((value) => {
+    const next = String(value || "");
+    if (taRef.current) {
+      taRef.current.value = next;
+      resizeComposerTextarea(taRef.current, mode);
+    }
+    setHasText(next.trim().length > 0);
+  }, [mode]);
+
   useEffect(() => { loadSessions(); loadChats(); loadPermissions(); }, []);
-  // On first load, auto-select the most recently updated session so the
-  // previous conversation history is shown (and scrolled to the end).
   useEffect(() => {
-    const items = mode === "chat" ? chats : sessions;
-    if (currentId || items.length === 0) return;
-    const last = items.slice().sort(
-      (a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")),
-    )[0];
-    const id = contextId(last, mode);
-    if (id) switchContext(id, mode);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions, chats, currentId, mode]);
-  // Apply theme on mount + persist to localStorage
-  const setTheme = useCallback((t) => {
-    const next = normalizeTheme(t);
-    setThemeState(next);
-    localStorage.setItem("sjtuclaw-theme", next);
-    document.documentElement.setAttribute("data-theme", next);
-  }, []);
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    document.documentElement.style.colorScheme = THEMES.find(t => t.id === theme)?.tone || "dark";
-  }, [theme]);
+    const syncHeight = () => resizeComposerTextarea(taRef.current, mode);
+    const frame = requestAnimationFrame(syncHeight);
+    window.addEventListener("resize", syncHeight);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", syncHeight);
+    };
+  }, [mode, currentId]);
   useEffect(() => {
     const el = convRef.current;
     if (!el) return;
@@ -1399,29 +1563,20 @@ function App() {
     document.addEventListener("mousedown", h);
     return () => document.removeEventListener("mousedown", h);
   }, [ctxMenu]);
+  useEffect(() => {
+    if (!showTasks) return undefined;
+    const onKeyDown = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setShowTasks(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [showTasks]);
 
   const flash = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(""), 4500); }, []);
   const showNotice = useCallback((msg) => { setNotice(msg); setTimeout(() => setNotice(""), 4500); }, []);
-  const setOwnerRun = useCallback((key, patch) => {
-    if (!key) return;
-    setRunsByOwner(prev => {
-      const existing = prev[key] || {};
-      return {...prev, [key]: {...existing, ...patch}};
-    });
-  }, []);
-  const clearOwnerRun = useCallback((key) => {
-    if (!key) return;
-    setRunsByOwner(prev => {
-      if (!prev[key]) return prev;
-      const next = {...prev};
-      delete next[key];
-      return next;
-    });
-  }, []);
-
-  useEffect(() => {
-    currentKeyRef.current = currentKey;
-  }, [currentKey]);
 
   // Phase 3: live countdown for the pending approval banner. At 0 the server
   // has expired the request (waitForDecision returns 'expired'), so clear the
@@ -1464,15 +1619,95 @@ function App() {
     return "";
   };
 
-  // api must be declared before every useCallback that lists it as a dependency
-  // (loadPermissions, openHistory, openTasks, createTask, ...). const is in TDZ
-  // until its declaration, so a forward reference in a deps array throws at the
-  // first render. It has no deps of its own, so it is safe to hoist here.
-  const api = useCallback(async (path, opts) => {
-    const r = await fetch(API + path, opts);
-    if (!r.ok) throw new Error(`Request failed (${r.status})`);
-    return r.json();
+  // Keep endpoint error handling in the shared adapter. This callback remains
+  // stable so existing hooks/components can use it without knowing the
+  // transport details.
+  const api = useCallback((path, opts) => requestJson(path, opts), []);
+
+  const reloadModelCatalog = useCallback(async () => {
+    try {
+      const catalog = await api("/models/catalog");
+      setModelCatalog(catalog);
+      setModelSelection(current => current || effectiveSelection(catalog, null));
+      return catalog;
+    } catch (error) {
+      flash("Couldn't load the model catalog.");
+      return null;
+    }
+  }, [api, flash]);
+
+  useEffect(() => { reloadModelCatalog(); }, [reloadModelCatalog]);
+  useEffect(() => {
+    const onChanged = () => { void reloadModelCatalog(); };
+    window.addEventListener("sjtuclaw-model-catalog-changed", onChanged);
+    return () => window.removeEventListener("sjtuclaw-model-catalog-changed", onChanged);
+  }, [reloadModelCatalog]);
+  useEffect(() => {
+    if (!currentId && modelCatalog) setModelSelection(effectiveSelection(modelCatalog, null));
+  }, [currentId, mode, modelCatalog]);
+
+  const applyServerUiPreferences = useCallback(latest => {
+    if (!latest) return;
+    const themes = Array.isArray(latest.themes) ? latest.themes : THEMES;
+    const accents = Array.isArray(latest.accents) ? latest.accents : ACCENTS;
+    setThemeState(normalizeTheme(latest.default_theme, themes));
+    setAccentState(normalizeAccent(latest.default_accent, accents));
+    uiRevisionRef.current = Number(latest.revision) || 0;
   }, []);
+
+  const reloadUiPreferences = useCallback(async () => {
+    const latest = await requestJson(`/config/ui?entry=${encodeURIComponent(UI_ENTRY)}`);
+    applyServerUiPreferences(latest);
+    return latest;
+  }, [applyServerUiPreferences]);
+
+  const persistUiPreference = useCallback((patch) => {
+    // Serialize quick successive theme/accent clicks. Without this queue, two
+    // writes from the same tab can carry the same revision and conflict with
+    // each other even though there is no genuine cross-tab edit.
+    const save = async () => {
+      try {
+        const result = await requestJson(`/config/ui?entry=${encodeURIComponent(UI_ENTRY)}`, {
+          method: "PUT",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({...patch, entry: UI_ENTRY, expected_revision: uiRevisionRef.current}),
+        });
+        uiRevisionRef.current = Number(result && result.revision) || uiRevisionRef.current + 1;
+      } catch (e) {
+        try {
+          await reloadUiPreferences();
+          flash(e?.status === 409
+            ? "Appearance changed in another tab. Latest settings restored."
+            : `Couldn't save appearance. Saved settings restored.`);
+        } catch (reloadError) {
+          flash(`Couldn't save appearance: ${e.message}`);
+        }
+      }
+    };
+    const queued = uiSaveChainRef.current.then(save, save);
+    uiSaveChainRef.current = queued.catch(() => {});
+    return queued;
+  }, [flash, reloadUiPreferences]);
+
+  const setTheme = useCallback((value) => {
+    const next = normalizeTheme(value);
+    setThemeState(next);
+    void persistUiPreference({default_theme: next});
+  }, [persistUiPreference]);
+
+  const setAccent = useCallback((value) => {
+    const next = normalizeAccent(value);
+    setAccentState(next);
+    void persistUiPreference({default_accent: next});
+  }, [persistUiPreference]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.style.colorScheme = THEMES.find(t => t.id === theme)?.tone || "dark";
+  }, [theme]);
+  useEffect(() => {
+    document.documentElement.setAttribute("data-accent", accent);
+  }, [accent]);
 
   const loadPermissions = useCallback(async () => {
     try {
@@ -1490,16 +1725,11 @@ function App() {
     try {
       const item = await api(base + currentId);
       setPermMode(item.approval_mode || "ask");
+      setModelSelection(effectiveSelection(modelCatalog, item.model_selection));
     } catch (e) {
       setPermMode("ask");
     }
-  }, [api, currentId, mode]);
-
-  const openHistory = useCallback(async () => {
-    setShowHistory(true);
-    try { const d = await api("/approvals"); setHistory(Array.isArray(d) ? d : []); }
-    catch (e) { setHistory([]); }
-  }, [api]);
+  }, [api, currentId, mode, modelCatalog]);
 
   // ── Scheduled tasks (scheduler via Gateway /tasks) ──────────────────────
   const openTasks = useCallback(async () => {
@@ -1573,6 +1803,29 @@ function App() {
     }
   }, [flash, restorePermissionMode, currentId, mode]);
 
+  const changeModelSelection = useCallback(async (nextSelection) => {
+    if (!nextSelection || loading || streaming || pendingApproval) return;
+    if (!currentId) {
+      setModelSelection(nextSelection);
+      return;
+    }
+    const previous = modelSelection;
+    setModelSelection(nextSelection);
+    const base = mode === "chat" ? "/chats/" : "/sessions/";
+    try {
+      const item = await api(base+currentId, {
+        method:"PATCH", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({model_selection:nextSelection}),
+      });
+      setModelSelection(item.model_selection || nextSelection);
+      if (mode === "chat") setChats(items=>items.map(value=>value.chat_id===currentId?{...value,...item}:value));
+      else setSessions(items=>items.map(value=>value.session_id===currentId?{...value,...item}:value));
+    } catch (error) {
+      setModelSelection(previous);
+      flash(error?.status===409 ? "Wait for this run to finish before switching models." : "Couldn't switch models.");
+    }
+  }, [api, currentId, flash, loading, mode, modelSelection, pendingApproval, streaming]);
+
   const alwaysAllow = async () => {
     if (!pendingApproval) return;
     const {approval_id, tool_name, arguments: args} = pendingApproval;
@@ -1617,13 +1870,19 @@ function App() {
 
   const refreshMessages = useCallback(async (id, targetMode=mode) => {
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
+    if (refreshAbortRef.current) refreshAbortRef.current.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     try {
-      const item=await api(base+id);
+      const item=await api(base+id, {signal:controller.signal});
       if (currentKeyRef.current === ownerKey(targetMode, id)) {
         dispatchMsg({type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
       }
+    } catch(e) {
+      // Refresh is best effort; stale and aborted requests stay quiet.
+    } finally {
+      if (refreshAbortRef.current === controller) refreshAbortRef.current = null;
     }
-    catch(e){}
   }, [api, mode]);
 
   useEffect(() => {
@@ -1676,10 +1935,17 @@ function App() {
       }
     };
     pollTasks();
-    const id = setInterval(pollTasks, 4000);
+    const id = setInterval(() => {
+      if (document.visibilityState !== "hidden") pollTasks();
+    }, 4000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") pollTasks();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [
     api, currentId, mode, showTasks, loading, streaming, pendingApproval,
@@ -1706,6 +1972,7 @@ function App() {
 
   const switchContext = async (id, targetMode=mode) => {
     setCtxMenu(null);
+    setSidebarOpen(false);
     if (id === currentByMode[targetMode] && targetMode === mode) return;
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     // Defer setCurrentId until the session validates; a 404 (typo / stale id)
@@ -1713,35 +1980,36 @@ function App() {
     try {
       const item = await api(base+id);
       setPreviewAtt(null);
+      setStagedAttachments([]);
+      setComposerValue("");
       setModeState(targetMode);
-      localStorage.setItem("sjtuclaw-context-mode", targetMode);
       setCurrentByMode(prev => ({...prev, [targetMode]: id}));
+      currentKeyRef.current = ownerKey(targetMode, id);
       setPermMode(item.approval_mode || "ask");
+      setModelSelection(effectiveSelection(modelCatalog, item.model_selection));
       setRejecting(false);
       setRejectDraft("");
       dispatchMsg({type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
-      loadAttachments(id, targetMode);
+      await loadAttachments(id, targetMode);
     } catch(e) { flash(`Couldn't load this ${targetMode}.`); }
   };
 
   const changeContextMode = async (targetMode) => {
     if (targetMode === mode) return;
+    setSidebarOpen(false);
     setShowTasks(false);
     setPreviewAtt(null);
     setAttachments([]);
+    setStagedAttachments([]);
     setModeState(targetMode);
-    localStorage.setItem("sjtuclaw-context-mode", targetMode);
-    const items = targetMode === "chat" ? chats : sessions;
-    let id = currentByMode[targetMode];
-    if (!id && items.length) {
-      const last = items.slice().sort(
-        (a,b) => String(b.updated_at||"").localeCompare(String(a.updated_at||"")),
-      )[0];
-      id = contextId(last, targetMode);
-    }
+    setComposerValue("");
+    setCmd({open:false, items:[], replaceFrom:0, selected:0});
+    const id = selectedContextForMode(currentByMode, targetMode);
     if (id) await switchContext(id, targetMode);
     else {
+      currentKeyRef.current = "";
       setPermMode("ask");
+      setModelSelection(effectiveSelection(modelCatalog, null));
       setRejecting(false);
       setRejectDraft("");
       dispatchMsg({type:"set", msgs:[]});
@@ -1770,7 +2038,9 @@ function App() {
         setCurrentByMode(prev => ({...prev, [targetMode]:""}));
         setPreviewAtt(null);
         setAttachments([]);
+        setStagedAttachments([]);
         setPermMode("ask");
+        setModelSelection(effectiveSelection(modelCatalog, null));
         dispatchMsg({type:"set", msgs:[]});
       }
     } catch(e) { flash(`Couldn't delete that ${targetMode}.`); }
@@ -1779,7 +2049,7 @@ function App() {
   /* ── Session creation (shared by the dialog and /session new) ─────── */
   const createSession = async (workspace, title) => {
     const r = await fetch(API+"/sessions", {method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({workspace, title: title || "New Session"})});
+      body:JSON.stringify({workspace, title: title || "New Session", model_selection:modelSelection || effectiveSelection(modelCatalog, null)})});
     if (!r.ok) { let d={}; try{d=await r.json();}catch(e){} throw new Error(d.detail || ("HTTP "+r.status)); }
     const s = await r.json();
     await onSessionCreated(s);
@@ -1788,12 +2058,21 @@ function App() {
 
   const createChat = async (title) => {
     const r = await fetch(API+"/chats", {method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({title: title || "New Chat"})});
+      body:JSON.stringify({title: title || "New Chat", model_selection:modelSelection || effectiveSelection(modelCatalog, null)})});
     if (!r.ok) throw new Error("HTTP "+r.status);
     const chat = await r.json();
     setChats(p => [...p, chat]);
     await switchContext(chat.chat_id, "chat");
     return chat;
+  };
+
+  const ensureChat = async (title="New Chat") => {
+    if (mode === "chat" && currentId) return {chat_id: currentId};
+    if (!creatingChatPromiseRef.current) {
+      creatingChatPromiseRef.current = createChat(title)
+        .finally(() => { creatingChatPromiseRef.current = null; });
+    }
+    return creatingChatPromiseRef.current;
   };
 
   /* ── Slash commands (Runtime-owned: complete + dispatch via Gateway) ── */
@@ -1819,8 +2098,7 @@ function App() {
     const item = cmd.items[i]; if (!item) return;
     const v = taRef.current ? taRef.current.value : "";
     const nv = v.slice(0, cmd.replaceFrom) + item.insert;
-    if (taRef.current) taRef.current.value = nv;
-    setHasText(nv.trim().length > 0);
+    setComposerValue(nv);
     scheduleComplete(nv);
     if (taRef.current) taRef.current.focus();
   };
@@ -1835,9 +2113,8 @@ function App() {
     // Clear synchronously (like send) so a second Enter during the await reads
     // an empty textarea and short-circuits - prevents double-dispatch / double
     // /chat/stream for /skill <task>. Restored on error so input isn't lost.
-    if (taRef.current) { taRef.current.value = ""; }
-    setHasText(false);
-    const restore = () => { if (taRef.current) { taRef.current.value = text; } setHasText(true); };
+    setComposerValue("");
+    const restore = () => setComposerValue(text);
     try {
       const sid = currentId || null;
       let outcome;
@@ -1911,6 +2188,7 @@ function App() {
   const submitInput = () => {
     const v = taRef.current ? taRef.current.value : "";
     if (!v.trim()) return;
+    if (!modelReady) { flash("Choose an available model before sending."); return; }
     if (loading || dispatchingRef.current) return;  // don't dispatch/send while a chat stream or command dispatch is active
     if (v.trim().startsWith("/") && mode === "session") dispatchSlashCommand(v);
     else send(v);
@@ -1921,8 +2199,21 @@ function App() {
   };
 
   /* ── Upload (click + drag-drop) ───────────────────────────────── */
-  const uploadFile = useCallback((file, source) => {
-    if (!file || !currentId) return;
+  const uploadFile = useCallback(async (file, source) => {
+    if (!file) return;
+    let uploadOwnerId = currentId;
+    let uploadMode = mode;
+    if (!uploadOwnerId && uploadMode === "chat") {
+      try {
+        const chat = await ensureChat(file.name ? `Chat about ${file.name}`.slice(0, 48) : "New Chat");
+        uploadOwnerId = chat.chat_id;
+        uploadMode = "chat";
+      } catch (e) {
+        flash("Couldn't start a chat for this attachment.");
+        return;
+      }
+    }
+    if (!uploadOwnerId) return;
     setUploading(1);
     const xhr = new XMLHttpRequest();
     const fd = new FormData();
@@ -1933,6 +2224,7 @@ function App() {
         try {
           const a=JSON.parse(xhr.responseText);
           setAttachments(p => [...p, a]);
+          setStagedAttachments(p => [...p.filter(item => item.attachment_id !== a.attachment_id), a]);
           if (isNativePreview(a)) setPreviewAtt(a);
           dispatchMsg({type:"add-uploaded", attachment:a});
         } catch(e) {
@@ -1942,16 +2234,32 @@ function App() {
       } else { flash("Upload failed."); setUploading(0); }
     };
     xhr.onerror = () => { flash("Upload failed."); setUploading(0); };
-    xhr.open("POST", API+"/attachments?"+ownerQuery(mode, currentId)+"&source="+encodeURIComponent(source||"web_upload"));
+    xhr.open("POST", API+"/attachments?"+ownerQuery(uploadMode, uploadOwnerId)+"&source="+encodeURIComponent(source||"web_upload"));
     xhr.send(fd);
     if (taRef.current) taRef.current.focus();
   }, [currentId, flash, mode]);
+
+  const removeStagedAttachment = useCallback(async (attachment) => {
+    if (!attachment || !currentId) return;
+    try {
+      const response = await fetch(
+        API+"/attachments/"+encodeURIComponent(attachment.attachment_id)+"?"+ownerQuery(mode, currentId),
+        {method:"DELETE"},
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      setStagedAttachments(items => items.filter(item => item.attachment_id !== attachment.attachment_id));
+      setAttachments(items => items.filter(item => item.attachment_id !== attachment.attachment_id));
+      if (previewAtt?.attachment_id === attachment.attachment_id) setPreviewAtt(null);
+    } catch (e) {
+      flash("Couldn't remove the attachment.");
+    }
+  }, [currentId, flash, mode, previewAtt]);
 
   const onFileInput = (e) => { const f = e.target.files[0]; if (f) uploadFile(f, "web_upload"); e.target.value=""; };
 
   /* paste a file (e.g. screenshot / copied file) -> source=paste */
   const onPaste = useCallback((e) => {
-    if (!currentId) return;
+    if (!currentId && mode !== "chat") return;
     const items = e.clipboardData && e.clipboardData.items;
     if (!items) return;
     for (const it of items) {
@@ -1960,16 +2268,16 @@ function App() {
         if (f) uploadFile(f, "paste");
       }
     }
-  }, [currentId, uploadFile]);
+  }, [currentId, mode, uploadFile]);
 
   /* drag-drop */
   const onDragOver = useCallback((e) => {
     e.preventDefault(); e.stopPropagation();
-    if (!currentId) return;
+    if (!currentId && mode !== "chat") return;
     e.dataTransfer.dropEffect = "copy";
     dropCounter.current++;
     if (dropCounter.current === 1) setDropActive(true);
-  }, [currentId]);
+  }, [currentId, mode]);
   const onDragLeave = useCallback((e) => {
     e.preventDefault(); e.stopPropagation();
     dropCounter.current--;
@@ -1978,14 +2286,17 @@ function App() {
   const onDrop = useCallback((e) => {
     e.preventDefault(); e.stopPropagation();
     dropCounter.current = 0; setDropActive(false);
-    if (!currentId) return;
+    if (!currentId && mode !== "chat") return;
     const files = Array.from(e.dataTransfer.files||[]);
     for (const f of files) uploadFile(f, "drag_drop");
-  }, [currentId, uploadFile]);
+  }, [currentId, mode, uploadFile]);
 
   /* ── Abort ─────────────────────────────────────────────────────── */
   const abortChat = useCallback(async () => {
     if (!currentId || (!loading && !streaming && !pendingApproval)) return;
+    // Stop updating the browser immediately; the backend abort request below
+    // remains responsible for stopping the runtime itself.
+    if (streamAbortRef.current) streamAbortRef.current.abort();
     try {
       await fetch(API+"/chat/abort", {
         method:"POST", headers:{"Content-Type":"application/json"},
@@ -2000,17 +2311,46 @@ function App() {
   const send = async (text, skillName) => {
     if (!text || !text.trim()) return;
     const runMode = mode;
-    const runOwnerId = currentId;
-    const runKey = ownerKey(runMode, runOwnerId);
-    if (!runOwnerId) { flash(`Create a ${runMode} first.`); return; }
-    if (runsByOwner[runKey]) return;
     const body = text.trim();
+    let runOwnerId = currentId;
+    if (!runOwnerId && runMode === "chat") {
+      if (creatingChatRef.current) return;
+      creatingChatRef.current = true;
+      try {
+        const created = await ensureChat(body.slice(0, 48) || "New Chat");
+        runOwnerId = created.chat_id;
+      } catch (e) {
+        flash("Couldn't start a chat.");
+        return;
+      } finally {
+        creatingChatRef.current = false;
+      }
+    }
+    if (!runOwnerId) { flash("Choose a workspace first."); return; }
+    const runKey = ownerKey(runMode, runOwnerId);
+    if (runsByOwner[runKey]) return;
     const isViewingRun = () => currentKeyRef.current === runKey;
     dispatchMsg({type:"add", msg:{type:"user", content:body}});
     dispatchMsg({type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
-    if (taRef.current) { taRef.current.value = ""; }
-    setHasText(false);
+    setComposerValue("");
+    setStagedAttachments([]);
     setOwnerRun(runKey, {status:"streaming", mode:runMode, ownerId:runOwnerId, pendingApproval:null, startedAt:Date.now()});
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    let queuedText = "";
+    let frameId = 0;
+    const flushText = () => {
+      frameId = 0;
+      if (!queuedText) return;
+      const textChunk = queuedText;
+      queuedText = "";
+      if (isViewingRun()) dispatchMsg({type:"widen", text:textChunk});
+    };
+    const queueText = (textChunk) => {
+      queuedText += String(textChunk || "");
+      if (!frameId) frameId = requestAnimationFrame(flushText);
+    };
+    let terminalError = "";
     try {
       const reqBody = runMode === "chat"
         ? {chat_id:runOwnerId, context_type:"chat", message:body, stream:true}
@@ -2019,24 +2359,28 @@ function App() {
       const resp = await fetch(API+"/chat/stream", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify(reqBody),
+        signal:controller.signal,
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const reader = resp.body.getReader();
       for await (const ev of parseSSE(reader)) {
         if (ev.type === "text") {
-          if (isViewingRun()) dispatchMsg({type:"widen", text:ev.text});
+          if (isViewingRun()) queueText(ev.text);
         } else if (ev.type === "tool_call") {
+          flushText();
           if (isViewingRun()) dispatchMsg({type:"add-tool", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, arguments:ev.arguments});
         } else if (ev.type === "tool_result") {
+          flushText();
           if (isViewingRun()) dispatchMsg({type:"add-result", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
         } else if (ev.type === "done") {
-          /* streaming complete */
+          flushText();
         } else if (ev.type === "image") {
           if (isViewingRun()) {
             dispatchMsg({type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
             setAttachments(a => [...a, {attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type, size:0}]);
           }
         } else if (ev.type === "error") {
+          terminalError = String(ev.detail || "Unknown agent error");
           if (isViewingRun()) dispatchMsg({type:"add-error", content:ev.detail});
           else flash(`Background ${runMode} failed: ${ev.detail || "unknown error"}`);
         } else if (ev.type === "status" && String(ev.status||"").startsWith("Compacted")) {
@@ -2055,14 +2399,27 @@ function App() {
           if (isViewingRun()) showNotice(`✓ Auto-approved ${label} — ${ev.reason||"by rule/mode"}`);
         }
       }
+      flushText();
       if (runMode === "chat") await loadChats();
       else await loadSessions();
     } catch(er) {
-      if (isViewingRun()) dispatchMsg({type:"add-error", content:"Couldn't reach the agent. "+er.message});
-      else flash(`Background ${runMode} failed: ${er.message}`);
+      if (er.name !== "AbortError") {
+        terminalError = "Couldn't reach the agent. " + er.message;
+        if (isViewingRun()) dispatchMsg({type:"add-error", content:terminalError});
+        else flash(`Background ${runMode} failed: ${er.message}`);
+      }
     } finally {
+      if (frameId) cancelAnimationFrame(frameId);
+      flushText();
+      if (streamAbortRef.current === controller) streamAbortRef.current = null;
       clearOwnerRun(runKey);
-      if (isViewingRun()) await refreshMessages(runOwnerId, runMode);
+      if (isViewingRun()) {
+        await refreshMessages(runOwnerId, runMode);
+        // History refresh intentionally replaces optimistic stream messages.
+        // The durable failure entry omits provider details, so restore the SSE
+        // diagnostic after refresh instead of letting it flash once and vanish.
+        if (terminalError) dispatchMsg({type:"add-error", content:terminalError});
+      }
     }
   };
 
@@ -2110,40 +2467,43 @@ function App() {
 
   const showCtx = (ownerId, targetMode, ev) => {
     ev.stopPropagation();
-    setCtxMenu({ ownerId, mode:targetMode, x:ev.clientX, y:ev.clientY });
+    const menuWidth = 184;
+    const menuHeight = 96;
+    const x = Math.max(8, Math.min(ev.clientX, window.innerWidth - menuWidth - 8));
+    const y = Math.max(8, Math.min(ev.clientY, window.innerHeight - menuHeight - 8));
+    setCtxMenu({ ownerId, mode:targetMode, x, y });
   };
 
-  const activeItems = mode === "chat" ? chats : sessions;
-  const cur = activeItems.find(item => contextId(item, mode)===currentId) || null;
   const empty = messages.length===0 && !loading;
-  const previewableAttachments = attachments.filter(isNativePreview);
-  const schedulePreview = taskPreview(taskDraft);
   const isComposing = (e) => { if (e.type==="compositionstart") composingRef.current=true; else if (e.type==="compositionend") composingRef.current=false; };
 
   return (
     <>
-      <aside className="sidebar">
+      {sidebarOpen && <button className="sidebar-scrim" type="button" aria-label="Close navigation"
+        onClick={()=>setSidebarOpen(false)} />}
+      <aside className={"sidebar"+(sidebarOpen ? " open" : "")}>
         <div className="brand">
           <span className="brand-mark">
-            <span className="brand-symbol" aria-hidden="true">
-              <svg viewBox="0 0 32 32" fill="none"><path d="M8 8.5 15.5 16 8 23.5M24 8.5 16.5 16l7.5 7.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/><circle cx="16" cy="16" r="2.6" fill="currentColor"/></svg>
-            </span>
-            <span className="brand-copy"><strong>SJTUClaw</strong><small>{mode === "chat" ? "Conversation layer" : "Agent workspace"}</small></span>
+            <img className="brand-symbol" src="/static/openclaw.svg" alt="OpenClaw" />
+            <span className="brand-copy"><strong>SJTUClaw</strong></span>
           </span>
-        </div>
-        <div className="mode-switch" role="tablist" aria-label="Conversation mode">
-          <button role="tab" aria-selected={mode==="chat"} className={mode==="chat"?"active":""}
-            onClick={()=>changeContextMode("chat")}><span>Chat</span><small>Zero workspace</small></button>
-          <button role="tab" aria-selected={mode==="session"} className={mode==="session"?"active":""}
-            onClick={()=>changeContextMode("session")}><span>Session</span><small>Project tools</small></button>
+          <button className="sidebar-toggle" type="button" onClick={()=>setSidebarOpen(false)} aria-label="Close navigation">‹</button>
         </div>
         <div className="side-top">
-          <button className="side-btn settings" onClick={() => setShowSettings(true)}>Settings</button>
           <button className={"side-btn new-sess "+(mode==="chat"?"new-chat":"")} onClick={startContext}>
-            Start a {mode === "chat" ? "Chat" : "Session"}
+            <span aria-hidden="true"><Icon name="plus"/></span>
+            <span>New {mode === "chat" ? "chat" : "session"}</span>
+          </button>
+          <button className="side-btn settings" onClick={() => setShowSettings(true)}>
+            <span aria-hidden="true"><Icon name="settings"/></span>
+            <span>Settings</span>
+          </button>
+          <button className="side-btn tasks" onClick={openTasks} title="Tasks">
+            <span aria-hidden="true"><Icon name="tasks"/></span>
+            <span>Tasks</span>
           </button>
         </div>
-        <div className="drawer-label">{mode === "chat" ? "Chats" : "Sessions"} <span>{activeItems.length}</span></div>
+        <div className="drawer-label">Recents</div>
         <div className="session-list">
           {activeItems.map(item => {
             const ownerId = contextId(item, mode);
@@ -2152,38 +2512,47 @@ function App() {
             const runKind = ownerRun?.pendingApproval ? "approval" : ownerRun ? "running" : "";
             return (
             <div key={ownerId} className={"session context-item "+mode+(ownerId===currentId?" active":"")}
-              onClick={()=>switchContext(ownerId, mode)} title={item.workspace||item.title}>
+              role="button" tabIndex={0} aria-current={ownerId===currentId ? "page" : undefined}
+              onClick={()=>switchContext(ownerId, mode)}
+              onKeyDown={event => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  switchContext(ownerId, mode);
+                }
+              }} title={item.workspace||item.title}>
               <div className="session-meta">
                 <span className="session-title">{item.title}</span>
-                {mode === "chat"
-                  ? <span className="session-ws chat-capability">◌ Shuiyuan · attachments</span>
-                  : wsName && <span className="session-ws">📁 {wsName}</span>}
+                {mode !== "chat" && wsName && <span className="session-ws">📁 {wsName}</span>}
               </div>
               {ownerRun && <span className={"run-badge "+runKind}>{runKind === "approval" ? "Approval" : "Running"}</span>}
               <span className="session-id">{short(ownerId)}</span>
-              <button className="more-btn" onClick={(e)=>showCtx(ownerId,mode,e)} title="More">⋯</button>
+              <button className="more-btn" onClick={(e)=>showCtx(ownerId,mode,e)}
+                aria-label={`More options for ${item.title}`} title="More options">⋯</button>
             </div>
             );
           })}
-          {activeItems.length===0 && <div className="context-empty">No {mode === "chat" ? "chats" : "sessions"} yet.</div>}
         </div>
       </aside>
 
       {/* context menu */}
       {ctxMenu && (
-        <div ref={menuRef} className="ctx-menu" style={{left:ctxMenu.x+"px",top:ctxMenu.y+"px"}}>
-          <button className="ctx-item" onClick={()=>{
+        <div ref={menuRef} className="ctx-menu" role="menu" style={{left:ctxMenu.x+"px",top:ctxMenu.y+"px"}}>
+          <button className="ctx-item" role="menuitem" onClick={()=>{
             const source = ctxMenu.mode === "chat" ? chats : sessions;
             setCtxMenu(null);
             setRenameTarget({item:source.find(x=>contextId(x,ctxMenu.mode)===ctxMenu.ownerId)||null, mode:ctxMenu.mode});
           }}>Rename</button>
-          <button className="ctx-item danger" onClick={()=>deleteContext(ctxMenu.ownerId,ctxMenu.mode)}>Delete</button>
+          <button className="ctx-item danger" role="menuitem" onClick={()=>deleteContext(ctxMenu.ownerId,ctxMenu.mode)}>Delete</button>
         </div>
       )}
       {renameTarget && renameTarget.item && <RenameDialog item={renameTarget.item} mode={renameTarget.mode}
         onRename={(id,name)=>renameContext(id,name,renameTarget.mode)} onClose={()=>setRenameTarget(null)}/>}
       {showNewChat && <NewChatDialog onCreate={createChat} onClose={()=>setShowNewChat(false)}/>}
-      {showSettings && <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}/>}
+      {showSettings && (
+        <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}
+          accent={accent} setAccent={setAccent}/>
+      )}
       {showWorkspace && <WorkspaceDialog
         onClose={()=>{setShowWorkspace(false); setWsInit(null);}}
         createSession={createSession}
@@ -2191,54 +2560,25 @@ function App() {
         initialTitle={wsInit ? wsInit.name : ""}/>}
 
       <main className="main" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPaste={onPaste}>
-        <div className="topbar">
-          <div className="topbar-title">{cur ? cur.title : <span className="muted">No {mode} selected</span>}</div>
-          <div className={"context-badge "+mode}>
-            <span className="context-badge-dot"></span>
-            <span>{mode === "chat" ? "Conversation" : "Workspace"}</span>
-            <small>{mode === "chat" ? "Shuiyuan + attachments" : "Full agent tools"}</small>
-          </div>
-          {cur && cur.workspace && <div className="topbar-ws" title={cur.workspace}><span className="ws-glyph">📁</span><span className="ws-path">{cur.workspace}</span></div>}
-          {previewableAttachments.length > 0 && (
-            <button className={"files-btn"+(previewAtt?" active":"")} type="button"
-              onClick={()=>setPreviewAtt(previewAtt ? null : previewableAttachments[previewableAttachments.length-1])}
-              title={previewAtt ? "Close attachment preview" : "Preview PDF and images"}>
-              <span className="files-btn-mark">⌑</span>
-              <span>Files</span>
-              <small>{previewableAttachments.length}</small>
-            </button>
-          )}
-          <button className="theme-quick" onClick={() => {
-            const current = THEMES.findIndex(t => t.id === theme);
-            setTheme(THEMES[(current + 1) % THEMES.length].id);
-          }} title="Switch studio theme">
-            <span className="theme-quick-orbit" aria-hidden="true"><i></i><i></i></span>
-            <span>{THEMES.find(t => t.id === theme)?.name || "Theme"}</span>
-          </button>
-          <div className={"status"+(loading?" working":"")+(toast?" error":"")}>
-            <span className="status-dot"></span>
-            {pendingApproval?"approval":streaming?"streaming":loading?"working":toast?"error":"idle"}
-          </div>
-          <select className="perm-mode" value={permMode} onChange={e=>changeMode(e.target.value)}
-                  title="Permission mode: how write/shell tools are approved">
-            <option value="ask">ask</option>
-            <option value="accept_edits">accept edits</option>
-            <option value="plan">plan</option>
-            <option value="full">full</option>
-          </select>
-          <button className="hist-btn" onClick={openHistory} title="Approval history">Approvals</button>
-          <button className="hist-btn" onClick={openTasks} title="Scheduled tasks">Tasks</button>
-        </div>
-        <div className={"workspace-stage"+(previewAtt?" has-preview":"")}>
-          <div className="conversation" ref={convRef}>
-            <div className={"drop-zone"+(dropActive?" active":"")}>Drop Files Here &mdash; stored only in this {mode}</div>
-            {!currentId && empty ? (mode === "chat" ? <ChatHero/> : <Hero onStart={startContext}/>) : empty ? <div className="empty-mini">{mode === "chat" ? "Start a conversation. Project files and shell stay out of reach." : "Send a message to start working with the agent."}</div> : (
+        <header className="topbar">
+          <button className="mobile-nav-btn" type="button" onClick={()=>setSidebarOpen(true)} aria-label="Open navigation"><Icon name="menu"/></button>
+          <nav className="topbar-mode-switch" role="tablist" aria-label="Conversation mode">
+            <button role="tab" aria-selected={mode==="chat"} className={mode==="chat"?"active":""}
+              onClick={()=>changeContextMode("chat")}>Chat</button>
+            <button role="tab" aria-selected={mode==="session"} className={mode==="session"?"active":""}
+              onClick={()=>changeContextMode("session")}>Session</button>
+          </nav>
+        </header>
+        <div className={"workspace-stage"+(previewAtt?" has-preview":"")} ref={convRef}>
+          <div className="conversation">
+            <div className={"drop-zone"+(dropActive?" active":"")}>Drop files here</div>
+            {!currentId && empty ? (mode === "chat" ? <ChatHero/> : <Hero onStart={startContext}/>) : empty ? <div className="empty-mini">{mode === "chat" ? "Start a conversation." : "Send a message to start working with the agent."}</div> : (
               <>
-                {groupToolRuns(messages.filter(m => m && m.type)).map((m,i,grouped) => {
+                {renderedMessages.map((m,i,grouped) => {
                   const isLast = i===grouped.length-1;
                   const s = streaming && isLast && m.type==="assistant";
-                  if (m.type === "tool_group") return <ToolGroup key={i} group={m}/>;
-                  return <Step key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt}/>;
+                  if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m}/>;
+                  return <MemoizedStep key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt}/>;
                 })}
                 {loading && !streaming && !pendingApproval && <Pending/>}
               </>
@@ -2247,39 +2587,77 @@ function App() {
           {previewAtt && <AttachmentPreviewPanel att={previewAtt} attachments={attachments}
             ownerId={currentId} ownerType={mode} onSelect={setPreviewAtt} onClose={()=>setPreviewAtt(null)}/>}
         </div>
-        <div className="composer">
+        {(mode === "chat" || currentId) && <div className={"composer "+mode+"-composer"}>
           {cmd.open && cmd.items.length>0 && (
             <CommandPopup items={cmd.items} selected={cmd.selected} onSelect={pickCmd} popupRef={cmdPopupRef}/>
           )}
           {uploading>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{transform:`scaleX(${uploading/100})`}}></div></div>}
-          <div className="composer-row">
+          <div className={"composer-row"+(mode === "session" ? " is-expanded" : "")}>
+            {stagedAttachments.length > 0 && (
+              <div className="composer-attachments" aria-label="Attachments ready to send">
+                {stagedAttachments.map(attachment => (
+                  <div className="composer-attachment" key={attachment.attachment_id}>
+                    <button className="composer-attachment-open" type="button"
+                      onClick={()=>isNativePreview(attachment) && setPreviewAtt(attachment)}
+                      disabled={!isNativePreview(attachment)}
+                      title={isNativePreview(attachment) ? "Preview attachment" : attachment.filename}>
+                      <Icon name="files" size={15}/>
+                      <span>{attachment.filename}</span>
+                    </button>
+                    <button className="composer-attachment-remove" type="button"
+                      onClick={()=>removeStagedAttachment(attachment)}
+                      title="Remove attachment" aria-label={`Remove ${attachment.filename}`}>
+                      <Icon name="close" size={14}/>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea ref={taRef} defaultValue=""
-                      onChange={e => { setHasText(e.target.value.trim().length > 0); scheduleComplete(e.target.value); }}
+                      aria-label={mode === "chat" ? "Chat message" : "Session instructions"}
+                      onChange={e => {
+                        setHasText(e.target.value.trim().length > 0);
+                        resizeComposerTextarea(e.currentTarget, mode);
+                        scheduleComplete(e.target.value);
+                      }}
                       onKeyDown={onKey} onCompositionStart={isComposing} onCompositionEnd={isComposing}
-                      placeholder={currentId
-                        ? (mode === "chat" ? "Write a message… attachments and Shuiyuan are available" : "Describe what you need done…  ·  type / for commands")
-                        : (mode === "chat" ? "Start a Chat to begin a workspace-free conversation" : "Type / for commands (e.g. /session new)")}
-                      rows={1}/>
-            <label className="attach-btn" title="Attach a file">
-              <span>📎</span>
-              <input type="file" onChange={onFileInput} disabled={!currentId}/>
-            </label>
-            <button className={"send-btn"+(loading||streaming||pendingApproval?" running":"")}
+                      placeholder={mode === "chat" ? "Message SJTUClaw" : "Describe what you need done…"}
+                      rows={mode === "session" ? 3 : 1}/>
+            <div className="composer-actions">
+              <div className="composer-leading">
+              <label className="attach-btn" title="Attach a file">
+                <span><Icon name="paperclip"/></span>
+                <input type="file" onChange={onFileInput}/>
+              </label>
+              {previewableAttachments.length > 0 && (
+                <button className={"files-btn"+(previewAtt?" active":"")} type="button"
+                  onClick={()=>setPreviewAtt(previewAtt ? null : previewableAttachments[previewableAttachments.length-1])}
+                  title={previewAtt ? "Close attachment preview" : "Preview files"}>
+                  <span className="files-btn-mark"><Icon name="files" size={16}/></span>
+                  <small>{previewableAttachments.length}</small>
+                </button>
+              )}
+              {currentId && <PermissionPicker value={permMode} onChange={changeMode}/>}
+              </div>
+              <div className="composer-trailing">
+                <ModelPicker catalog={modelCatalog} selection={modelSelection}
+                  onChange={changeModelSelection}
+                  disabled={!modelCatalog||loading||streaming||!!pendingApproval}/>
+                <button className={"send-btn"+(loading||streaming||pendingApproval?" running":"")}
                     onClick={loading||streaming||pendingApproval ? abortChat : submitInput}
-                    disabled={!currentId || ((loading||streaming||!!pendingApproval) ? false : !hasText)}
+                    disabled={(loading||streaming||!!pendingApproval) ? false : (!hasText||!modelReady)}
                     title={loading||streaming?"Click to abort…":pendingApproval?"Click to abort (waiting for approval)":"Send message"}>
-              {loading||streaming||pendingApproval ? "■" : "↑"}
-            </button>
+                  {loading||streaming||pendingApproval ? <Icon name="stop" size={16}/> : <Icon name="send" size={18}/>}
+                </button>
+              </div>
+            </div>
           </div>
-          <div className="composer-hint">{mode === "chat"
-            ? "attachments + Shuiyuan · no workspace · no shell · enter to send"
-            : "type / for commands · tab to complete · enter to send · shift+enter for a new line"}</div>
-        </div>
+        </div>}
       </main>
-      {toast && <div className="toast">{toast}</div>}
-      {notice && <div className="toast toast-ok">{notice}</div>}
+      {toast && <div className="toast" role="alert">{toast}</div>}
+      {notice && <div className="toast toast-ok" role="status" aria-live="polite">{notice}</div>}
       {pendingApproval && (
-        <div className="approval-banner">
+        <div className="approval-banner" role="dialog" aria-label="Tool approval request">
           <div className="ab-text">
             <div className="ab-head">
               <span className="ab-tool">🔧 {pendingApproval.tool_name === "select_skill"
@@ -2311,37 +2689,14 @@ function App() {
           )}
         </div>
       )}
-      {showHistory && (
-        <div className="hist-overlay" onClick={()=>setShowHistory(false)}>
-          <div className="hist-panel" onClick={e=>e.stopPropagation()}>
-            <div className="hist-head">
-              <span>Approval history</span>
-              <button className="hist-refresh" onClick={openHistory} title="Refresh">↻</button>
-              <button className="hist-close" onClick={()=>setShowHistory(false)}>✕</button>
-            </div>
-            <div className="hist-list">
-              {history.length === 0 && <div className="hist-empty">No approvals yet.</div>}
-              {history.slice().sort((a,b)=>String(b.created_at||"").localeCompare(String(a.created_at||""))).map(h => (
-                <div className={"hist-row st-"+(h.status||"pending")} key={h.approval_id}>
-                  <div className="hist-row-top">
-                    <span className="hist-tool">{h.tool_name === "select_skill" ? `skill '${(h.arguments||{}).skill_name||"?"}'` : h.tool_name}</span>
-                    <span className={"hist-status st-"+(h.status||"pending")}>{h.status}</span>
-                  </div>
-                  <div className="hist-meta">{fmtTime(h.created_at)} · {h.resolved_by || "pending"}</div>
-                  {h.reason && <div className="hist-reason">{h.reason}</div>}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
       {showTasks && (
         <div className="hist-overlay" onClick={()=>setShowTasks(false)}>
-          <div className="hist-panel tasks-panel" onClick={e=>e.stopPropagation()}>
+          <div className="hist-panel tasks-panel" role="dialog" aria-modal="true"
+            aria-labelledby="tasks-dialog-title" onClick={e=>e.stopPropagation()}>
             <div className="hist-head">
-              <span>Scheduled tasks</span>
-              <button className="hist-refresh" onClick={openTasks} title="Refresh">↻</button>
-              <button className="hist-close" onClick={()=>setShowTasks(false)}>✕</button>
+              <span id="tasks-dialog-title">Scheduled tasks</span>
+              <button className="hist-refresh" onClick={openTasks} title="Refresh" aria-label="Refresh tasks">↻</button>
+              <button className="hist-close" onClick={()=>setShowTasks(false)} aria-label="Close tasks">✕</button>
             </div>
             <div className="hist-list">
               {/* Create form */}
@@ -2353,9 +2708,11 @@ function App() {
                       <div className="task-title">Create a timed run</div>
                     </div>
                     <div className="task-toggle" role="tablist" aria-label="Task schedule kind">
-                      <button type="button" className={taskDraft.kind==="once"?"active":""}
+                      <button type="button" role="tab" aria-selected={taskDraft.kind==="once"}
+                        className={taskDraft.kind==="once"?"active":""}
                         onClick={()=>setTaskDraft(d=>({...d, kind:"once"}))}>One-shot</button>
-                      <button type="button" className={taskDraft.kind==="recurring"?"active":""}
+                      <button type="button" role="tab" aria-selected={taskDraft.kind==="recurring"}
+                        className={taskDraft.kind==="recurring"?"active":""}
                         onClick={()=>setTaskDraft(d=>({...d, kind:"recurring"}))}>Recurring</button>
                     </div>
                   </div>
@@ -2480,7 +2837,7 @@ function App() {
                   </div>
                   <button className="task-create-btn" onClick={createTask}
                           disabled={!currentId}>
-                    <span>Add task{!currentId ? " (choose a context)" : ""}</span>
+                    <span>Add task</span>
                     <i aria-hidden="true">+</i>
                   </button>
                 </div>
@@ -2526,4 +2883,4 @@ function App() {
   );
 }
 
-ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+createRoot(document.getElementById("root")).render(<App/>);

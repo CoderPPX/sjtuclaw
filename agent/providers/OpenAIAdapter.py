@@ -70,10 +70,10 @@ class OpenAIAdapter(ProviderAdapter):
                 if msg.content and pending_tool_content is None:
                     pending_tool_content = msg.content
                 pending_tool_calls.append({
-                    "id": msg.tool_call_id,
+                    "id": msg.toolCallId,
                     "type": "function",
                     "function": {
-                        "name": msg.tool_name,
+                        "name": msg.toolName,
                         "arguments": json.dumps(msg.arguments),
                     },
                 })
@@ -81,7 +81,7 @@ class OpenAIAdapter(ProviderAdapter):
                 flushToolCalls()
                 provider_messages.append({
                     "role": "tool",
-                    "tool_call_id": msg.tool_call_id,
+                    "tool_call_id": msg.toolCallId,
                     "content": msg.result,
                 })
             elif isinstance(msg, UserMessage) and msg.images:

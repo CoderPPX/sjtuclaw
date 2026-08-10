@@ -18,7 +18,7 @@ class Memory:
         self._created_at = created_at or datetime.now(timezone.utc)
 
     @property
-    def memory_id(self) -> str:
+    def memoryId(self) -> str:
         return self._memory_id
 
     @property
@@ -31,5 +31,5 @@ class Memory:
         return self._content
 
     @property
-    def created_at(self) -> datetime:
+    def createdAt(self) -> datetime:
         return self._created_at

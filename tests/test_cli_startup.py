@@ -13,7 +13,7 @@ class CliStartupTest(unittest.TestCase):
     def test_startup_does_not_create_or_select_a_session(self):
         with (
             patch.object(cli_main, "buildRuntime") as build_runtime,
-            patch.object(cli_main, "build_bundle", return_value={"bundle": True}),
+            patch.object(cli_main, "buildBundle", return_value={"bundle": True}),
             patch.object(cli_main, "SjtuclawApp") as app_class,
             patch.object(sys, "argv", ["sjtuclaw-cli"]),
         ):
