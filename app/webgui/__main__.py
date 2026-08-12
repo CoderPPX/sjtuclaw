@@ -57,13 +57,23 @@ _ensureImeContext()
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QVBoxLayout, QWidget
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtGui import QCloseEvent, QColor, QPalette
 
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.sessions.SessionManager import SessionManager
 
 HOST = "127.0.0.1"
 PORT = 8000
+
+
+def desktopBackgroundColor() -> QColor:
+    """Return a Chromium backing colour that matches the saved UI theme."""
+    try:
+        from app.webgui.UiConfig import loadUiConfig
+        theme = loadUiConfig("webgui").default_theme
+    except Exception:
+        theme = "dark"
+    return QColor("#f7f7f8" if theme == "light" else "#212121")
 
 
 def isPortInUse(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -102,6 +112,17 @@ class DesktopApp(QMainWindow):
         self.resize(1200, 800)
 
         self._webview: QWebEngineView = QWebEngineView()
+        # QWebEngineView's default backing surface is white.  When Chromium
+        # repaints a focused textarea that surface can briefly show through a
+        # dark/coloured page on Windows.  Give both QWidget and Chromium an
+        # opaque theme-neutral backing colour before the first navigation.
+        background = desktopBackgroundColor()
+        self._webview.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        palette = self._webview.palette()
+        palette.setColor(QPalette.ColorRole.Base, background)
+        palette.setColor(QPalette.ColorRole.Window, background)
+        self._webview.setPalette(palette)
+        self._webview.page().setBackgroundColor(background)
         # Enable IME (needed for Chinese/Japanese/Korean input via Fcitx5/IBus).
         # WA_InputMethodEnabled + StrongFocus: Qt only forwards input-method
         # (composition) events to widgets that accept focus strongly.
