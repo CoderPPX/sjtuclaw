@@ -142,6 +142,27 @@ test("composer sizing grows, caps, and reports scrollbar state", () => {
   assert.ok(!classes.has("is-scrollable"));
 });
 
+test("composer resizing does not reset height while text is only growing", () => {
+  const textarea = {
+    scrollHeight: 42,
+    style: {height:"42px"},
+    classList: {toggle() {}},
+    closest() { return {classList:{toggle() {}}}; },
+  };
+
+  resizeComposerTextarea(textarea, "chat");
+  assert.equal(textarea.style.height, "42px");
+
+  textarea.scrollHeight = 64;
+  resizeComposerTextarea(textarea, "chat");
+  assert.equal(textarea.style.height, "64px");
+
+  // A delete requests a measurement from `auto`, allowing the box to shrink.
+  textarea.scrollHeight = 42;
+  resizeComposerTextarea(textarea, "chat", {allowShrink:true});
+  assert.equal(textarea.style.height, "42px");
+});
+
 test("provider catalog helpers preserve provider-scoped model identity", () => {
   const catalog = {
     default:{provider_id:"a",model_name:"same"},
