@@ -138,7 +138,7 @@ def createWebServerApp(
     # /approvals, /downloads, /health, /commands; they come from the Gateway.
     from app.runtime import buildGatewayApp
     app = buildGatewayApp(session_manager, agent_runtime)
-    app.title = "SJTUClaw WebServer"
+    app.title = "TJUclaw WebServer"
 
     @app.middleware("http")
     async def staticCacheHeaders(request: Request, call_next):

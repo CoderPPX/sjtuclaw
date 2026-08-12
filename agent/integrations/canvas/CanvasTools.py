@@ -59,7 +59,7 @@ class ListCoursesTool(Tool):
         return ToolDefinition(
             name="canvas_list_courses",
             safety_level=SAFETY_READ_ONLY,
-            description="List the user's active Canvas courses (SJTU oc.sjtu.edu.cn).",
+            description="List the user's active Canvas courses.",
             parameters={"type": "object", "properties": {}},
         )
 

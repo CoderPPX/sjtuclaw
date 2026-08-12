@@ -1,4 +1,4 @@
-"""Entry point for the standalone SJTUClaw WebServer.
+"""Entry point for the standalone TJUclaw WebServer.
 
 Usage:
     python -m app.webserver              # production mode, default port 8000
@@ -32,7 +32,7 @@ DEFAULT_PORT = 8000
 
 
 def parseArgs(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="app.webserver", description="SJTUClaw WebServer")
+    parser = argparse.ArgumentParser(prog="app.webserver", description="TJUclaw WebServer")
     parser.add_argument("--host", default=os.environ.get("WEBSERVER_HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int, default=int(os.environ.get("WEBSERVER_PORT", DEFAULT_PORT)))
     parser.add_argument("--dev", action="store_true", default=os.environ.get("WEBSERVER_DEV", "") != "",
@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> None:
     app = createWebServerApp(getSessionManager(), getRuntime(), dev=args.dev)
 
     log_level = "info" if args.dev else "warning"
-    print(f"SJTUClaw WebServer → http://localhost:{args.port}  (dev={args.dev})", file=sys.stderr)
+    print(f"TJUclaw WebServer → http://localhost:{args.port}  (dev={args.dev})", file=sys.stderr)
 
     # Dev mode: no static cache + verbose logging. (True Python hot-reload is
     # not used because the Runtime is a singleton built once at startup; restart

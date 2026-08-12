@@ -32,6 +32,11 @@ from agent.runtime.StreamEvents import (
 CHAT_ALLOWED_TOOL_NAMES = frozenset({
     "read_attachment",
     "run_workflow",
+    # Public-web research is deliberately read-only. The agent can search and
+    # cite ordinary public pages but cannot log in, submit forms, or reach a
+    # local/private network through these tools.
+    "search_web",
+    "read_webpage",
     # Shuiyuan (Discourse) - workspace-free API tools, safe in Chat.
     "search_shuiyuan",
     "check_shuiyuan_replies",

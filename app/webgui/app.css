@@ -5657,6 +5657,76 @@ body::before {
   }
 }
 
+/* TJUclaw campus workbench.  The tool surface is a modal so normal Chat and
+   Session layout remains untouched (and keeps the IME-safe composer mounted). */
+.tongji-overlay {
+  position:fixed; inset:0; z-index:700; display:flex; align-items:center;
+  justify-content:center; padding:28px; background:rgba(7, 13, 24, .62);
+  backdrop-filter:blur(5px);
+}
+.tongji-panel {
+  width:min(980px, 100%); max-height:min(780px, calc(100vh - 56px)); overflow:hidden;
+  display:flex; flex-direction:column; border:1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  border-radius:20px; background:var(--surface); box-shadow:0 24px 90px rgba(0,0,0,.45);
+}
+.tongji-head { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:23px 28px 19px; border-bottom:1px solid var(--line); }
+.tongji-head h2 { color:var(--text); font-size:21px; letter-spacing:-.025em; }
+.tongji-kicker { display:block; color:var(--accent); font-family:var(--font-mono); font-size:10px; letter-spacing:.12em; margin-bottom:7px; }
+.tongji-close { display:grid; place-items:center; flex:0 0 auto; width:34px; height:34px; border:1px solid var(--line); border-radius:10px; background:transparent; color:var(--text-muted); cursor:pointer; }
+.tongji-close:hover { color:var(--text); border-color:var(--accent); background:var(--surface-soft); }
+.tongji-tabs { display:flex; gap:6px; padding:12px 28px; background:var(--surface-soft); border-bottom:1px solid var(--line); }
+.tongji-tabs button { border:0; border-radius:9px; padding:8px 13px; background:transparent; color:var(--text-muted); font:500 12.5px var(--font-ui); cursor:pointer; }
+.tongji-tabs button:hover { color:var(--text); background:var(--surface); }
+.tongji-tabs button.active { color:var(--accent); background:var(--surface); box-shadow:inset 0 0 0 1px var(--line); }
+.tongji-body { overflow:auto; padding:27px 28px 32px; }
+.tongji-section { max-width:900px; }
+.tongji-section h3 { color:var(--text); font-size:18px; letter-spacing:-.015em; margin-bottom:7px; }
+.tongji-section > p { color:var(--text-muted); font-size:13px; line-height:1.65; max-width:680px; }
+.tongji-section code { padding:2px 5px; border-radius:4px; background:var(--surface-soft); color:var(--accent); font-family:var(--font-mono); font-size:11px; }
+.tongji-form { display:flex; align-items:end; gap:11px; flex-wrap:wrap; margin:24px 0 19px; }
+.tongji-form label { display:flex; flex:1 1 160px; flex-direction:column; gap:6px; min-width:0; color:var(--text-muted); font:500 11px var(--font-ui); }
+.tongji-form label.wide { flex-basis:330px; }
+.tongji-form input { width:100%; height:39px; border:1px solid var(--line); border-radius:9px; background:var(--canvas); color:var(--text); padding:0 11px; font:13px var(--font-ui); outline:none; }
+.tongji-form input:focus { border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent); }
+.tongji-form button { height:39px; border:0; border-radius:9px; padding:0 15px; background:var(--accent); color:var(--accent-contrast); font:600 12px var(--font-ui); cursor:pointer; }
+.tongji-form button.secondary { background:var(--surface-soft); color:var(--text); box-shadow:inset 0 0 0 1px var(--line); }
+.tongji-form button:disabled { opacity:.55; cursor:wait; }
+.tongji-source { margin:3px 0 15px; color:var(--text-muted); font-size:12px; line-height:1.55; }
+.tongji-source a { margin-left:9px; color:var(--accent); text-decoration:none; }
+.tongji-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(205px, 1fr)); gap:11px; }
+.tongji-card { display:flex; flex-direction:column; min-height:112px; gap:5px; border:1px solid var(--line); border-radius:12px; padding:14px; background:var(--surface-soft); }
+.tongji-card strong { color:var(--text); font-size:13px; line-height:1.4; }
+.tongji-card span, .tongji-card small { color:var(--text-muted); font-size:11.5px; line-height:1.35; }
+.tongji-card small:last-child { color:var(--accent); margin-top:auto; }
+.tongji-empty { grid-column:1 / -1; color:var(--text-muted); border:1px dashed var(--line); border-radius:12px; padding:18px; font-size:12.5px; }
+.tongji-guidance { margin:19px 0 0 17px; color:var(--text-muted); font-size:12px; line-height:1.75; }
+.tongji-tutorial { margin-top:18px; border:1px solid var(--line); border-radius:12px; padding:15px 17px; color:var(--text-muted); background:var(--surface-soft); font-size:12px; line-height:1.6; }
+.tongji-tutorial strong { color:var(--text); font-size:12.5px; }
+.tongji-tutorial ol { margin:7px 0 8px 18px; }
+.tongji-tutorial small { color:var(--accent); }
+.canvas-dashboard { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin-top:18px; }
+.canvas-dashboard > div { display:flex; flex-direction:column; gap:7px; padding:14px; border:1px solid var(--line); border-radius:12px; background:var(--surface-soft); }
+.canvas-dashboard h4 { color:var(--text); font-size:12.5px; }
+.canvas-dashboard a { color:var(--accent); font-size:12px; text-decoration:none; line-height:1.45; }
+.canvas-dashboard a small { display:block; color:var(--text-muted); font-size:10.5px; }
+.canvas-dashboard span { color:var(--text-muted); font-size:12px; }
+.web-results { display:flex; flex-direction:column; gap:8px; }
+.web-results > a { display:flex; flex-direction:column; gap:5px; padding:13px 15px; border:1px solid var(--line); border-radius:11px; background:var(--surface-soft); color:inherit; text-decoration:none; }
+.web-results > a:hover { border-color:var(--accent); }
+.web-results strong { color:var(--accent); font-size:13px; }
+.web-results span { color:var(--text-muted); font-size:12px; line-height:1.48; }
+.web-results small { color:var(--text-faint); font:10px var(--font-mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@media (max-width: 700px) {
+  .tongji-overlay { padding:10px; }
+  .tongji-panel { max-height:calc(100vh - 20px); border-radius:15px; }
+  .tongji-head, .tongji-body { padding-left:18px; padding-right:18px; }
+  .tongji-tabs { padding:10px 18px; overflow:auto; }
+  .tongji-tabs button { white-space:nowrap; }
+  .tongji-form { align-items:stretch; }
+  .tongji-form label, .tongji-form label.wide, .tongji-form button { flex:1 1 100%; }
+  .canvas-dashboard { grid-template-columns:1fr; }
+}
+
 /* ── ChatGPT visual alignment ───────────────────────────────────── */
 .ui-icon {
   display: block;

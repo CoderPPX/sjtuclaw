@@ -36,6 +36,7 @@ from gateway.SchedulerRouter import createSchedulerRouter
 from gateway.SessionRouter import createSessionRouter
 from gateway.WorkspaceRouter import createWorkspaceRouter
 from gateway.WorkflowRouter import createWorkflowRouter
+from gateway.TongjiRouter import createTongjiRouter
 from agent.workflows.WorkflowRegistry import WorkflowRegistry
 from agent.workflows.RunStore import RunStore
 
@@ -271,6 +272,10 @@ def createGatewayApp(
     # Skills routes (skill index for frontends)
     if skill_registry is not None:
         app.include_router(createSkillRouter(skill_registry))
+
+    # TJUclaw's local student workbench. Its Canvas token endpoint only reports
+    # whether a token exists; the secret is never returned to the frontend.
+    app.include_router(createTongjiRouter())
 
     # Config routes (Settings UI: models/runtime/personalize)
     from gateway.ConfigRouter import ConfigRouter

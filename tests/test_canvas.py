@@ -68,7 +68,7 @@ class CanvasConfigTests(unittest.TestCase):
 
     def test_missing_returns_defaults(self) -> None:
         c = loadCanvasConfig()
-        self.assertEqual(c.base_url, "https://oc.sjtu.edu.cn")
+        self.assertEqual(c.base_url, "https://canvas.tongji.edu.cn")
         self.assertEqual(c.token, "")
         self.assertFalse(c.hasToken)
 

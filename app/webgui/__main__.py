@@ -1,4 +1,4 @@
-"""SJTUClaw Desktop - a thin launcher around the WebServer.
+"""TJUclaw Desktop - a thin launcher around the WebServer.
 
 Starts the shared WebServer (app.webserver) on localhost:8000 and embeds
 the WebGUI in a PyQt6 QWebEngineView. Before starting, it checks whether
@@ -57,23 +57,13 @@ _ensureImeContext()
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QVBoxLayout, QWidget
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QCloseEvent, QColor, QPalette
+from PyQt6.QtGui import QCloseEvent
 
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.sessions.SessionManager import SessionManager
 
 HOST = "127.0.0.1"
 PORT = 8000
-
-
-def desktopBackgroundColor() -> QColor:
-    """Return a Chromium backing colour that matches the saved UI theme."""
-    try:
-        from app.webgui.UiConfig import loadUiConfig
-        theme = loadUiConfig("webgui").default_theme
-    except Exception:
-        theme = "dark"
-    return QColor("#f7f7f8" if theme == "light" else "#212121")
 
 
 def isPortInUse(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -108,21 +98,10 @@ class DesktopApp(QMainWindow):
     def __init__(self, session_manager: SessionManager) -> None:
         super().__init__()
         self._session_manager: SessionManager = session_manager
-        self.setWindowTitle("SJTUClaw Desktop")
+        self.setWindowTitle("TJUclaw Desktop")
         self.resize(1200, 800)
 
         self._webview: QWebEngineView = QWebEngineView()
-        # QWebEngineView's default backing surface is white.  When Chromium
-        # repaints a focused textarea that surface can briefly show through a
-        # dark/coloured page on Windows.  Give both QWidget and Chromium an
-        # opaque theme-neutral backing colour before the first navigation.
-        background = desktopBackgroundColor()
-        self._webview.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
-        palette = self._webview.palette()
-        palette.setColor(QPalette.ColorRole.Base, background)
-        palette.setColor(QPalette.ColorRole.Window, background)
-        self._webview.setPalette(palette)
-        self._webview.page().setBackgroundColor(background)
         # Enable IME (needed for Chinese/Japanese/Korean input via Fcitx5/IBus).
         # WA_InputMethodEnabled + StrongFocus: Qt only forwards input-method
         # (composition) events to widgets that accept focus strongly.
@@ -150,7 +129,7 @@ def main() -> None:
     if isPortInUse(HOST, PORT):
         QMessageBox.warning(
             None,
-            "SJTUClaw Desktop",
+            "TJUclaw Desktop",
             f"端口 {PORT} 已被占用。\n可能已有 WebServer 在运行，请先关闭占用该端口的进程后重试。",
         )
         sys.exit(1)
@@ -163,7 +142,7 @@ def main() -> None:
     except Exception as exc:
         QMessageBox.critical(
             None,
-            "SJTUClaw Desktop 启动失败",
+            "TJUclaw Desktop 启动失败",
             f"初始化 Runtime 失败：\n{exc}",
         )
         sys.exit(1)
@@ -183,7 +162,7 @@ def main() -> None:
     if not waitForServer(HOST, PORT, timeout=10.0):
         QMessageBox.warning(
             None,
-            "SJTUClaw Desktop",
+            "TJUclaw Desktop",
             f"WebServer 未能在端口 {PORT} 上启动，请检查日志后重试。",
         )
         sys.exit(1)

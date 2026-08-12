@@ -59,6 +59,7 @@ from agent.integrations.canvas import (
     GetTodoTool, ListFilesTool, GetCourseUpdatesTool, DownloadFileTool,
     UploadSubmissionFileTool, SubmitAssignmentTool,
 )
+from agent.integrations.web import PublicWebClient, SearchWebTool, ReadWebPageTool
 from agent.integrations.shuiyuan.ShuiyuanTools import (
     CheckShuiyuanRepliesTool,
     CreateShuiyuanTopicTool,
@@ -257,6 +258,20 @@ def _buildRuntime(interactive: bool = False) -> None:
         capabilities=frozenset({"mcp.call"}),
         enabled=lambda: _mcp_client is not None,
         register_tools=_registerMcp,
+    ))
+
+    # Public web research is always available and never needs a provider key.
+    # It is intentionally limited to search/read of public HTML content.
+    _web_client = PublicWebClient()
+    def _registerWeb(registry: ToolRegistry) -> str:
+        registry.register(SearchWebTool(_web_client))
+        registry.register(ReadWebPageTool(_web_client))
+        return "Public web search and page-reading tools registered"
+    _integration_registry.register(IntegrationManifest(
+        name="web",
+        capabilities=frozenset({"web.read"}),
+        enabled=lambda: True,
+        register_tools=_registerWeb,
     ))
 
     # Canvas LMS tools - register if config/canvas.json has a token. Read-only

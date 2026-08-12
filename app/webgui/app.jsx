@@ -1440,6 +1440,85 @@ function ModelPicker({catalog, selection, onChange, disabled}) {
 }
 
 /* ── App ──────────────────────────────────────────────────────────── */
+function TongjiWorkbench({ onClose, notify }) {
+  const [tab, setTab] = useState("course");
+  const [major, setMajor] = useState("");
+  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [plan, setPlan] = useState(null);
+  const [courseBusy, setCourseBusy] = useState(false);
+  const [canvas, setCanvas] = useState({base_url:"https://canvas.tongji.edu.cn", configured:false, tutorial:{steps:[]}});
+  const [canvasToken, setCanvasToken] = useState("");
+  const [canvasBusy, setCanvasBusy] = useState(false);
+  const [dashboard, setDashboard] = useState(null);
+  const [query, setQuery] = useState("");
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+
+  const report = (error) => notify(error?.message || "请求未完成，请稍后重试。");
+  const loadCanvas = useCallback(async () => {
+    try { setCanvas(await requestJson("/tongji/canvas/config")); } catch (error) { report(error); }
+  }, []);
+  useEffect(() => { loadCanvas(); }, [loadCanvas]);
+  const makePlan = async (event) => {
+    event.preventDefault();
+    if (!major.trim()) return notify("请输入专业名称");
+    setCourseBusy(true);
+    try {
+      setPlan(await requestJson("/tongji/course/plan", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({major, year:Number(year), limit:12})}));
+    } catch (error) { report(error); } finally { setCourseBusy(false); }
+  };
+  const saveCanvas = async (event) => {
+    event.preventDefault();
+    if (!canvasToken.trim()) return notify("请输入 Canvas access token");
+    setCanvasBusy(true);
+    try {
+      const saved = await requestJson("/tongji/canvas/config", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({base_url:canvas.base_url, token:canvasToken})});
+      setCanvas(saved); setCanvasToken(""); notify("Canvas token 已保存在本机；重启后聊天 Agent 也可调用 Canvas 工具。");
+    } catch (error) { report(error); } finally { setCanvasBusy(false); }
+  };
+  const readCanvas = async () => {
+    setCanvasBusy(true);
+    try { setDashboard(await requestJson("/tongji/canvas/dashboard")); } catch (error) { report(error); } finally { setCanvasBusy(false); }
+  };
+  const search = async (event) => {
+    event.preventDefault();
+    if (!query.trim()) return notify("请输入搜索问题");
+    setSearchBusy(true);
+    try {
+      const response = await requestJson("/tongji/web/search", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({query, limit:8})});
+      setSearchResults(response.results || []);
+    } catch (error) { report(error); } finally { setSearchBusy(false); }
+  };
+  return <div className="tongji-overlay" role="dialog" aria-modal="true" aria-labelledby="tongji-title">
+    <section className="tongji-panel">
+      <header className="tongji-head"><div><span className="tongji-kicker">TONGJI STUDENT WORKBENCH</span><h2 id="tongji-title">TJUclaw 校园工具</h2></div><button type="button" className="tongji-close" onClick={onClose} aria-label="关闭同济工具"><Icon name="close"/></button></header>
+      <nav className="tongji-tabs" role="tablist" aria-label="同济工具">
+        <button role="tab" aria-selected={tab==="course"} className={tab==="course"?"active":""} onClick={()=>setTab("course")}>选课方案</button>
+        <button role="tab" aria-selected={tab==="canvas"} className={tab==="canvas"?"active":""} onClick={()=>setTab("canvas")}>Canvas</button>
+        <button role="tab" aria-selected={tab==="web"} className={tab==="web"?"active":""} onClick={()=>setTab("web")}>网络研究</button>
+      </nav>
+      <div className="tongji-body">
+        {tab === "course" && <section className="tongji-section">
+          <h3>一键生成选课参考</h3><p>按专业和入学/目标年份检索同济公开课程社区的候选；最终以培养方案与官方选课系统为准。</p>
+          <form className="tongji-form" onSubmit={makePlan}><label>专业<input value={major} onChange={e=>setMajor(e.target.value)} placeholder="例如：计算机科学与技术" autoFocus/></label><label>年份<input type="number" min="1900" max="2100" value={year} onChange={e=>setYear(e.target.value)}/></label><button disabled={courseBusy}>{courseBusy?"正在生成…":"生成方案"}</button></form>
+          {plan && <><div className="tongji-source">{plan.source_note} <a href={plan.sources.community_url} target="_blank" rel="noreferrer">打开 YOURTJ 社区 ↗</a> <a href={plan.sources.directory_url} target="_blank" rel="noreferrer">同济服务目录 ↗</a></div><div className="tongji-cards">{plan.recommendations.length ? plan.recommendations.map((item,index)=><article className="tongji-card" key={`${item.id||item.name}-${index}`}><strong>{item.name}</strong><span>{item.code || "课程编码待确认"}</span>{item.teacher && <small>教师：{item.teacher}</small>}{item.department && <small>{item.department}</small>}{item.rating != null && <small>公开评分：{item.rating}{item.review_count ? ` · ${item.review_count} 条评价` : ""}</small>}</article>) : <div className="tongji-empty">暂未取得匹配课程。你仍可通过上方公开社区和同济服务目录继续核对。</div>}</div><ul className="tongji-guidance">{plan.guidance.map(line=><li key={line}>{line}</li>)}</ul></>}
+        </section>}
+        {tab === "canvas" && <section className="tongji-section">
+          <h3>Canvas 作业与课程概览</h3><p>读取课程、待办、作业和公告。文件上传或提交仍沿用 Agent 的明确审批流程。</p>
+          <form className="tongji-form canvas-form" onSubmit={saveCanvas}><label className="wide">Canvas 地址<input type="url" value={canvas.base_url || ""} onChange={e=>setCanvas(c=>({...c,base_url:e.target.value}))}/></label><label className="wide">Access token<input type="password" value={canvasToken} onChange={e=>setCanvasToken(e.target.value)} placeholder={canvas.configured?"已配置；输入新 token 才会替换":"粘贴 Canvas access token"} autoComplete="off"/></label><button disabled={canvasBusy}>{canvasBusy?"处理中…":"本机保存"}</button><button type="button" className="secondary" onClick={readCanvas} disabled={canvasBusy || !canvas.configured}>连接并读取概览</button></form>
+          <div className="tongji-tutorial"><strong>获取 Canvas API token</strong><ol>{(canvas.tutorial?.steps || []).map(step=><li key={step}>{step}</li>)}</ol><small>{canvas.tutorial?.api_base_hint}</small></div>
+          {dashboard && <div className="canvas-dashboard"><div><h4>当前课程</h4>{dashboard.courses?.length ? dashboard.courses.map(course=><a key={course.id} href={course.html_url} target="_blank" rel="noreferrer">{course.name}</a>) : <span>未读取到活跃课程</span>}</div><div><h4>待办事项</h4>{dashboard.todo?.length ? dashboard.todo.map((item,index)=><a key={`${item.assignment_id}-${index}`} href={item.html_url} target="_blank" rel="noreferrer">{item.name}<small>{item.course_name}{item.due_at ? ` · 截止 ${item.due_at}` : ""}</small></a>) : <span>没有待办事项</span>}</div></div>}
+        </section>}
+        {tab === "web" && <section className="tongji-section">
+          <h3>公开网页研究</h3><p>这是 Agent 的内置只读能力：搜索公开网页，再由 Agent 用 <code>read_webpage</code> 核验来源。不会登录、提交表单或访问本机/校园内网。</p>
+          <form className="tongji-form web-form" onSubmit={search}><label className="wide">问题<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="例如：同济大学 2026 选课通知" autoFocus/></label><button disabled={searchBusy}>{searchBusy?"搜索中…":"搜索"}</button></form>
+          <div className="web-results">{searchResults.map((result,index)=><a key={`${result.url}-${index}`} href={result.url} target="_blank" rel="noreferrer"><strong>{result.title || result.url}</strong><span>{result.snippet}</span><small>{result.url}</small></a>)}</div>
+        </section>}
+      </div>
+    </section>
+  </div>;
+}
+
 function App() {
   // Chat is the neutral entry point; switching to Session is an explicit action
   // from the centered mode control rather than a persisted startup context.
@@ -1480,6 +1559,7 @@ function App() {
   const [ctxMenu, setCtxMenu] = useState(null); // { ownerId, mode, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showTongji, setShowTongji] = useState(false);
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [previewAtt, setPreviewAtt] = useState(null);
@@ -1491,8 +1571,6 @@ function App() {
   // viewport preserves auto-scroll while leaving the message column centered.
   const convRef = useRef(null);
   const composingRef = useRef(false);
-  const composerResizeFrameRef = useRef(0);
-  const composerResizeRequestRef = useRef(null);
   const refreshAbortRef = useRef(null);
   const creatingChatRef = useRef(false);
   const creatingChatPromiseRef = useRef(null);
@@ -1528,52 +1606,25 @@ function App() {
   const modelReady = !!selectedModel;
   const schedulePreview = useMemo(() => taskPreview(taskDraft), [taskDraft]);
 
-  // IME composition produces several transient input events for one Chinese
-  // character.  Do not resize within that transaction: Qt WebEngine moves the
-  // candidate window whenever the textarea's box changes.  For normal typing,
-  // coalesce resize work into a single animation frame.
-  const scheduleComposerResize = useCallback((textarea, options = {}) => {
-    if (!textarea || composingRef.current) return;
-    const previous = composerResizeRequestRef.current;
-    composerResizeRequestRef.current = {
-      textarea,
-      mode,
-      allowShrink: Boolean(options.allowShrink || previous?.allowShrink),
-      forceMeasure: Boolean(options.forceMeasure || previous?.forceMeasure),
-    };
-    if (composerResizeFrameRef.current) return;
-    composerResizeFrameRef.current = requestAnimationFrame(() => {
-      composerResizeFrameRef.current = 0;
-      const request = composerResizeRequestRef.current;
-      composerResizeRequestRef.current = null;
-      if (!composingRef.current && request?.textarea.isConnected) {
-        resizeComposerTextarea(request.textarea, request.mode, request);
-      }
-    });
-  }, [mode]);
-
   const setComposerValue = useCallback((value) => {
     const next = String(value || "");
     if (taRef.current) {
       taRef.current.value = next;
-      if (!composingRef.current) resizeComposerTextarea(taRef.current, mode, {forceMeasure:true});
+      resizeComposerTextarea(taRef.current, mode);
     }
     setHasText(next.trim().length > 0);
   }, [mode]);
 
   useEffect(() => { loadSessions(); loadChats(); loadPermissions(); }, []);
   useEffect(() => {
-    const syncHeight = () => scheduleComposerResize(taRef.current, {forceMeasure:true});
+    const syncHeight = () => resizeComposerTextarea(taRef.current, mode);
     const frame = requestAnimationFrame(syncHeight);
     window.addEventListener("resize", syncHeight);
     return () => {
       cancelAnimationFrame(frame);
-      if (composerResizeFrameRef.current) cancelAnimationFrame(composerResizeFrameRef.current);
-      composerResizeFrameRef.current = 0;
-      composerResizeRequestRef.current = null;
       window.removeEventListener("resize", syncHeight);
     };
-  }, [mode, currentId, scheduleComposerResize]);
+  }, [mode, currentId]);
   useEffect(() => {
     const el = convRef.current;
     if (!el) return;
@@ -2107,11 +2158,7 @@ function App() {
   /* ── Slash commands (Runtime-owned: complete + dispatch via Gateway) ── */
   const scheduleComplete = (v) => {
     if (cmdTimer.current) clearTimeout(cmdTimer.current);
-    if (mode === "chat") {
-      // Avoid a no-op React render for every IME composition update in Chat.
-      setCmd(current => current.open || current.items.length ? {open:false, items:[], replaceFrom:0, selected:0} : current);
-      return;
-    }
+    if (mode === "chat") { setCmd({open:false, items:[], replaceFrom:0, selected:0}); return; }
     if (!v.startsWith("/")) { setCmd({open:false, items:[], replaceFrom:0, selected:0}); return; }
     cmdTimer.current = setTimeout(() => doComplete(v), 120);
   };
@@ -2508,6 +2555,8 @@ function App() {
   };
 
   const empty = messages.length===0 && !loading;
+  const isComposing = (e) => { if (e.type==="compositionstart") composingRef.current=true; else if (e.type==="compositionend") composingRef.current=false; };
+
   return (
     <>
       {sidebarOpen && <button className="sidebar-scrim" type="button" aria-label="Close navigation"
@@ -2516,7 +2565,7 @@ function App() {
         <div className="brand">
           <span className="brand-mark">
             <img className="brand-symbol" src="/static/openclaw.svg" alt="OpenClaw" />
-            <span className="brand-copy"><strong>SJTUClaw</strong></span>
+            <span className="brand-copy"><strong>TJUclaw</strong></span>
           </span>
           <button className="sidebar-toggle" type="button" onClick={()=>setSidebarOpen(false)} aria-label="Close navigation">‹</button>
         </div>
@@ -2532,6 +2581,10 @@ function App() {
           <button className="side-btn tasks" onClick={openTasks} title="Tasks">
             <span aria-hidden="true"><Icon name="tasks"/></span>
             <span>Tasks</span>
+          </button>
+          <button className="side-btn campus" onClick={() => setShowTongji(true)} title="同济校园工具">
+            <span aria-hidden="true"><Icon name="tasks"/></span>
+            <span>同济工具</span>
           </button>
         </div>
         <div className="drawer-label">Recents</div>
@@ -2584,6 +2637,7 @@ function App() {
         <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}
           accent={accent} setAccent={setAccent}/>
       )}
+      {showTongji && <TongjiWorkbench onClose={()=>setShowTongji(false)} notify={flash}/>}
       {showWorkspace && <WorkspaceDialog
         onClose={()=>{setShowWorkspace(false); setWsInit(null);}}
         createSession={createSession}
@@ -2648,24 +2702,11 @@ function App() {
                       aria-label={mode === "chat" ? "Chat message" : "Session instructions"}
                       onChange={e => {
                         setHasText(e.target.value.trim().length > 0);
-                        const inputType = e.nativeEvent?.inputType || "";
-                        scheduleComposerResize(e.currentTarget, {allowShrink:inputType.startsWith("delete")});
+                        resizeComposerTextarea(e.currentTarget, mode);
                         scheduleComplete(e.target.value);
                       }}
-                      onKeyDown={onKey}
-                      onCompositionStart={() => {
-                        composingRef.current = true;
-                        if (composerResizeFrameRef.current) cancelAnimationFrame(composerResizeFrameRef.current);
-                        composerResizeFrameRef.current = 0;
-                        composerResizeRequestRef.current = null;
-                      }}
-                      onCompositionEnd={e => {
-                        composingRef.current = false;
-                        // One size measurement after the candidate is committed is
-                        // enough; doing it for every intermediate candidate flashes.
-                        scheduleComposerResize(e.currentTarget, {forceMeasure:true});
-                      }}
-                      placeholder={mode === "chat" ? "Message SJTUClaw" : "Describe what you need done…"}
+                      onKeyDown={onKey} onCompositionStart={isComposing} onCompositionEnd={isComposing}
+                      placeholder={mode === "chat" ? "Message TJUclaw" : "Describe what you need done…"}
                       rows={mode === "session" ? 3 : 1}/>
             <div className="composer-actions">
               <div className="composer-leading">

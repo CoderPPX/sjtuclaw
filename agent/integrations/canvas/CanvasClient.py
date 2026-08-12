@@ -1,6 +1,6 @@
 """Canvas LMS REST client (httpx, Bearer token).
 
-A lean client over the Canvas API (tested against SJTU's oc.sjtu.edu.cn). It
+A lean client over the Canvas API (configured for Tongji Canvas by default). It
 handles auth, pagination (Link rel=next), and error mapping, returning compact
 field-picked dicts so the agent can consume them without the heavy normalization
 sjtu-agent's CLI report needed. Ported from sjtu_agent/canvas_client.py,
@@ -68,7 +68,7 @@ class CanvasClient:
 
     def __init__(self, base_url: str, token: str, timeout: float = 15.0,
                  transport: httpx.BaseTransport | None = None) -> None:
-        self.base_url = (base_url or "https://oc.sjtu.edu.cn").rstrip("/")
+        self.base_url = (base_url or "https://canvas.tongji.edu.cn").rstrip("/")
         self.token = (token or "").strip()
         self.timeout = timeout
         if not self.token:

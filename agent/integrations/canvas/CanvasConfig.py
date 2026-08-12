@@ -13,7 +13,9 @@ from pathlib import Path
 import json
 
 CANVAS_CONFIG_PATH = Path("config/canvas.json")
-DEFAULT_CANVAS_BASE_URL = "https://oc.sjtu.edu.cn"
+# Tongji Canvas uses the standard Canvas REST API.  Keeping the URL editable
+# still supports a student's department-specific or self-hosted Canvas site.
+DEFAULT_CANVAS_BASE_URL = "https://canvas.tongji.edu.cn"
 
 
 class CanvasConfigError(Exception):
@@ -48,6 +50,7 @@ def loadCanvasConfig() -> CanvasConfig:
 
 def saveCanvasConfig(config: CanvasConfig) -> None:
     """Save config/canvas.json."""
+    CANVAS_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CANVAS_CONFIG_PATH.write_text(
         json.dumps({
             "base_url": config.base_url,
