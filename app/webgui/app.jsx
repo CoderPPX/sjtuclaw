@@ -6,7 +6,7 @@ import {
   WEEKDAYS, pad2, localDateInputValue, localTimeInputValue, isoWithLocalOffset,
   localDateTimeToIso,
 } from "./lib/context.js";
-import { renderAssistantMarkdown, renderPreviewMarkdown } from "./lib/markdown.js";
+import { renderAssistantMarkdown, renderPreviewMarkdown, whenMathReady } from "./lib/markdown.js";
 import {
   asCopyText, isLongToolText,
   groupToolRuns, toolGroupCopyText,
@@ -219,6 +219,12 @@ function Pending() { return (<div className="step step-pending"><div className="
 
 const MemoizedStep = React.memo(Step);
 const MemoizedToolGroup = React.memo(ToolGroup);
+
+// Coalesce streaming renders to at most one per interval (prompts/markdown.md
+// §16). Value chosen by `npm run perf:batch`: at 32ms the burst workload drops
+// render_count 86->23 and parse_amplification 48x->13x with imperceptible
+// latency (+16ms worst case, still ~30fps feel).
+const STREAM_RENDER_INTERVAL_MS = 32;
 
 // Truncate text to at most `maxLines` lines, appending an ellipsis if cut.
 function truncateLines(text, maxLines) {
@@ -1513,6 +1519,7 @@ function App() {
     () => messages.filter(m => m && m.type),
     [messages],
   );
+  const [mathTick, setMathTick] = useState(0); // bumped once when lazy KaTeX becomes ready
   const renderedMessages = useMemo(
     () => groupToolRuns(validMessages),
     [validMessages],
@@ -1561,7 +1568,13 @@ function App() {
     setHasText(next.trim().length > 0);
   }, [mode]);
 
-  useEffect(() => { loadSessions(); loadChats(); loadPermissions(); }, []);
+  useEffect(() => {
+    if (typeof performance !== "undefined" && performance.mark) performance.mark("app-mounted"); // perf harness (first UI render)
+    // KaTeX loads lazily (lib/markdown.js). When it becomes ready, bump
+    // mathTick so completed messages re-render with real math.
+    whenMathReady(() => setMathTick(t => t + 1));
+    loadSessions(); loadChats(); loadPermissions();
+  }, []);
   useEffect(() => {
     const syncHeight = () => scheduleComposerResize(taRef.current, {forceMeasure:true});
     const frame = requestAnimationFrame(syncHeight);
@@ -2372,8 +2385,31 @@ function App() {
     streamAbortRef.current = controller;
     let queuedText = "";
     let frameId = 0;
-    const flushText = () => {
-      frameId = 0;
+    let lastFlushMs = 0;
+    // Coalesce renders to at most one per STREAM_RENDER_INTERVAL_MS. Dispatch
+    // stays RAF-batched; the interval additionally skips the actual render when
+    // one just happened (e.g. a burst frame), deferring to the next frame. The
+    // value is data-driven by `npm run perf:batch` (burst render_count -73% at
+    // 32ms, amplification 48x -> 13x) — see prompts/markdown.md §16.
+    const scheduleFlush = () => {
+      if (frameId) return;
+      frameId = requestAnimationFrame(() => {
+        frameId = 0;
+        if (!queuedText) return;
+        const now = performance.now();
+        if (now - lastFlushMs < STREAM_RENDER_INTERVAL_MS) {
+          scheduleFlush(); // too soon: coalesce into the next frame
+          return;
+        }
+        lastFlushMs = now;
+        const textChunk = queuedText;
+        queuedText = "";
+        if (isViewingRun()) dispatchMsg({type:"widen", text:textChunk});
+      });
+    };
+    const flushTextNow = () => {
+      // Terminal events (tool_call/done/finally) must not be throttled.
+      if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
       if (!queuedText) return;
       const textChunk = queuedText;
       queuedText = "";
@@ -2381,7 +2417,7 @@ function App() {
     };
     const queueText = (textChunk) => {
       queuedText += String(textChunk || "");
-      if (!frameId) frameId = requestAnimationFrame(flushText);
+      scheduleFlush();
     };
     let terminalError = "";
     try {
@@ -2400,13 +2436,13 @@ function App() {
         if (ev.type === "text") {
           if (isViewingRun()) queueText(ev.text);
         } else if (ev.type === "tool_call") {
-          flushText();
+          flushTextNow();
           if (isViewingRun()) dispatchMsg({type:"add-tool", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, arguments:ev.arguments});
         } else if (ev.type === "tool_result") {
-          flushText();
+          flushTextNow();
           if (isViewingRun()) dispatchMsg({type:"add-result", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
         } else if (ev.type === "done") {
-          flushText();
+          flushTextNow();
         } else if (ev.type === "image") {
           if (isViewingRun()) {
             dispatchMsg({type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
@@ -2432,7 +2468,7 @@ function App() {
           if (isViewingRun()) showNotice(`✓ Auto-approved ${label} — ${ev.reason||"by rule/mode"}`);
         }
       }
-      flushText();
+      flushTextNow();
       if (runMode === "chat") await loadChats();
       else await loadSessions();
     } catch(er) {
@@ -2443,7 +2479,7 @@ function App() {
       }
     } finally {
       if (frameId) cancelAnimationFrame(frameId);
-      flushText();
+      flushTextNow();
       if (streamAbortRef.current === controller) streamAbortRef.current = null;
       clearOwnerRun(runKey);
       if (isViewingRun()) {
@@ -2609,7 +2645,7 @@ function App() {
                   const isLast = i===grouped.length-1;
                   const s = streaming && isLast && m.type==="assistant";
                   if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m}/>;
-                  return <MemoizedStep key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt}/>;
+                  return <MemoizedStep key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
                 })}
                 {loading && !streaming && !pendingApproval && <Pending/>}
               </>

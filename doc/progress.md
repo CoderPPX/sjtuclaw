@@ -1986,3 +1986,238 @@ decoded" 并改指 `copy_attachment_to_workspace`+`read_file`；而 `ReadFileToo
 - `tests/test_task_commands.py`（7 测试）：add(cron/at)、list(name+id+owner-scoped)、
   delete by name、`--id`、歧义报错、缺 schedule 报错、无 owner 报错。
 - 全量 **535 测试通过**（+7），无回归。
+
+---
+
+## Phase 0: Markdown Renderer Performance Harness（markdown.md §0-§10）
+
+### 改动
+- 新建 `perf/` 目录，按 `prompts/markdown.md` §3.2 布局：
+  - `fixtures/`：plain-short / markdown-medium(10KB) / markdown-large(50KB) /
+    code-heavy / math-heavy(70 公式) / mixed-heavy(真实 Agent 风格) / links-heavy /
+    malformed-stream，以及 `conversation.json`（240 条消息）。
+  - `stream/`：10-tps / 30-tps / burst 三种 token 节奏（chunk 刻意切分单词与公式）。
+  - `browser/`：`perf-page.html` + `perf-entry.js`（esbuild 打包 **真实**
+    `app/webgui/lib/markdown.js`，暴露 `window.perfHarness`）；`perf-bundle.js` 为
+    gitignored 生成物，由 `scripts/build-perf.sh` 构建，每次运行自动重建。
+  - `runner/`：`browser.mjs`（Playwright + 系统 Chrome，`file://` 驱动 + 冷/热
+    load 子进程拉起 webserver）、`compare.mjs`（§36 阈值 + §7 预算门控）、
+    `report.mjs`（§35 dashboard）。
+  - `baseline/baseline.json`（提交物）+ `README.md`。
+- `markdown.js`：新增 `perfHooks` / `setPerfHooks`（默认 null 零开销），在
+  render 调用点埋点，产出 render_count / parsed_chars / parse_amplification。
+- `app.jsx`：App 挂载 effect 增加 `performance.mark("app-mounted")`（一行）。
+- package.json：devDep 加 `playwright@^1.62.1`（用系统 Chrome，不下载浏览器）；
+  新增 `build:perf` / `perf` / `perf:baseline` / `perf:compare` / `perf:report`。
+- `.gitignore`：排除 `perf/browser/perf-bundle.js`、`perf/latest.json`。
+
+### 基线（2026-08-11，git 931d836）
+- COLD load：initial_js **721KB**、katex_css **360KB**、font 2、请求 52、
+  first_ui_render **290ms**；WARM：74ms。
+- stream：p95 0.6-0.9ms/flush，**parse_amplification ≈ 48.1x**（86 次 render /
+  累计 ~22KB 解析 / 465 输入字符）。
+- 单次渲染 p95：math-heavy **26.7ms**（超预算 10ms，KaTeX 主导）、markdown-large
+  13.5ms、code-heavy ~10ms、plain-short 0.2ms。
+- 正确性：8 fixtures final-HTML sha256 快照 + malformed-stream 中间态不抛且
+  final 一致。
+
+### 设计要点
+- 测真实渲染代码：perf-bundle 直接 import 生产模块，非拷贝非重实现。
+- 零生产开销埋点：perfHooks 回调默认 null，调用点仅一次 truthy 判断。
+- Playwright `executablePath` 指向 `/usr/bin/google-chrome`（PERF_CHROME 可覆盖），
+  不触发浏览器下载。
+- CPU/stream 基准走 `file://`，确定性、无需服务；load 指标走真实 SPA +
+  Resource Timing + `app-mounted` 标记。
+- 正确性只强制 **final** HTML 一致（§10），intermediate 状态允许随优化变化。
+
+### 注意事项
+- `perf:baseline` 与 `perf` 均含 `--load`（webserver 需能启动，失败则优雅跳过）。
+- `npm run check:webgui` 仍守 app.js 提交产物与源码同步（app.jsx 改了 mark，
+  已重建并提交）。
+
+---
+
+## Phase 1: Bundle / Load Optimization + KaTeX 懒加载（markdown.md §11-§14）
+
+### 改动
+- **KaTeX JS code-split**：新建 `app/webgui/lib/katex-entry.js`（`export { katex as
+  markdownItKatex } from "@mdit/plugin-katex"`）+ `scripts/build-katex-chunk.sh`，
+  产出提交物 `app/webgui/katex-chunk.js`（ESM，271KB，自包含）。
+  `markdown.js` 移除静态 `@mdit/plugin-katex` import，改用**运行时派生的动态
+  import**（`/static/katex-chunk.js?v=<app.js 版本>`，esbuild IIFE 下保留运行时
+  import、不被打包/解析——已实证）。首帧含公式但 chunk 未就绪时按字面量渲染且
+  **不进缓存**，`whenMathReady` 回调触发 app.jsx 的 `mathTick` 状态一次性重渲染
+  已完成消息。
+- **KaTeX CSS 懒注入**：`index.html` 移除 eager `<link katex.css>`（360KB+字体
+  出首屏）；`markdown.js` 在首次检测到公式时 JS 注入带版本号的
+  `/static/katex.css?v=...`。
+- **Server.py**：`_assetVersion()` mtime 元组加入 `katex-chunk.js`（chunk 变更时
+  版本号随之 bump）。
+- **check-webgui-bundle.sh**：新增对 `katex-chunk.js` 的 cmp 守卫。
+- **Node/测试路径**：`activateMathWithModule(mod)` 让测试与 perf harness 直接注入
+  真实 `@mdit/plugin-katex`（浏览器 chunk URL 在 Node 不可解析）；`webgui_lib.test.mjs`
+  增加 `test.before` 激活钩子。
+- **§12 linkify 测量**：`markdown.js` 读可选的 `window.__MD_BENCH__.linkify`（默认
+  true，生产零影响）；`perf-page.html?linkify=0` + `npm run perf:linkify` 对比。
+
+### 收益（vs Phase 0 baseline）
+- **initial_js_bytes 721KB → 455KB（-37%）**
+- **initial_css_bytes 538KB → 178KB（-67%）**，katex_css_bytes = 0（无公式页面不拉取）
+- **first_ui_render_ms 290ms → 215ms（-26%）**
+- 请求数 52 → 11
+- compare 门控：0 FAIL / 0 WARN；8 fixtures 正确性哈希与 baseline 一致。
+
+### linkify 决策
+两轮 `perf:linkify` 结果矛盾（off: +13.6% 慢 / -21.0% 快），差异 ~1-2ms，属测量
+噪声（§36 明确警告 benchmark 噪声）。**保留 linkify:true**：无明确收益、功能上有
+价值（Agent 输出裸 URL 可点击）、markdown-it linkify 本身轻量。
+
+### 端到端验证（Playwright + 真实 webserver）
+- (a) 无公式页面：head 无 katex.css link、不请求 katex-chunk.js / katex.css。
+- (b) 懒路径：首帧字面量公式 → JS 注入 CSS → chunk 就绪后真实 KaTeX 渲染 →
+  HTTP 拉取 katex-chunk.js 成功。
+
+### 设计要点
+- 动态 import 用**运行时派生 URL**（从 app.js script src 解析版本号），既避免
+  esbuild 构建期解析报错，又天然带 cache-busting 版本。
+- 懒加载期间的降级渲染**不缓存**，避免已完成的降级 HTML 永久驻留缓存；
+  `mathTick` 一次性重渲染补上。
+- KaTeX chunk 是 `format=esm`，可从 IIFE app.js 动态 import。
+
+---
+
+## Phase 2: Streaming Render Batching + Completed-Message Freeze（markdown.md §15-§18）
+
+### 改动
+- **app.jsx 渲染间隔节流**：dispatch 层 RAF 批处理本就存在（queueText/flushText）。
+  新增 `STREAM_RENDER_INTERVAL_MS = 32`：RAF 帧内若距离上次实际渲染不足
+  interval，则 coalesce 到下一帧（`scheduleFlush`），`lastFlushMs` 记录实际
+  渲染时刻。**terminal 事件（tool_call / tool_result / done / 循环后 / finally）
+  改用 `flushTextNow()` 即时渲染，绝不节流**。
+- **harness 扩展**：
+  - `perf-entry.js` 的 `runStream(chunks, {renderIntervalMs})` 模拟 UI 调度
+    （按模拟时钟 coalesce，`renderIntervalMs=0` 为逐 chunk 基线）。
+  - `npm run perf:batch`：sweep 0/16/32/50ms，输出各档 render_count /
+    parse_amplification / p95，按 burst 降幅 ≥50% 推荐默认值。
+  - **修复 burst fixture**：原 `burstSegments` 是 tps 值（10/4…）反而比 10-tps
+    慢，未代表真实 LLM 突发。改为高突发段（100 tps → 10ms/chunk）+ 500ms 停顿。
+- **compare.mjs 噪声地板**：baseline 与 latest 均 <1ms 时不做百分比门控
+  （§36 明确亚毫秒测量噪声主导；malformed-stream 0.1ms 摆动即 +50% 误报）。
+
+### 数据（npm run perf:batch，interval sweep）
+| interval | 10-tps | 30-tps | burst |
+| --- | --- | --- | --- |
+| 0 | rc 86 / 48.1x | rc 86 / 48.1x | rc 86 / 48.1x |
+| 16 | rc 86 | rc 86 | rc 44 / 24.3x |
+| **32** | rc 86 | rc 86 | **rc 23 / 12.8x（-73%）** |
+| 50 | rc 86 | rc 44 / 24.8x | rc 23 / 12.8x |
+
+- **默认 32ms**：burst render_count -73%、amplification 48x→13x（§18 成功标准
+  达成），+16ms 最坏延迟仍 ~30fps。
+- token 节奏流（10/30 tps）coalesce 少——符合预期，突发才是 CPU 大头。
+
+### §17 冻结审计
+`MemoizedStep = React.memo(Step)` + done 后服务器 `refreshMessages` 重载已完成
+消息；streaming 期间仅有 active 消息 re-render。Phase 1 的 `mathTick` 是完成
+消息唯一的一次性重渲染（KaTeX chunk 就绪）。**冻结已满足，无需改动**。
+
+### §40 停止条件（数据驱动）
+- stream p95 0.7ms（预算 16ms）；long tasks = 0。
+- 满足"stream p95 < 8ms 且 long tasks = 0" → **不进入 Phase 4（增量解析器）**。
+
+### 验证
+- check:webgui 同步；13 node 测试；Python 全绿；SPA 冒烟（挂载 + 无 console/page
+  错误）。
+- compare：0 FAIL / 0 WARN（含噪声地板修复）。
+
+---
+
+## Phase 3: Only-Complete-Math Rendering + KaTeX LRU Cache（markdown.md §19-§22）
+
+### 改动
+- 新建 `app/webgui/lib/math-cache.js`：
+  - `scanMath(source)`：§19.1 源码级状态机（TEXT / INLINE_MATH / BLOCK_MATH /
+    CODE / INLINE_CODE），fence 与行内代码感知。返回 `hasMath`、
+    `incompleteBlock`（未闭合 `$$...$$` 至 EOF）、`blockOpenIdx`。
+  - `createKatexCache(limit=300)`：有界 LRU（get 触摸置 MRU、超限淘汰最旧）。
+  - `neutralizeIncompleteMath(source, openIdx)`：把未闭合 block 的起始 `$$`
+    转义为 `\$\$`，插件视为字面量、渲染原始 latex。
+  - `installMathRendererWrappers(md, hooks, cache)`：包装 `math_block` /
+    `math_inline`，缓存键 `d|latex` / `i|latex`（§21），命中返回缓存 HTML。
+- `markdown.js`：`scanMath` 替换正则检测（fence 感知）；**唯一产生 katex-error
+  的不完整情况是未闭合 `$$`**（已实证：未闭合 `$`/`\(`/`\[` 不产生 math token）
+  → 检测到 `incompleteBlock` 时先 `neutralizeIncompleteMath` 再渲染、计数
+  `onIncompleteMath`、**不缓存**；`installMathPlugin` 时创建 katex 缓存并安装
+  包装器；`clearMarkdownCaches` 同时清 katex 缓存。
+- `perfHooks`：新增 `onMathCacheHit` / `onMathCacheMiss`。
+- `perf-entry.js`：runStream 输出 `math_render_count`、`incomplete_math_render_count`、
+  `math_cache_hit_rate`、`katex_total_ms`、`katex_p95`。
+- `report.mjs`：dashboard 加 KaTeX 区块。
+- `compare.mjs`：噪声判定从"值 <1ms"改为"**绝对差 <1ms**"（覆盖 2.5ms 量级
+  fixture 的 ±30% run 摆动，如 mixed-heavy 3.3 vs 2.5 的 0.8ms 差）。
+- `browser.mjs`：`bundleStale` 纳入 `markdown.js`/`math-cache.js` 传递依赖
+  （否则改 renderer 不触发 perf-bundle 重建，造成陈旧测量）。
+- 修正 scanMath 内联代码判定：反引号**仅当同行有闭合反引号**才进入
+  INLINE_CODE——未闭合 `` ` `` 按字面量（markdown-it 同行为），否则会吞掉
+  后续 ``` 围栏导致围栏内 `$$` 误判（malformed-stream 实测触发）。
+
+### 数据（vs Phase 2）
+- **stream p95 0.7ms → 0.2ms**：流式回放中重复公式命中 KaTeX LRU，剩余几乎全为
+  markdown-it parse。
+- **incomplete_math_render_count = 7**（30-tps 回放中 7 次 flush 有未闭合 `$$`，
+  全部中性化、**未调用 KaTeX**、无 katey-error）。
+- **math_cache_hit_rate = 100%**（warm 稳态；观察指标，§22 不设硬目标）。
+- 单次渲染 math-heavy p95 ~27ms 不变（runSingle 每次清缓存测冷 KaTeX）。
+- 正确性：**8/8 fixtures final-HTML sha256 与 baseline 一致**（含 malformed-stream
+  流式中间态不抛且 final 一致）。
+
+### 验证
+- 16 node 测试（未完成公式断言按 §19.1 更新为"无 katey-error、原始 latex 可见"，
+  新增 incomplete 计数 / 缓存命中 / scanMath+LRU 三组测试）；Python 全绿；
+  check:webgui 同步；端到端懒加载验证通过（含包装器）。
+- compare：0 FAIL / 0 WARN。
+
+### 设计要点
+- **完整公式判定的权威依据**：源码级状态机（§19.1），不是 Plan 阶段的
+  "token 尾部 \n" 启发式（实测被流式末尾 \n 击穿）。
+- 中性化只转义未闭合 block 的**起始** `$$`，完整公式照常渲染；中性化结果
+  **不入缓存**（一旦 block 闭合，下次 flush 渲染真公式）。
+- 缓存包装器在 `.use()` 之后安装，继承插件宏/选项处理，不重实现 KaTeX。
+
+---
+
+## 重新评估 Phase 4-6（2026-08-11，数据门控）
+
+按 `prompts/markdown.md` §40/§41 对 Phase 4-6 做**重新度量**，结论全部为
+**不实施**：
+
+### Phase 4（增量解析器）— 不实施
+- 依据：stream p95 **0.2ms**（§40 stop 阈值 8ms 远未触及）、markdown parse
+  只占 update 的极小部分、无 long task。§40 明确"不要立即实现 Incremental
+  Markdown Parser"。parse_amplification 数值仍高（48x/13x）但**绝对时间极小**，
+  优化收益趋近于零、正确性风险最大。
+
+### Phase 5（Web Worker）— 不实施
+- 依据：streaming 期间 **long tasks = 0**、无主线程阻塞。§30 要求"只有
+  Markdown parse 仍导致 Main Thread blocking 才考虑 Worker"。Worker 还会引入
+  postMessage / structured clone / 调度复杂度。
+
+### Phase 6（会话虚拟化）— 不实施
+- 依据（新测量 `npm run perf:conversation`，240/480/960 条消息真实 DOM）：
+  - **滚动帧率极佳**：scroll p95 **0.5ms / 0.1ms / 0.1ms**（预算 16ms）——DOM
+    /layout/paint 不是逐帧瓶颈；
+  - **随规模平缓**：240→960 消息滚动帧率不劣化（0.5→0.1ms），无 §32 所述
+    "100+ 消息后开始掉帧"；
+  - scroll long task **固定 1 个**（首次布局一次性成本，不随消息数增长）。
+- 附带观察：一次性渲染 240-960 条消息约 67-114ms（含 KaTeX），但属一次性
+  成本；真实 SPA 按需渲染 + 消息缓存 + 服务器端列表，不会整体急切渲染。
+
+### 结论
+当前瓶颈已不在 markdown 解析 / 主线程 / 长会话 DOM。Phase 4-6 均无数据支撑，
+维持"Phase 0-3 即当前最优状态"。harness（`--batch` / `--linkify` /
+`--conversation`）已就绪，未来任何一项重新成为瓶颈时可再度量决策。
+
+### 新增工具
+- `perf-entry.js` 新增 `runConversation(messages, {repeat})`：渲染→挂载→滚动
+  分阶段归属 long task，输出 scroll frame 分布 / init/scroll longtask / DOM 节点数。
+- `npm run perf:conversation`：§32 长会话 DOM 基准（240/480/960 条，随规模判定）。

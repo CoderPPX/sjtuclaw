@@ -6,12 +6,22 @@
   "description": "SJTUClaw - a minimal AI Agent Runtime (course project).",
   "scripts": {
     "build:webgui": "bash scripts/build-webgui.sh",
+    "build:katex-chunk": "bash scripts/build-katex-chunk.sh",
     "watch:webgui": "bash scripts/build-webgui.sh --watch",
     "check:webgui": "bash scripts/check-webgui-bundle.sh",
-    "test:webgui": "node --test tests/webgui_lib.test.mjs"
+    "test:webgui": "node --test tests/webgui_lib.test.mjs",
+    "build:perf": "bash scripts/build-perf.sh",
+    "perf": "node perf/runner/browser.mjs --load",
+    "perf:baseline": "node perf/runner/browser.mjs --baseline --load",
+    "perf:compare": "node perf/runner/compare.mjs",
+    "perf:report": "node perf/runner/report.mjs",
+    "perf:linkify": "node perf/runner/browser.mjs --linkify",
+    "perf:batch": "node perf/runner/browser.mjs --batch",
+    "perf:conversation": "node perf/runner/browser.mjs --conversation"
   },
   "devDependencies": {
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.1",
+    "playwright": "^1.62.1"
   },
   "dependencies": {
     "@mdit/plugin-katex": "^1.0.3",
