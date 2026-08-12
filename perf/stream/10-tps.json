@@ -1,0 +1,346 @@
+[
+  {
+    "chunk": "## ",
+    "delayMs": 0
+  },
+  {
+    "chunk": "Attention ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "机制详解\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "Attention ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "的核心公式是：\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "$$\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\\text{Attention}(Q, ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "K, ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "V) ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "= ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right) ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "V\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "$$\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "其中 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "$d_k$ ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "是 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "Key ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "的维度。**缩放**是为了防止点积过大导致 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "softmax ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "梯度消失。\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "### ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "为什么要缩放\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "当维度 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "$d_k$ ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "较大时，点积的方差会随之增大。例如对于均值为 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "0、方差为 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "1 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "的\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "随机变量，$Q ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\\cdot ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "K$ ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "的方差是 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "$d_k$。不缩放的话，softmax ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "会进入梯度极小\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "的区域，训练会变得非常缓慢。\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "```python\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "def ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "scaled_dot_product_attention(Q, ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "K, ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "V):\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "d_k ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "= ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "K.shape[-1]\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "scores ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "= ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "Q ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "@ ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "K.transpose(-2, ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "-1) ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "/ ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "math.sqrt(d_k)\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "weights ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "= ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "torch.softmax(scores, ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "dim=-1)\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": " ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "return ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "weights ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "@ ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "V\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "```\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "\n",
+    "delayMs": 100
+  },
+  {
+    "chunk": "以上就是 ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "Attention ",
+    "delayMs": 100
+  },
+  {
+    "chunk": "的完整推导。",
+    "delayMs": 100
+  }
+]

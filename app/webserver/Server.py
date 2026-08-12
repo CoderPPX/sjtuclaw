@@ -61,6 +61,7 @@ def _assetVersion() -> str:
         WEBGUI_DIR / "chatgpt.css",
         WEBGUI_DIR / "fonts.css",
         WEBGUI_DIR / "katex.css",
+        WEBGUI_DIR / "katex-chunk.js",
         WEBGUI_DIR / "openclaw.svg",
     )
     try:

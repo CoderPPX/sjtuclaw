@@ -1,0 +1,268 @@
+{
+  "generated_at": "2026-08-11T07:54:22.331Z",
+  "git_commit": "406a0a2",
+  "environment": {
+    "node": "v24.13.0",
+    "chrome": "/usr/bin/google-chrome",
+    "playwright": "installed"
+  },
+  "fixtures": {
+    "code-heavy": {
+      "single": {
+        "markdown_render_ms": {
+          "count": 30,
+          "mean": 6.0366666666542494,
+          "p50": 6,
+          "p95": 7.599999999627471,
+          "p99": 8.400000000372529,
+          "max": 8.400000000372529
+        },
+        "input_chars": 5227,
+        "long_task_count": 0,
+        "max_long_task_ms": 0,
+        "long_animation_frame_count": 0,
+        "max_frame_duration_ms": 0
+      },
+      "correctness": {
+        "final_html_sha256": "7d0868578388b4059fbdaf3e3def613dbd64eaa753696b0500fa2b6fd3220e31"
+      }
+    },
+    "links-heavy": {
+      "single": {
+        "markdown_render_ms": {
+          "count": 30,
+          "mean": 4.486666666716337,
+          "p50": 4.5,
+          "p95": 6.599999999627471,
+          "p99": 7.299999998882413,
+          "max": 7.299999998882413
+        },
+        "input_chars": 11881,
+        "long_task_count": 0,
+        "max_long_task_ms": 0,
+        "long_animation_frame_count": 0,
+        "max_frame_duration_ms": 0
+      },
+      "correctness": {
+        "final_html_sha256": "9ce7fc6d670cbad0a477fbf519033cd9597bc4cec2018480af26258ec161dcaa"
+      }
+    },
+    "malformed-stream": {
+      "single": {
+        "markdown_render_ms": {
+          "count": 30,
+          "mean": 0.1599999999627471,
+          "p50": 0.10000000149011612,
+          "p95": 0.30000000074505806,
+          "p99": 0.40000000037252903,
+          "max": 0.40000000037252903
+        },
+        "input_chars": 270,
+        "long_task_count": 0,
+        "max_long_task_ms": 0,
+        "long_animation_frame_count": 0,
+        "max_frame_duration_ms": 0
+      },
+      "correctness": {
+        "final_html_sha256": "35fe49a736621a0c84e72dcf96b49aef49f61e605af511633dde94fbb9e33609",
+        "streaming_steps_pass": true,
+        "streaming_step_count": 8,
+        "streaming_final_matches": true
+      }
+    },
+    "markdown-large": {
+      "single": {
+        "markdown_render_ms": {
+          "count": 30,
+          "mean": 7.263333333407839,
+          "p50": 6.200000001117587,
+          "p95": 13.900000000372529,
+          "p99": 15.900000000372529,
+          "max": 15.900000000372529
+        },
+        "input_chars": 50977,
+        "long_task_count": 0,
+        "max_long_task_ms": 0,
+        "long_animation_frame_count": 0,
+        "max_frame_duration_ms": 0
+      },
+      "correctness": {
+        "final_html_sha256": "13cd91bf59700132f12a8b376fa80e3e6c7884f1a6a10d34d31782e9a8e353ee"
+      }
+    },
+    "markdown-medium": {
+      "single": {
+        "markdown_render_ms": {
+          "count": 30,
+          "mean": 1.336666666654249,
+          "p50": 1.200000001117587,
+          "p95": 2.099999999627471,
+          "p99": 2.199999999254942,
+          "max": 2.199999999254942
+        },
+        "input_chars": 10461,
+        "long_task_count": 0,
+        "max_long_task_ms": 0,
+        "long_animation_frame_count": 0,
+        "max_frame_duration_ms": 0
+      },
+      "correctness": {
+        "final_html_sha256": "264244d803ae5f142f5d8b18f03ee7b196334806c818ff690e33cc6b79a51776"
+      }
+    },
+    "math-heavy": {
+      "single": {
+        "markdown_render_ms": {
+          "count": 30,
+          "mean": 15.623333333370587,
+          "p50": 13.600000001490116,
+          "p95": 25.399999998509884,
+          "p99": 32,
+          "max": 32
+        },
+        "input_chars": 5671,
+        "long_task_count": 0,
+        "max_long_task_ms": 0,
+        "long_animation_frame_count": 0,
+        "max_frame_duration_ms": 0
+      },
+      "correctness": {
+        "final_html_sha256": "18ca8e02725988e841692a5248f12195bf0fa12b0902414ce9ba80dd9eb63b82"
+      }
+    },
+    "mixed-heavy": {
+      "single": {
+        "markdown_render_ms": {
+          "count": 30,
+          "mean": 2.173333333308498,
+          "p50": 2.199999999254942,
+          "p95": 2.799999998882413,
+          "p99": 2.799999998882413,
+          "max": 2.799999998882413
+        },
+        "input_chars": 4235,
+        "long_task_count": 0,
+        "max_long_task_ms": 0,
+        "long_animation_frame_count": 0,
+        "max_frame_duration_ms": 0
+      },
+      "correctness": {
+        "final_html_sha256": "96c36208fbe1fa2cfa1cefa6592a27b2021a8ef6573fddac0e34d6a5d8887261"
+      }
+    },
+    "plain-short": {
+      "single": {
+        "markdown_render_ms": {
+          "count": 30,
+          "mean": 0.1566666666418314,
+          "p50": 0.19999999925494194,
+          "p95": 0.30000000074505806,
+          "p99": 0.30000000074505806,
+          "max": 0.30000000074505806
+        },
+        "input_chars": 981,
+        "long_task_count": 0,
+        "max_long_task_ms": 0,
+        "long_animation_frame_count": 0,
+        "max_frame_duration_ms": 0
+      },
+      "correctness": {
+        "final_html_sha256": "9a8e358a3031fe94f1b2ae084ae68f55a2e5a8da27a6a6b8ccf6f68d8bf81585"
+      }
+    }
+  },
+  "streams": {
+    "10-tps": {
+      "stream_update_ms": {
+        "count": 2580,
+        "mean": 0.08065891472781582,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "p99": 0.30000000074505806,
+        "max": 2.699999999254942
+      },
+      "render_count": 86,
+      "parsed_chars": 25040,
+      "input_chars": 521,
+      "parse_amplification": 48.061420345489445,
+      "math_render_count": 0,
+      "incomplete_math_render_count": 7,
+      "math_cache_hit_rate": 1,
+      "katex_total_ms": 0,
+      "katex_p95": 0,
+      "long_task_count": 0,
+      "max_long_task_ms": 0,
+      "long_animation_frame_count": 0,
+      "max_frame_duration_ms": 0
+    },
+    "30-tps": {
+      "stream_update_ms": {
+        "count": 2580,
+        "mean": 0.07511627906933427,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "p99": 0.30000000074505806,
+        "max": 1.300000000745058
+      },
+      "render_count": 86,
+      "parsed_chars": 25040,
+      "input_chars": 521,
+      "parse_amplification": 48.061420345489445,
+      "math_render_count": 0,
+      "incomplete_math_render_count": 7,
+      "math_cache_hit_rate": 1,
+      "katex_total_ms": 0,
+      "katex_p95": 0,
+      "long_task_count": 0,
+      "max_long_task_ms": 0,
+      "long_animation_frame_count": 0,
+      "max_frame_duration_ms": 0
+    },
+    "burst": {
+      "stream_update_ms": {
+        "count": 2580,
+        "mean": 0.08011627906947866,
+        "p50": 0.09999999962747097,
+        "p95": 0.2000000011175871,
+        "p99": 0.30000000074505806,
+        "max": 1.300000000745058
+      },
+      "render_count": 86,
+      "parsed_chars": 25040,
+      "input_chars": 521,
+      "parse_amplification": 48.061420345489445,
+      "math_render_count": 0,
+      "incomplete_math_render_count": 7,
+      "math_cache_hit_rate": 1,
+      "katex_total_ms": 0,
+      "katex_p95": 0,
+      "long_task_count": 0,
+      "max_long_task_ms": 0,
+      "long_animation_frame_count": 0,
+      "max_frame_duration_ms": 0
+    }
+  },
+  "load": {
+    "cold": {
+      "initial_js_bytes": 468648,
+      "initial_css_bytes": 182020,
+      "katex_css_bytes": null,
+      "katex_font_requests": 2,
+      "initial_request_count": 11,
+      "load_event_ms": 380.09999999962747,
+      "dom_content_loaded_ms": 375.59999999962747,
+      "first_ui_render_ms": 235
+    },
+    "warm": {
+      "initial_js_bytes": 468348,
+      "initial_css_bytes": 181120,
+      "katex_css_bytes": null,
+      "katex_font_requests": 2,
+      "initial_request_count": 11,
+      "load_event_ms": 52.70000000111759,
+      "dom_content_loaded_ms": 39.5,
+      "first_ui_render_ms": 53.20000000111759
+    },
+    "error": null
+  }
+}

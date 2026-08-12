@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { katex as markdownItKatex } from "@mdit/plugin-katex";
+
 import {
   contextId,
   ownerKey,
@@ -9,10 +11,17 @@ import {
   localDateTimeToIso,
 } from "../app/webgui/lib/context.js";
 import { ApiError, parseSSE } from "../app/webgui/lib/api.js";
-import { renderAssistantMarkdown, renderPreviewMarkdown } from "../app/webgui/lib/markdown.js";
+import { activateMathWithModule, clearMarkdownCaches, renderAssistantMarkdown, renderPreviewMarkdown, setPerfHooks } from "../app/webgui/lib/markdown.js";
 import { groupToolRuns, msgReducer } from "../app/webgui/lib/messages.js";
 import { COMPOSER_LIMITS, resizeComposerTextarea } from "../app/webgui/lib/composer.js";
 import { EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "../app/webgui/lib/models.js";
+
+// KaTeX is now a lazily-loaded chunk (Phase 1). Unit tests run in Node where
+// the browser chunk URL cannot resolve, so activate the real plugin module
+// directly before any math assertions.
+test.before(() => {
+  activateMathWithModule({ markdownItKatex });
+});
 
 test("context helpers keep Chat and Session namespaces separate", () => {
   assert.equal(contextId({ chat_id: "c1", session_id: "s1" }, "chat"), "c1");
@@ -96,10 +105,60 @@ test("Markdown renders display math after a single newline", () => {
   assert.doesNotMatch(rendered, /katex-error/);
 });
 
-test("Markdown tolerates an unfinished display formula while streaming", () => {
+test("unfinished display math renders as raw latex without a KaTeX error (spec §19.1)", () => {
   const partial = renderAssistantMarkdown("Working…\n$$\n\\frac{1}{", {streaming: true});
   assert.match(partial, /Working/);
-  assert.match(partial, /katex-error/);
+  assert.doesNotMatch(partial, /katex-error/); // no KaTeX parse -> no error fallback
+  assert.match(partial, /frac/);               // raw latex still visible
+});
+
+test("incomplete block math is counted and never reaches KaTeX", () => {
+  const seen = [];
+  setPerfHooks({ onIncompleteMath: (s) => seen.push(s) });
+  try {
+    const partial = renderAssistantMarkdown("$$\n\\frac{x", { streaming: true });
+    assert.equal(seen.length, 1);
+    assert.doesNotMatch(partial, /katex-error/);
+  } finally {
+    setPerfHooks({ onIncompleteMath: null });
+  }
+});
+
+test("KaTeX result cache returns identical HTML without re-invoking KaTeX", () => {
+  const katexCalls = [];
+  const cacheHits = [];
+  setPerfHooks({
+    onKatex: (latex, _ms, displayMode) => katexCalls.push([latex, displayMode]),
+    onMathCacheHit: () => cacheHits.push(1),
+  });
+  try {
+    const src = "a $x^2$\n\n$$\\int x\\,dx$$\n\nend";
+    clearMarkdownCaches();
+    const first = renderAssistantMarkdown(src, { streaming: true });
+    const second = renderAssistantMarkdown(src, { streaming: true });
+    assert.equal(first, second);
+    assert.equal(katexCalls.length, 2);   // one inline + one block, only on first render
+    assert.ok(cacheHits.length >= 2);     // both formulas hit on the second render
+  } finally {
+    setPerfHooks({ onKatex: null, onMathCacheHit: null, onMathCacheMiss: null });
+  }
+});
+
+test("scanMath is fence-aware and detects unclosed block math", async () => {
+  const { scanMath, createKatexCache } = await import("../app/webgui/lib/math-cache.js");
+  assert.equal(scanMath("a $x$ b").hasMath, true);
+  assert.equal(scanMath("a $x$ b").incompleteBlock, false);
+  assert.equal(scanMath("$$\n\\frac{x").incompleteBlock, true);
+  assert.equal(scanMath("```js\nconst d = 100;\n```\n\nno math").hasMath, false);
+  assert.equal(scanMath("```\n$$\nnot math\n```\n\nok").incompleteBlock, false);
+  // LRU evicts beyond limit
+  const cache = createKatexCache(3);
+  cache.set("a", "1"); cache.set("b", "2"); cache.set("c", "3");
+  assert.equal(cache.size(), 3);
+  cache.get("a");                       // touch a -> MRU
+  cache.set("d", "4");                  // evicts b (oldest after a touched)
+  assert.equal(cache.get("b"), undefined);
+  assert.equal(cache.get("a"), "1");
 });
 
 test("API errors expose stable code and retryability", () => {
