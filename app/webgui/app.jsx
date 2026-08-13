@@ -1571,6 +1571,8 @@ function App() {
   // viewport preserves auto-scroll while leaving the message column centered.
   const convRef = useRef(null);
   const composingRef = useRef(false);
+  const composerResizeFrameRef = useRef(0);
+  const composerResizeRequestRef = useRef(null);
   const refreshAbortRef = useRef(null);
   const creatingChatRef = useRef(false);
   const creatingChatPromiseRef = useRef(null);
@@ -1606,25 +1608,52 @@ function App() {
   const modelReady = !!selectedModel;
   const schedulePreview = useMemo(() => taskPreview(taskDraft), [taskDraft]);
 
+  // IME composition produces several transient input events for one Chinese
+  // character. Keep the text box's geometry frozen until composition ends;
+  // otherwise Qt WebEngine keeps moving the candidate window. Normal typing
+  // is coalesced to one resize per animation frame.
+  const scheduleComposerResize = useCallback((textarea, options = {}) => {
+    if (!textarea || composingRef.current) return;
+    const previous = composerResizeRequestRef.current;
+    composerResizeRequestRef.current = {
+      textarea,
+      mode,
+      allowShrink: Boolean(options.allowShrink || previous?.allowShrink),
+      forceMeasure: Boolean(options.forceMeasure || previous?.forceMeasure),
+    };
+    if (composerResizeFrameRef.current) return;
+    composerResizeFrameRef.current = requestAnimationFrame(() => {
+      composerResizeFrameRef.current = 0;
+      const request = composerResizeRequestRef.current;
+      composerResizeRequestRef.current = null;
+      if (!composingRef.current && request?.textarea.isConnected) {
+        resizeComposerTextarea(request.textarea, request.mode, request);
+      }
+    });
+  }, [mode]);
+
   const setComposerValue = useCallback((value) => {
     const next = String(value || "");
     if (taRef.current) {
       taRef.current.value = next;
-      resizeComposerTextarea(taRef.current, mode);
+      if (!composingRef.current) resizeComposerTextarea(taRef.current, mode, {forceMeasure:true});
     }
     setHasText(next.trim().length > 0);
   }, [mode]);
 
   useEffect(() => { loadSessions(); loadChats(); loadPermissions(); }, []);
   useEffect(() => {
-    const syncHeight = () => resizeComposerTextarea(taRef.current, mode);
+    const syncHeight = () => scheduleComposerResize(taRef.current, {forceMeasure:true});
     const frame = requestAnimationFrame(syncHeight);
     window.addEventListener("resize", syncHeight);
     return () => {
       cancelAnimationFrame(frame);
+      if (composerResizeFrameRef.current) cancelAnimationFrame(composerResizeFrameRef.current);
+      composerResizeFrameRef.current = 0;
+      composerResizeRequestRef.current = null;
       window.removeEventListener("resize", syncHeight);
     };
-  }, [mode, currentId]);
+  }, [mode, currentId, scheduleComposerResize]);
   useEffect(() => {
     const el = convRef.current;
     if (!el) return;
@@ -2158,7 +2187,11 @@ function App() {
   /* ── Slash commands (Runtime-owned: complete + dispatch via Gateway) ── */
   const scheduleComplete = (v) => {
     if (cmdTimer.current) clearTimeout(cmdTimer.current);
-    if (mode === "chat") { setCmd({open:false, items:[], replaceFrom:0, selected:0}); return; }
+    if (mode === "chat") {
+      // Avoid a no-op React render for every IME composition update in Chat.
+      setCmd(current => current.open || current.items.length ? {open:false, items:[], replaceFrom:0, selected:0} : current);
+      return;
+    }
     if (!v.startsWith("/")) { setCmd({open:false, items:[], replaceFrom:0, selected:0}); return; }
     cmdTimer.current = setTimeout(() => doComplete(v), 120);
   };
@@ -2555,8 +2588,6 @@ function App() {
   };
 
   const empty = messages.length===0 && !loading;
-  const isComposing = (e) => { if (e.type==="compositionstart") composingRef.current=true; else if (e.type==="compositionend") composingRef.current=false; };
-
   return (
     <>
       {sidebarOpen && <button className="sidebar-scrim" type="button" aria-label="Close navigation"
@@ -2702,10 +2733,22 @@ function App() {
                       aria-label={mode === "chat" ? "Chat message" : "Session instructions"}
                       onChange={e => {
                         setHasText(e.target.value.trim().length > 0);
-                        resizeComposerTextarea(e.currentTarget, mode);
+                        const inputType = e.nativeEvent?.inputType || "";
+                        scheduleComposerResize(e.currentTarget, {allowShrink:inputType.startsWith("delete")});
                         scheduleComplete(e.target.value);
                       }}
-                      onKeyDown={onKey} onCompositionStart={isComposing} onCompositionEnd={isComposing}
+                      onKeyDown={onKey}
+                      onCompositionStart={() => {
+                        composingRef.current = true;
+                        if (composerResizeFrameRef.current) cancelAnimationFrame(composerResizeFrameRef.current);
+                        composerResizeFrameRef.current = 0;
+                        composerResizeRequestRef.current = null;
+                      }}
+                      onCompositionEnd={e => {
+                        composingRef.current = false;
+                        // One measurement after committing the candidate is enough.
+                        scheduleComposerResize(e.currentTarget, {forceMeasure:true});
+                      }}
                       placeholder={mode === "chat" ? "Message TJUclaw" : "Describe what you need done…"}
                       rows={mode === "session" ? 3 : 1}/>
             <div className="composer-actions">

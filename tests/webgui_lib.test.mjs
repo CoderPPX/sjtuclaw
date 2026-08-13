@@ -157,7 +157,6 @@ test("composer resizing does not reset height while text is only growing", () =>
   resizeComposerTextarea(textarea, "chat");
   assert.equal(textarea.style.height, "64px");
 
-  // A delete requests a measurement from `auto`, allowing the box to shrink.
   textarea.scrollHeight = 42;
   resizeComposerTextarea(textarea, "chat", {allowShrink:true});
   assert.equal(textarea.style.height, "42px");

@@ -11,10 +11,10 @@ export function resizeComposerTextarea(textarea, mode = "chat", options = {}) {
   const limits = COMPOSER_LIMITS[mode] || COMPOSER_LIMITS.chat;
   const { allowShrink = false, forceMeasure = false } = options;
 
-  // A fixed textarea height already lets scrollHeight grow.  Only temporarily
-  // reset it when a deletion may have made it smaller.  Resetting to `auto`
-  // for every IME update forces Chromium/Qt WebEngine to lay out the composer
-  // twice, which makes a Chinese candidate window visibly jump.
+  // A fixed textarea height already lets scrollHeight grow. Only reset it
+  // when deleting or deliberately measuring. Resetting to `auto` for every
+  // IME update forces Chromium/Qt WebEngine to lay out the composer twice,
+  // which visibly moves a Chinese candidate window.
   const previousHeight = Number.parseFloat(textarea.style.height);
   let contentHeight = Math.max(limits.min, Number(textarea.scrollHeight) || limits.min);
   if (forceMeasure || (allowShrink && Number.isFinite(previousHeight) && contentHeight <= previousHeight)) {
