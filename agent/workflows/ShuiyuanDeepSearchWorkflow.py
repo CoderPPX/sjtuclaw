@@ -4,12 +4,19 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import json
 import re
+import threading
+import time
 from typing import Any
 from urllib.parse import urlparse
 
-from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanClient
+from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanClient, ShuiyuanApiError
 from agent.providers.LLMClient import LLMClient
-from agent.workflows.Workflow import WorkflowContext, WorkflowSpec
+from agent.workflows.Workflow import (
+    WorkflowAborted,
+    WorkflowBudgetExceeded,
+    WorkflowContext,
+    WorkflowSpec,
+)
 from agent.workflows.WorkflowConfig import DeepSearchPolicy
 
 
@@ -43,12 +50,46 @@ def _jsonObject(text: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-class ShuiyuanDeepSearchWorkflow:
-    """Bounded, read-only, multi-stage Shuiyuan research workflow.
+def _isRateLimited(error: Exception) -> bool:
+    """Detect a 429 without touching ShuiyuanApiError's (string-only) surface."""
+    message = str(error)
+    return "429" in message or "Rate limited" in message
 
-    It reuses the process' existing ``ShuiyuanClient`` and ``LLMClient``;
-    there is no second authentication path or provider client.  Search/read
-    fan-out is bounded and happens outside the ordinary sequential tool batch.
+
+# The planner expands one topic into diverse queries (synonyms, abbreviations,
+# EN/CN variants, Discourse operators), one per parallel search agent.
+_PLAN_PROMPT = (
+    "把下面的水源研究问题拆成 3-5 个多样化的论坛搜索查询，覆盖不同角度：同义词、"
+    "别称、缩写、中英文写法、口语/黑话说法、相关联的概念或事件。大多数查询用 1~3 "
+    "个简短关键词（Discourse 全文搜索对长句效果差，中文不要加引号）。只返回 JSON："
+    '{"queries":[{"q":"搜索词","angle":"该查询覆盖的角度"}]}，不要解释。\n问题：'
+)
+
+# One agent reads its query's top topics and digests them, mining the actual
+# post content (not just search excerpts) for follow-up queries.
+_AGENT_SYSTEM = (
+    "你是一名论坛调研 agent。你会拿到：一个研究主题、你负责的搜索查询、以及水源社区"
+    "论坛的搜索结果和帖子正文。任务：\n"
+    "1. 判断哪些帖子与主题真正相关，总结其中的关键信息（观点、事实、数据、时间线、"
+    "争议）。\n"
+    "2. 从材料中发掘线索：帖子里提到的其他事件、术语、活动、人物、相关讨论标题等，"
+    "转化为值得进一步搜索的新查询词。\n"
+    "只依据给定材料，不要编造。只返回 JSON，不要解释。"
+)
+
+
+class ShuiyuanDeepSearchWorkflow:
+    """Bounded, read-only, agent-centric Shuiyuan research workflow.
+
+    Each round fans out one agent per query: search the forum, read the top
+    unseen topics (full post text), digest the material into findings + follow-up
+    queries, then seed the next round with those discovered queries. A final
+    synthesis merges all agent digests and evidence into a cited Markdown report.
+
+    It reuses the process' existing ``ShuiyuanClient`` and ``LLMClient``; there
+    is no second authentication path or provider client. Search/read fan-out is
+    bounded (per-agent and global topic caps, tool-call budget) and happens
+    outside the ordinary sequential tool batch.
     """
 
     WORKFLOW_ID = "shuiyuan_deepsearch"
@@ -72,46 +113,55 @@ class ShuiyuanDeepSearchWorkflow:
     def run(self, input_data: Any, ctx: WorkflowContext) -> dict[str, Any]:
         question, requested_queries = self._input(input_data)
         ctx.emit("run.phase", phase="plan", question=question)
-        queries = requested_queries or self._plan(question)
-        queries = self._validatedQueries(queries)[: self._policy.max_queries]
-        if not queries:
-            queries = [question]
+        planned = requested_queries if requested_queries else [a["q"] for a in self._plan(question)]
+        queue = [{"q": q, "angle": "多角度"} for q in self._validatedQueries(planned)]
+        if not queue:
+            queue = [{"q": question, "angle": "原始话题"}]
+        queue = queue[: self._policy.max_queries]
 
-        topics: dict[int, dict[str, Any]] = {}
+        seen_topics: dict[int, dict[str, Any]] = {}
+        read_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        lock = threading.Lock()
         all_queries: list[str] = []
-        for round_no in range(self._policy.max_rounds):
+        executed: set[str] = set()
+        agent_results: list[dict[str, Any]] = []
+
+        for round_no in range(1, self._policy.max_rounds + 1):
             ctx.checkAborted()
-            all_queries.extend(query for query in queries if query not in all_queries)
-            ctx.emit("run.phase", phase="search", round=round_no + 1, queries=queries)
-            found = self._searchQueries(queries, ctx)
-            for item in found:
-                topic_id = self._topicId(item)
-                if topic_id > 0:
-                    topics.setdefault(topic_id, item)
-                if len(topics) >= self._policy.max_topics:
-                    break
-            if round_no + 1 >= self._policy.max_rounds or len(topics) >= self._policy.max_topics:
+            batch = [a for a in queue if a["q"] not in executed][: self._policy.agents_per_round]
+            if not batch:
                 break
-            missing = self._followupQueries(question, list(topics.values()), ctx)
-            queries = [
-                q for q in self._validatedQueries(missing)
-                if q not in all_queries
-            ][: self._policy.max_queries]
-            if not queries:
+            for agent in batch:
+                executed.add(agent["q"])
+                all_queries.append(agent["q"])
+            ctx.emit("run.phase", phase="search", round=round_no, queries=[a["q"] for a in batch])
+            round_results = self._runRound(batch, round_no, question, ctx, seen_topics, read_pairs, lock)
+            agent_results.extend(round_results)
+            next_queue = [
+                {"q": q, "angle": "论坛内容中发掘的线索"}
+                for q in self._collectFollowups(round_results)
+            ]
+            ctx.emit("run.phase", phase="round_done", round=round_no, followups=[a["q"] for a in next_queue])
+            if round_no >= self._policy.max_rounds or not next_queue:
                 break
+            queue = next_queue[: self._policy.max_queries]
 
         ctx.checkAborted()
-        selected = list(topics.values())[: self._policy.max_topics]
+        if not agent_results:
+            raise RuntimeError("所有搜索 agent 均失败，请检查授权与网络后重试。")
+        selected = list(seen_topics.values())[: self._policy.max_topics]
         ctx.emit("run.phase", phase="read", topics=len(selected))
-        evidence = self._readTopics(selected, ctx)
+        evidence = self._buildEvidence(read_pairs, ctx)
         ctx.emit("run.phase", phase="synthesize", evidence=len(evidence))
-        report = self._synthesize(question, evidence)
+        report = self._synthesize(question, evidence, agent_results)
         return {
             "workflow_id": self.WORKFLOW_ID,
             "question": question,
             "queries": all_queries,
             "topics": selected,
             "evidence": evidence,
+            "agents": agent_results,
+            "followup_queries": self._unique(self._collectFollowups(agent_results)),
             "report": report,
             "read_only": True,
         }
@@ -136,68 +186,205 @@ class ShuiyuanDeepSearchWorkflow:
             result.append(self._policy.validateText(query, "query"))
         return result
 
-    def _plan(self, question: str) -> list[str]:
-        prompt = (
-            "把下面的水源研究问题拆成 3-5 个互补的 Discourse 搜索短语。"
-            "只返回 JSON：{\"queries\":[\"...\"]}，不要解释。\n问题：" + question
-        )
-        try:
-            parsed = _jsonObject(self._llm.chatDict([{"role": "user", "content": prompt}]))
-            queries = parsed.get("queries", []) if parsed else []
-            if isinstance(queries, list):
-                return [str(q).strip() for q in queries if str(q).strip()]
-        except Exception:
-            pass
-        return [question]
+    def _plan(self, question: str) -> list[dict[str, str]]:
+        """Expand the topic into diverse queries with an angle each.
 
-    def _searchQueries(self, queries: list[str], ctx: WorkflowContext) -> list[dict[str, Any]]:
+        Accepts both the current {"queries":[{"q","angle"}]} contract and the
+        legacy {"queries":["..."]} string-list form; falls back to the raw
+        question when the planner misbehaves.
+        """
+        try:
+            parsed = _jsonObject(self._llm.chatDict([{"role": "user", "content": _PLAN_PROMPT + question}]))
+        except Exception:
+            parsed = None
+        queries: list[dict[str, str]] = []
+        if parsed and isinstance(parsed.get("queries"), list):
+            for item in parsed["queries"]:
+                if isinstance(item, dict):
+                    q = str(item.get("q") or "").strip()
+                    angle = str(item.get("angle") or "").strip()
+                else:
+                    q = str(item).strip()
+                    angle = ""
+                if q:
+                    queries.append({"q": q, "angle": angle or "多角度"})
+        if not queries:
+            return [{"q": question, "angle": "原始话题"}]
+        return queries
+
+    def _runRound(self, batch, round_no, question, ctx, seen_topics, read_pairs, lock) -> list[dict[str, Any]]:
+        """Fan one agent out per query; bounded by max_workers parallelism."""
+        workers = min(self._policy.max_workers, max(1, len(batch)))
         results: list[dict[str, Any]] = []
-        workers = min(self._policy.max_workers, max(1, len(queries)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {}
-            for query in queries:
-                ctx.consumeToolCall()
-                futures[pool.submit(self._readOnlyCall, "search", query)] = query
+            for index, agent in enumerate(batch):
+                ctx.consumeToolCall()  # one search per agent
+                futures[
+                    pool.submit(
+                        self._runAgent,
+                        agent["q"], agent["angle"], round_no, question,
+                        ctx, seen_topics, read_pairs, lock, index,
+                    )
+                ] = agent["q"]
             for future in as_completed(futures):
                 ctx.checkAborted()
                 query = futures[future]
                 try:
-                    data = future.result()
+                    result = future.result()
+                except (WorkflowAborted, WorkflowBudgetExceeded):
+                    raise
                 except Exception as exc:
-                    ctx.emit("run.progress", stage="search", query=query, error=str(exc))
+                    ctx.emit("run.progress", stage="agent-error", round=round_no, query=query, error=str(exc))
                     continue
-                for topic in (data.get("topics") or []) if isinstance(data, dict) else []:
-                    if isinstance(topic, dict):
-                        item = dict(topic)
-                        item.setdefault("search_query", query)
-                        results.append(item)
-                        if sum(1 for x in results if x.get("search_query") == query) >= self._policy.max_topics_per_query:
-                            break
+                if result is not None:
+                    results.append(result)
         return results
 
-    def _readTopics(self, topics: list[dict[str, Any]], ctx: WorkflowContext) -> list[dict[str, Any]]:
-        evidence: list[dict[str, Any]] = []
-        workers = min(self._policy.max_workers, max(1, len(topics)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {}
+    def _runAgent(self, query, angle, round_no, question, ctx, seen_topics, read_pairs, lock, index) -> dict[str, Any]:
+        self._sleep(index * self._policy.stagger_ms / 1000.0, ctx)
+        ctx.emit("run.progress", stage="agent-start", round=round_no, query=query, angle=angle)
+        search_data = self._callWithRetry("search", query, ctx=ctx, operation_label=query)
+        topics = (search_data.get("topics") or []) if isinstance(search_data, dict) else []
+        ctx.emit("run.progress", stage="agent-search", query=query, found=len(topics))
+
+        # Read the top unseen topics for real content (not just titles/blurbs),
+        # bounded per agent and globally so concurrent agents never duplicate.
+        topic_reads: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        read_count = 0
+        for topic in topics:
+            if read_count >= self._policy.max_topics_per_query:
+                break
+            if not isinstance(topic, dict):
+                continue
+            topic_id = self._topicId(topic)
+            if topic_id <= 0:
+                continue
+            with lock:
+                if topic_id in seen_topics or len(seen_topics) >= self._policy.max_topics:
+                    continue
+                seen_topics[topic_id] = topic
+            read_count += 1
+            ctx.consumeToolCall()  # one readTopic per topic
+            ctx.emit("run.progress", stage="agent-read", topic_id=topic_id, title=topic.get("title", ""))
+            try:
+                data = self._callWithRetry("readTopic", topic_id, ctx=ctx, operation_label=f"topic {topic_id}")
+            except (WorkflowAborted, WorkflowBudgetExceeded):
+                raise
+            except Exception as exc:
+                ctx.emit("run.progress", stage="read-error", topic_id=topic_id, error=str(exc))
+                continue
+            pair = (topic, data)
+            topic_reads.append(pair)
+            with lock:
+                read_pairs.append(pair)
+
+        material = self._agentMaterial(query, search_data, topic_reads)
+        ctx.emit("run.progress", stage="agent-digest", query=query)
+        digest = self._agentDigest(question, query, angle, material)
+        digest.update({"query": query, "angle": angle, "round": round_no})
+        return digest
+
+    def _callWithRetry(self, operation: str, *args: Any, ctx: WorkflowContext, operation_label: str = "", retries: int = 3, base_delay: float = 2.0, max_delay: float = 30.0) -> Any:
+        """Call a read operation, retrying only forum rate limits (429).
+
+        Non-rate-limit failures (auth, network, contract) propagate immediately;
+        the caller treats them as best-effort and skips that topic/query.
+        """
+        last_error: ShuiyuanApiError | None = None
+        for attempt in range(retries):
+            ctx.checkAborted()
+            try:
+                return self._readOnlyCall(operation, *args)
+            except (WorkflowAborted, WorkflowBudgetExceeded):
+                raise
+            except ShuiyuanApiError as error:
+                last_error = error
+                if not _isRateLimited(error) or attempt == retries - 1:
+                    raise
+                wait = min(base_delay * (2 ** attempt), max_delay)
+                ctx.emit("run.progress", stage="retry", operation=operation, target=operation_label or str(args), attempt=attempt + 1, wait=wait)
+                self._sleep(wait, ctx)
+        raise last_error  # pragma: no cover - loop returns or raises above
+
+    def _agentMaterial(self, query: str, search_data: dict[str, Any], topic_reads: list[tuple[dict[str, Any], dict[str, Any]]]) -> str:
+        parts = [f"### 搜索查询\n{query}"]
+        topics = (search_data.get("topics") or []) if isinstance(search_data, dict) else []
+        if topics:
+            lines = []
             for topic in topics:
-                topic_id = self._topicId(topic)
-                if topic_id <= 0:
+                if not isinstance(topic, dict):
                     continue
-                ctx.consumeToolCall()
-                futures[pool.submit(self._readOnlyCall, "readTopic", topic_id)] = topic
-            for future in as_completed(futures):
-                ctx.checkAborted()
-                topic = futures[future]
-                try:
-                    data = future.result()
-                except Exception as exc:
-                    ctx.emit("run.progress", stage="read", topic_id=self._topicId(topic), error=str(exc))
+                bits = [f"- [{topic.get('title') or '未命名'}]({topic.get('url') or ''})"]
+                if topic.get("posts_count") is not None:
+                    bits.append(f"（{topic['posts_count']} 帖）")
+                lines.append("".join(bits))
+            parts.append("### 命中主题\n" + "\n".join(lines))
+        else:
+            parts.append("### 命中主题\n(无结果)")
+        for topic, data in topic_reads:
+            posts = (data.get("post_stream") or {}).get("posts") or data.get("posts") or []
+            lines = []
+            for post in posts[: self._policy.posts_per_topic] if isinstance(posts, list) else []:
+                if not isinstance(post, dict):
                     continue
-                try:
-                    evidence.append(self._evidence(topic, data).toDict())
-                except ValueError as exc:
-                    ctx.emit("run.progress", stage="evidence", topic_id=self._topicId(topic), error=str(exc))
+                raw = re.sub(r"\s+", " ", str(post.get("raw") or post.get("cooked") or "").strip())
+                if not raw:
+                    continue
+                lines.append(f"  - #{post.get('post_number')} @{post.get('username') or 'unknown'}: {raw[: self._policy.max_read_length]}")
+            if lines:
+                title = topic.get("title") or "未命名主题"
+                url = topic.get("url") or ""
+                parts.append(f"### 主题正文节选：[{title}]({url})\n" + "\n".join(lines))
+        return "\n\n".join(parts)
+
+    def _agentDigest(self, question: str, query: str, angle: str, material: str) -> dict[str, Any]:
+        prompt = (
+            _AGENT_SYSTEM
+            + f"\n研究主题：{question}\n\n你负责的查询（角度：{angle}）：{query}\n\n论坛原始材料：\n"
+            + material[:20000]
+            + '\n\n输出 JSON：{"summary":"本查询角度下的调研总结（2-5 句，无相关内容则说明）",'
+            + '"findings":["关键发现1", "..."],"relevant_topics":[{"id":123,"title":"...","url":"...","why":"为何相关"}],'
+            + '"followup_queries":["从材料中发掘的新搜索词（0-4 个，必须来自材料中出现的线索）"]}'
+        )
+        try:
+            parsed = _jsonObject(self._llm.chatDict([{"role": "user", "content": prompt}]))
+        except Exception:
+            parsed = None
+        if not parsed:
+            return {"summary": "", "findings": [], "relevant_topics": [], "followup_queries": []}
+        findings = parsed.get("findings") or []
+        followups = parsed.get("followup_queries") or []
+        return {
+            "summary": str(parsed.get("summary") or "").strip(),
+            "findings": [str(f).strip() for f in findings if str(f).strip()] if isinstance(findings, list) else [],
+            "relevant_topics": [t for t in (parsed.get("relevant_topics") or []) if isinstance(t, dict)] if isinstance(parsed.get("relevant_topics"), list) else [],
+            "followup_queries": [str(q).strip() for q in followups if str(q).strip()] if isinstance(followups, list) else [],
+        }
+
+    def _collectFollowups(self, agent_results: list[dict[str, Any]]) -> list[str]:
+        seen: set[str] = set()
+        followups: list[str] = []
+        for result in agent_results:
+            for q in result.get("followup_queries") or []:
+                normalized = str(q).strip()
+                if normalized and normalized not in seen:
+                    seen.add(normalized)
+                    followups.append(normalized)
+        return followups
+
+    def _buildEvidence(self, read_pairs: list[tuple[dict[str, Any], dict[str, Any]]], ctx: WorkflowContext) -> list[dict[str, Any]]:
+        evidence: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for topic, data in read_pairs:
+            topic_id = self._topicId(topic)
+            if topic_id in seen:
+                continue
+            seen.add(topic_id)
+            try:
+                evidence.append(self._evidence(topic, data).toDict())
+            except ValueError as exc:
+                ctx.emit("run.progress", stage="evidence", topic_id=topic_id, error=str(exc))
         return evidence
 
     def _readOnlyCall(self, operation: str, *args: Any) -> Any:
@@ -209,27 +396,21 @@ class ShuiyuanDeepSearchWorkflow:
             raise RuntimeError(f"Shuiyuan client does not provide read operation: {operation}")
         return method(*args)
 
-    def _followupQueries(self, question: str, topics: list[dict[str, Any]], ctx: WorkflowContext) -> list[str]:
-        if not topics:
-            return []
-        compact = [{"id": self._topicId(t), "title": t.get("title", ""), "excerpt": t.get("excerpt", "")} for t in topics[:6]]
-        prompt = (
-            "检查这些水源搜索结果对研究问题还缺什么，只返回最多 3 个新的 JSON 搜索短语："
-            "{\"queries\":[\"...\"]}。若没有缺口返回空数组。\n"
-            + json.dumps({"question": question, "topics": compact}, ensure_ascii=False)
-        )
-        try:
-            parsed = _jsonObject(self._llm.chatDict([{"role": "user", "content": prompt}]))
-            values = parsed.get("queries", []) if parsed else []
-            return [str(q).strip() for q in values if str(q).strip()] if isinstance(values, list) else []
-        except Exception:
-            return []
-
-    def _synthesize(self, question: str, evidence: list[dict[str, Any]]) -> str:
+    def _synthesize(self, question: str, evidence: list[dict[str, Any]], agent_results: list[dict[str, Any]]) -> str:
+        agents = [
+            {
+                "query": result.get("query", ""),
+                "angle": result.get("angle", ""),
+                "summary": result.get("summary", ""),
+                "findings": result.get("findings", []),
+            }
+            for result in agent_results
+        ]
+        payload = {"question": question, "evidence": evidence, "agent_digests": agents}
         prompt = (
             "根据以下水源帖子证据回答研究问题。所有事实必须带真实 URL；区分论坛材料与推断，"
             "材料不足就明确说明。使用中文 Markdown，结构包含总览、主要发现、不确定性。\n"
-            + json.dumps({"question": question, "evidence": evidence}, ensure_ascii=False)[:50000]
+            + json.dumps(payload, ensure_ascii=False)[:50000]
         )
         try:
             answer = self._llm.chatDict([{"role": "user", "content": prompt}])
@@ -291,6 +472,13 @@ class ShuiyuanDeepSearchWorkflow:
             lines.append(f"- [{title}]({url})：读取到 {len(item.get('posts', []))} 条帖子证据。")
         lines.extend(["", "## 不确定性与未尽问题", "未对无法读取或缺少正文的主题作事实推断。"])
         return "\n".join(lines)
+
+    def _sleep(self, seconds: float, ctx: WorkflowContext) -> None:
+        """Interruptible sleep so abort/budget checks stay responsive."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            ctx.checkAborted()
+            time.sleep(min(0.25, deadline - time.monotonic()))
 
     @staticmethod
     def _topicId(topic: dict[str, Any]) -> int:

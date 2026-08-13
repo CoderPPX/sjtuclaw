@@ -41,6 +41,10 @@ max_topics <= 8
 max_rounds <= 2
 max_workers <= 3
 max_tool_calls <= 32
+agents_per_round <= 5
+posts_per_topic <= 8
+max_read_length <= 2000
+stagger_ms <= 5000
 question/query 长度 <= 1000
 ```
 

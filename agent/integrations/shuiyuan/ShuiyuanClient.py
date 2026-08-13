@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from agent.integrations.shuiyuan.ShuiyuanConfig import ShuiyuanConfig
+from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
 
 
 class ShuiyuanApiError(Exception):
@@ -97,8 +98,11 @@ class ShuiyuanClient:
         params = [("post_ids[]", str(pid)) for pid in post_ids]
         url = f"{self._site}/t/{topic_id}/posts.json"
         try:
-            resp = httpx.get(url, params=params, headers=self._headers,
-                             timeout=self._timeout)
+            # httpx reads socks:// ALL_PROXY from the environment and rejects
+            # the scheme; normalize it the same way the runtime does.
+            with compatibleProxyEnvironment():
+                resp = httpx.get(url, params=params, headers=self._headers,
+                                 timeout=self._timeout)
             if resp.status_code == 401:
                 raise ShuiyuanApiError("API key invalid or expired (401)")
             if resp.status_code == 429:
@@ -270,8 +274,9 @@ class ShuiyuanClient:
     def _get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self._site}{path}"
         try:
-            resp = httpx.get(url, params=params, headers=self._headers,
-                             timeout=self._timeout)
+            with compatibleProxyEnvironment():
+                resp = httpx.get(url, params=params, headers=self._headers,
+                                 timeout=self._timeout)
             if resp.status_code == 401:
                 raise ShuiyuanApiError("API key invalid or expired (401)")
             if resp.status_code == 429:
@@ -284,8 +289,9 @@ class ShuiyuanClient:
     def _post(self, path: str, data: dict) -> dict:
         url = f"{self._site}{path}"
         try:
-            resp = httpx.post(url, data=data, headers=self._headers,
-                              timeout=self._timeout)
+            with compatibleProxyEnvironment():
+                resp = httpx.post(url, data=data, headers=self._headers,
+                                  timeout=self._timeout)
             if resp.status_code == 401:
                 raise ShuiyuanApiError("API key invalid or expired (401)")
             if resp.status_code == 429:
@@ -298,12 +304,13 @@ class ShuiyuanClient:
     def _put(self, path: str, data: dict | None = None) -> dict:
         url = f"{self._site}{path}"
         try:
-            resp = httpx.put(
-                url,
-                data=data,
-                headers=self._headers,
-                timeout=self._timeout,
-            )
+            with compatibleProxyEnvironment():
+                resp = httpx.put(
+                    url,
+                    data=data,
+                    headers=self._headers,
+                    timeout=self._timeout,
+                )
             if resp.status_code == 401:
                 raise ShuiyuanApiError("API key invalid or expired (401)")
             if resp.status_code == 429:

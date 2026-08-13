@@ -2221,3 +2221,41 @@ decoded" 并改指 `copy_attachment_to_workspace`+`read_file`；而 `ReadFileToo
 - `perf-entry.js` 新增 `runConversation(messages, {repeat})`：渲染→挂载→滚动
   分阶段归属 long task，输出 scroll frame 分布 / init/scroll longtask / DOM 节点数。
 - `npm run perf:conversation`：§32 长会话 DOM 基准（240/480/960 条，随规模判定）。
+
+---
+
+## Shuiyuan DeepSearch Workflow 智能体中心化升级
+
+### 目标
+把 `shuiyuan_deepsearch` 从"plan → 并行搜索(摘要发掘补搜词)→ 统一读帖 → 综合"升级为
+**agent 中心化轮次**:每轮一个 agent 负责一个查询 → 搜索 → 读未见主题全文 → digest
+(摘要/发现/相关帖/补搜词)→ 下一轮用从正文发掘的补搜词。借鉴水源社区 Deep Research
+浏览器扩展的设计,同时保持一次性有界、只读安全契约不变(零 agent 框架改动)。
+
+### 改动
+- `agent/workflows/ShuiyuanDeepSearchWorkflow.py`(核心重写):
+  - `run()` 改为轮次循环:每轮并行 `agents_per_round` 个 agent,错峰启动
+    (`stagger_ms`),每 agent 搜索 → 读未见主题(`max_topics_per_query`/全局
+    `max_topics` 双重封顶、`posts_per_topic` 帖、`max_read_length` 截断)
+    → `_agentDigest` 从**正文材料**提炼 `{summary, findings, relevant_topics,
+    followup_queries}` → 下一轮。
+  - `_callWithRetry`:仅对 429 指数退避重试(检测 `ShuiyuanApiError` 消息,
+    不改客户端),emit `run.progress stage=retry`。
+  - `_plan` 带角度,同时接受 `{"queries":[{"q","angle"}]}` 与旧式字符串数组。
+  - 输出新增 `agents`(每 agent digest)与 `followup_queries`,既有键不变。
+  - 删除基于搜索摘要的 `_followupQueries` 与旧 `_searchQueries`/`_readTopics`。
+- `agent/workflows/WorkflowConfig.py`:新增 `agents_per_round`(≤5)、
+  `posts_per_topic`(≤8)、`max_read_length`(≤2000)、`stagger_ms`(≤5000);
+  `loadWorkflowConfig` clamp 改为遍历 `HARD_MAX`(顺带补上 `max_tool_calls`)。
+- `config/workflows/shuiyuan-deepsearch.example.json`:补新键默认值。
+- `tests/test_workflows.py`:既有 `test_bounded_deduplicated_evidence` 配置补
+  `stagger_ms:0`(保持快速);新增 4 个测试(agent digest+发掘轮、429 重试、
+  plan 字符串/对象、读失败尽力而为)。
+- `prompts/shuiyuan-deepsearch-hardening.md`:硬上限清单补新键。
+
+### 注意事项
+- 每 agent 读主题上限复用 `max_topics_per_query`,全局上限 `max_topics`,
+  不新增冗余键。
+- 读失败/429 均为尽力而为:单 agent 失败不杀死 run;全部失败才报错。
+- `WorkflowBudgetExceeded`/`WorkflowAborted` 在 worker 线程内仍然正确传播(不吞)。
+- 交互式追问会话、webgui 进度面板不在本次范围(后续可选)。

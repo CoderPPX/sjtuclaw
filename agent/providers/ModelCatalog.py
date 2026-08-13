@@ -416,6 +416,15 @@ class CatalogLLMClient:
             messages, tool_definitions, options=options or context.options
         )
 
+    def chatDict(self, messages: list[dict[str, Any]]) -> str:
+        """Legacy dict-message facade, mirroring LLMClient.chatDict.
+
+        Workflows and tools that predate the BaseMessage API call chatDict; the
+        request-local client behind the catalog already implements it.
+        """
+        context = self._catalog.currentContext()
+        return context.client.chatDict(messages)
+
     def visionMarkdown(self, image, prompt, mime, max_tokens=None, options=None):
         context = self._catalog.currentContext()
         if not context.config.capabilities.vision:

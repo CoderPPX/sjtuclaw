@@ -13,6 +13,10 @@ DEFAULT_DEEPSEARCH_CONFIG: dict[str, int] = {
     "max_rounds": 2,
     "max_workers": 3,
     "max_tool_calls": 32,
+    "agents_per_round": 4,
+    "posts_per_topic": 5,
+    "max_read_length": 600,
+    "stagger_ms": 900,
 }
 
 
@@ -27,6 +31,10 @@ class DeepSearchPolicy:
     max_workers: int = 3
     max_tool_calls: int = 32
     max_text_length: int = 1000
+    agents_per_round: int = 4
+    posts_per_topic: int = 5
+    max_read_length: int = 600
+    stagger_ms: int = 900
 
     HARD_MAX: ClassVar[dict[str, int]] = {
         "max_queries": 5,
@@ -35,6 +43,10 @@ class DeepSearchPolicy:
         "max_rounds": 2,
         "max_workers": 3,
         "max_tool_calls": 32,
+        "agents_per_round": 5,
+        "posts_per_topic": 8,
+        "max_read_length": 2000,
+        "stagger_ms": 5000,
     }
 
     @classmethod
@@ -77,9 +89,6 @@ def loadWorkflowConfig(path: Path | None = None) -> dict[str, int]:
         if isinstance(value, int) and value > 0:
             values[key] = value
     # Protect the workflow's safety boundary even if a local config is edited.
-    values["max_queries"] = min(values["max_queries"], 5)
-    values["max_topics_per_query"] = min(values["max_topics_per_query"], 2)
-    values["max_topics"] = min(values["max_topics"], 8)
-    values["max_rounds"] = min(values["max_rounds"], 2)
-    values["max_workers"] = min(values["max_workers"], 3)
+    for key, cap in DeepSearchPolicy.HARD_MAX.items():
+        values[key] = min(values[key], cap)
     return values
