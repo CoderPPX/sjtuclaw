@@ -5657,6 +5657,22 @@ body::before {
   }
 }
 
+/* Keep this last: later theme-alignment rules intentionally paint shells
+   opaque, while a user-selected wallpaper needs translucent shell surfaces. */
+#root.wallpaper-active {
+  position:relative;
+  isolation:isolate;
+  background:
+    linear-gradient(110deg, color-mix(in srgb, var(--canvas) 70%, transparent), color-mix(in srgb, var(--canvas) 28%, transparent)),
+    var(--tju-wallpaper) center / cover no-repeat;
+}
+#root.wallpaper-active .sidebar,
+#root.wallpaper-active .main {
+  background:color-mix(in srgb, var(--surface) 64%, transparent);
+  backdrop-filter:blur(18px) saturate(1.1);
+  -webkit-backdrop-filter:blur(18px) saturate(1.1);
+}
+
 /* ── TJUclaw course planner / student timetable ─────────────────── */
 .tongji-source.offline { border-left:3px solid var(--accent); padding:8px 11px; border-radius:8px; background:var(--accent-soft); }
 .course-add { align-self:flex-start; margin-top:auto; padding:6px 10px; border:1px solid var(--hairline); border-radius:7px; background:var(--surface); color:var(--accent); font:600 11px var(--font-ui); cursor:pointer; }
@@ -5692,15 +5708,24 @@ body::before {
 @media (max-width: 760px) { .course-schedule { padding:14px; } .course-schedule-head { flex-direction:column; } .schedule-grid { min-width:860px; grid-template-columns:86px repeat(7, minmax(110px, 1fr)); } }
 
 /* ── TJUclaw: discrete campus spaces and local wallpaper ─────────── */
-body.wallpaper-active {
+/* The wallpaper lives on #root, not body. #root is the desktop application's
+   opaque rendering surface; placing it on body makes it invisible below the
+   root and its opaque sidebar/main panes in Qt WebEngine. */
+#root.wallpaper-active {
+  position:relative;
+  isolation:isolate;
   background-image:
-    linear-gradient(110deg, color-mix(in srgb, var(--canvas) 88%, transparent), color-mix(in srgb, var(--canvas) 58%, transparent)),
+    linear-gradient(110deg, color-mix(in srgb, var(--canvas) 74%, transparent), color-mix(in srgb, var(--canvas) 34%, transparent)),
     var(--tju-wallpaper);
-  background-size: cover;
-  background-position: center;
-  background-attachment: fixed;
+  background-size:cover;
+  background-position:center;
+  background-repeat:no-repeat;
 }
-body.wallpaper-active .sidebar, body.wallpaper-active .main { background:color-mix(in srgb, var(--surface) 84%, transparent); backdrop-filter:blur(18px) saturate(1.08); }
+#root.wallpaper-active .sidebar,
+#root.wallpaper-active .main {
+  background:color-mix(in srgb, var(--surface) 72%, transparent);
+  backdrop-filter:blur(18px) saturate(1.08);
+}
 .wallpaper-card { display:flex; flex-direction:column; gap:13px; }
 .wallpaper-card > p { color:var(--text-soft); font-size:12px; line-height:1.55; }
 .wallpaper-preview { min-height:174px; display:grid; place-items:end start; padding:15px; border:1px dashed var(--hairline); border-radius:14px; background:var(--surface-soft); background-size:cover; background-position:center; overflow:hidden; }

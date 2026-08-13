@@ -8,7 +8,13 @@
 python -m app.webgui
 ```
 
-在侧栏选择“同济工具”，即可打开三个独立工作台。
+Windows 便携版：下载并解压 `TJUclaw-<版本>-windows-portable.zip`，在同一文件夹的 `config/models.json` 填写自己的模型 API Key，然后双击 `TJUclaw.exe`。`config/` 与 `data/` 都是本机私有数据，升级时请备份并不要上传。
+
+在侧栏选择“选课方案”或“Canvas 终端”，即可打开独立工作台。
+
+### 壁纸
+
+在 `Settings → Wallpaper` 选择图片。图片会以自适应裁切方式显示在侧栏与主面板之后，并以 IndexedDB 仅保存在本机；不会上传到模型服务、Canvas 或 GitHub。
 
 ## 选课参考
 

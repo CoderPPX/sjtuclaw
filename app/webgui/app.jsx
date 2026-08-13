@@ -877,6 +877,36 @@ function UITab({theme, setTheme, accent, setAccent}) {
   );
 }
 
+const WALLPAPER_DB_NAME = "tjuclaw-local-assets";
+function openWallpaperStore() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error("IndexedDB unavailable")); return; }
+    const request = window.indexedDB.open(WALLPAPER_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("wallpaper")) request.result.createObjectStore("wallpaper");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function readWallpaper() {
+  const db = await openWallpaperStore();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction("wallpaper", "readonly").objectStore("wallpaper").get("current");
+    request.onsuccess = () => resolve(request.result || "");
+    request.onerror = () => reject(request.error);
+  });
+}
+async function writeWallpaper(value) {
+  const db = await openWallpaperStore();
+  return new Promise((resolve, reject) => {
+    const store = db.transaction("wallpaper", "readwrite").objectStore("wallpaper");
+    const request = value ? store.put(value, "current") : store.delete("current");
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+
 function WallpaperTab({ wallpaper, setWallpaper }) {
   const [error, setError] = useState("");
   const select = (event) => {
@@ -884,7 +914,7 @@ function WallpaperTab({ wallpaper, setWallpaper }) {
     event.target.value = "";
     if (!file) return;
     if (!file.type.startsWith("image/")) { setError("请选择图片文件。"); return; }
-    if (file.size > 3 * 1024 * 1024) { setError("图片请控制在 3MB 以内，避免桌面端卡顿。"); return; }
+    if (file.size > 8 * 1024 * 1024) { setError("图片请控制在 8MB 以内，避免桌面端卡顿。"); return; }
     const reader = new FileReader();
     reader.onload = () => { setWallpaper(String(reader.result || "")); setError(""); };
     reader.onerror = () => setError("无法读取这张图片。");
@@ -1641,9 +1671,7 @@ function App() {
   const [previewAtt, setPreviewAtt] = useState(null);
   const [theme, setThemeState] = useState(() => normalizeTheme(UI_CONFIG && UI_CONFIG.default_theme));
   const [accent, setAccentState] = useState(() => normalizeAccent(UI_CONFIG && UI_CONFIG.default_accent));
-  const [wallpaper, setWallpaperState] = useState(() => {
-    try { return localStorage.getItem("tjuclaw.wallpaper") || ""; } catch (error) { return ""; }
-  });
+  const [wallpaper, setWallpaperState] = useState("");
   const [dropActive, setDropActive] = useState(false);
   const [uploading, setUploading] = useState(0); // 0=done, 0-100=percent
   // The workspace stage owns the page scrollbar; keeping the ref on that
@@ -1720,21 +1748,24 @@ function App() {
     setHasText(next.trim().length > 0);
   }, [mode]);
 
+  useEffect(() => { readWallpaper().then(value=>setWallpaperState(String(value || ""))).catch(()=>{ try { setWallpaperState(localStorage.getItem("tjuclaw.wallpaper") || ""); } catch (error) {} }); }, []);
   const setWallpaper = useCallback((value) => {
     const next = String(value || "");
     setWallpaperState(next);
-    try {
-      if (next) localStorage.setItem("tjuclaw.wallpaper", next);
-      else localStorage.removeItem("tjuclaw.wallpaper");
-    } catch (error) { /* storage may be unavailable in a private browser tab */ }
+    writeWallpaper(next).catch(() => {
+      try { if (next) localStorage.setItem("tjuclaw.wallpaper", next); else localStorage.removeItem("tjuclaw.wallpaper"); } catch (error) {}
+    });
   }, []);
 
   useEffect(() => {
+    const root = document.getElementById("root");
     document.body.classList.toggle("wallpaper-active", Boolean(wallpaper));
-    document.body.style.setProperty("--tju-wallpaper", wallpaper ? `url("${wallpaper}")` : "none");
+    root?.classList.toggle("wallpaper-active", Boolean(wallpaper));
+    root?.style.setProperty("--tju-wallpaper", wallpaper ? `url("${wallpaper}")` : "none");
     return () => {
       document.body.classList.remove("wallpaper-active");
-      document.body.style.removeProperty("--tju-wallpaper");
+      root?.classList.remove("wallpaper-active");
+      root?.style.removeProperty("--tju-wallpaper");
     };
   }, [wallpaper]);
 

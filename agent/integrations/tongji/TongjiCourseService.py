@@ -23,7 +23,9 @@ class TongjiCourseService:
     COMMUNITY_URL = "https://xk.yourtj.de/"
     COURSE_API_URL = "https://jcourse.yourtj.de/api/courses"
 
-    OFFLINE_CATALOG_PATH = Path(__file__).resolve().parents[3] / "data" / "tongji" / "wlc.offline.json"
+    # Prefer the portable release folder (current working directory), then
+    # source/bundle-relative data for development and frozen builds.
+    OFFLINE_CATALOG_PATH = Path("data") / "tongji" / "wlc.offline.json"
 
     def __init__(
         self,
@@ -36,7 +38,10 @@ class TongjiCourseService:
             headers={"User-Agent": "TJUclaw/0.1 course planning"},
             transport=transport,
         )
-        self._offline_catalog_path = offline_catalog_path or self.OFFLINE_CATALOG_PATH
+        default_catalog = self.OFFLINE_CATALOG_PATH
+        if not default_catalog.is_file():
+            default_catalog = Path(__file__).resolve().parents[3] / "data" / "tongji" / "wlc.offline.json"
+        self._offline_catalog_path = offline_catalog_path or default_catalog
         self._offline_courses: list[dict[str, Any]] | None = None
 
     def close(self) -> None:

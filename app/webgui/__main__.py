@@ -18,11 +18,23 @@ import time
 
 import uvicorn
 
+
+def _bundleRoot() -> str:
+    """Return the portable app folder both in source and PyInstaller builds."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return _PROJECT_ROOT
+
 # Allow `python app/webgui/__main__.py` (script mode) to resolve the
 # `app` / `agent` packages the same way `python -m app.webgui` would.
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
+
+# All relative config/data paths deliberately resolve next to TJUclaw.exe.
+# This keeps API keys, Canvas tokens and user data outside the executable and
+# makes the release safe to move or delete as a single folder.
+os.chdir(_bundleRoot())
 
 # ── IME bootstrap (must run BEFORE QApplication is created) ──────────
 # The pip PyQt6-Qt6 wheel bundles Qt 6.11.x whose platforminputcontexts
