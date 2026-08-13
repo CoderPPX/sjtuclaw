@@ -2304,3 +2304,29 @@ LLM 上下文,run 继续。**完整镜像审批(Approval)挂起架构**,零新�
 - 答案回填走现有 `ToolResultMessage`,LLMClient 循环零改动。
 - 超时由 `AskManager.expireDue` 惰性执行(默认 300s),过期后 run 以
   "(expired)" tool_result 恢复,webgui 靠 `tool_call_id` 匹配自动清卡。
+
+---
+
+## 修复:abort 后无法切换模型(流式 LLM 不可中断)
+
+### 问题
+abort 只中断前端 fetch(UI 立即变 idle),但后端 `_callLLM` 的流式循环
+(`AgentRuntime._callLLM`)在 delta 之间不检查 abort 事件,当前这轮 LLM 响应会
+跑完才到 checkpoint 退出 → session 锁/`isOwnerBusy` 保持 True → 切模型的
+PATCH 被网关 409 拒绝(`changeModelSelection` revert + "Wait for this run
+to finish before switching models.")。窗口时长 = 当前这轮响应的剩余时长。
+
+### 修复
+- `_callLLM` 增加 `abort_ev` 参数;流式循环每个 delta 检查
+  `abort_ev.is_set()`,为真则 `break`(关闭生成器 → 释放 provider HTTP 流)。
+  调用方 Checkpoint 2 走既有 `_checkAbort` 干净返回 `"(aborted)"`,锁立即释放。
+- 调用点 `_runLoopBound` 传入 `abort_ev`。
+- 非流式 `chat()` 路径是单次阻塞调用,天然不可中断(webgui 走流式,已覆盖)。
+
+### 测试
+- `tests/test_chat.py` 新增 `test_abort_interrupts_streaming_llm`:慢速流式
+  mock(50 个 delta)产出中 abort → 断言 run 快速返回 `"(aborted)"`、消费的
+  delta 远少于 50、耗时 < 1s。
+- 附带修正 `tests/test_ui_config.py` 的过时断言(KaTeX 已懒加载,不再静态
+  link `katex.css`)。
+- 全量 `pytest` 592 passed。

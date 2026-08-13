@@ -487,11 +487,25 @@ class AgentRuntime:
                 ids.append(att.attachment_id)
         return ids
 
-    def _callLLM(self, final_messages, tool_defs, on_event, force_stream: bool = False):
+    def _callLLM(
+        self,
+        final_messages,
+        tool_defs,
+        on_event,
+        force_stream: bool = False,
+        abort_ev: Any = None,
+    ):
         """Call the LLM. Returns (assistant_text, tool_calls, stop_reason).
 
         on_event=None -> non-streaming chat(), unless force_stream=True for
         unattended scheduler runs that still need streaming transport.
+
+        ``abort_ev``: cooperative abort during streaming. The in-flight LLM
+        response is the one spot the loop cannot reach a checkpoint, so an
+        abort would otherwise leave the run (and its session lock /
+        ``isOwnerBusy``) busy until the provider finishes. Checking it between
+        deltas breaks out early (closing the generator releases the HTTP
+        stream); the caller's checkpoint then persists and returns "(aborted)".
         """
         if on_event is None and not force_stream:
             response = self._llm_client.chat(final_messages, tool_defs)
@@ -504,6 +518,8 @@ class AgentRuntime:
         stop_reason: str = "end_turn"
         images: list[GeneratedImage] = []
         for delta in self._llm_client.chatStream(final_messages, tool_defs):
+            if abort_ev is not None and abort_ev.is_set():
+                break
             if delta.type == "text":
                 text_buf.append(delta.text)
                 if on_event:
@@ -689,6 +705,7 @@ class AgentRuntime:
                     tool_defs,
                     on_event,
                     force_stream=force_stream_llm,
+                    abort_ev=abort_ev,
                 )
             except LLMError:
                 raise

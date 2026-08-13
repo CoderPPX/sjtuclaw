@@ -176,7 +176,8 @@ def test_renderIndex_injects_per_entry_config(tmp_path, monkeypatch):
     assert "window.__UI_CONFIG__" in gui_html
     assert '"default_theme": "linen"' in gui_html
     assert '/static/chatgpt.css?v=' in gui_html
-    assert '/static/katex.css?v=' in gui_html
+    # katex.css is lazy-loaded by lib/markdown.js, not statically linked.
+    assert '/static/katex.css?v=' not in gui_html
 
     ws_html = Server._renderIndex("webserver")
     assert '"default_theme": "nocturne"' in ws_html
