@@ -93,6 +93,12 @@ class _CanvasClient:
     def getTodo(self) -> list[dict]:
         return [{"assignment_id": 2, "name": "Sketch", "course_name": "Studio", "html_url": "https://canvas.tongji.edu.cn/a/2"}]
 
+    def listAssignments(self, course_id: int) -> list[dict]:
+        return [{"id": 2, "name": "Sketch", "due_at": "2026-09-01T12:00:00Z"}]
+
+    def getAssignmentDetail(self, course_id: int, assignment_id: int) -> dict:
+        return {"id": assignment_id, "course_id": course_id, "name": "Sketch", "description_text": "Draw a plan."}
+
     def close(self) -> None:
         pass
 
@@ -118,6 +124,16 @@ class TongjiRouterTests(unittest.TestCase):
         dashboard = self.client.get("/tongji/canvas/dashboard")
         self.assertEqual(dashboard.status_code, 200)
         self.assertEqual(dashboard.json()["courses"][0]["name"], "Studio")
+        courses = self.client.get("/tongji/canvas/courses")
+        self.assertEqual(courses.status_code, 200)
+        self.assertEqual(courses.json()["courses"][0]["id"], 1)
+        assignments = self.client.get("/tongji/canvas/courses/1/assignments")
+        self.assertEqual(assignments.status_code, 200)
+        self.assertEqual(assignments.json()["assignments"][0]["id"], 2)
+        detail = self.client.get("/tongji/canvas/courses/1/assignments/2")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["assignment"]["description_text"], "Draw a plan.")
+        self.assertNotIn("secret-token", detail.text)
 
     def test_workbench_endpoints_validate_and_return_public_results(self) -> None:
         course = self.client.post("/tongji/course/plan", json={"major": "建筑", "year": 2024})

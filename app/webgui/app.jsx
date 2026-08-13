@@ -877,6 +877,32 @@ function UITab({theme, setTheme, accent, setAccent}) {
   );
 }
 
+function WallpaperTab({ wallpaper, setWallpaper }) {
+  const [error, setError] = useState("");
+  const select = (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { setError("请选择图片文件。"); return; }
+    if (file.size > 3 * 1024 * 1024) { setError("图片请控制在 3MB 以内，避免桌面端卡顿。"); return; }
+    const reader = new FileReader();
+    reader.onload = () => { setWallpaper(String(reader.result || "")); setError(""); };
+    reader.onerror = () => setError("无法读取这张图片。");
+    reader.readAsDataURL(file);
+  };
+  return <div>
+    <div className="settings-section-label">Wallpaper</div>
+    <div className="wallpaper-card">
+      <div className={"wallpaper-preview" + (wallpaper ? " has-image" : "")} style={wallpaper ? {backgroundImage:`url("${wallpaper}")`} : undefined}>
+        <span>{wallpaper ? "当前壁纸 · 窗口大小变化时自动裁切适配" : "尚未设置壁纸"}</span>
+      </div>
+      <p>图片仅保存在此设备的浏览器本地存储中，不会上传到 Canvas、模型服务或 GitHub。</p>
+      <div className="wallpaper-actions"><label className="dialog-confirm">选择图片<input type="file" accept="image/*" onChange={select}/></label>{wallpaper && <button type="button" className="dialog-cancel" onClick={()=>setWallpaper("")}>移除壁纸</button>}</div>
+      {error && <div className="settings-note wallpaper-error">{error}</div>}
+    </div>
+  </div>;
+}
+
 /* ── Settings dialog (4 tabs) ─────────────────────────────────────── */
 /* ── Attachment preview (image / PDF native + parsed paged preview) ─────── */
 function ParsedPreview({ att, ownerId, ownerType }) {
@@ -1014,7 +1040,7 @@ function useDialogLifecycle(onClose, initialFocusRef) {
   }, [initialFocusRef]);
 }
 
-function SettingsDialog({ onClose, theme, setTheme, accent, setAccent }) {
+function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, wallpaper, setWallpaper }) {
   const [tab, setTab] = useState("ui");
   const closeRef = useRef(null);
   useDialogLifecycle(onClose, closeRef);
@@ -1023,6 +1049,7 @@ function SettingsDialog({ onClose, theme, setTheme, accent, setAccent }) {
     {id:"providers", label:"Providers"},
     {id:"runtime", label:"Runtime"},
     {id:"personalize", label:"Personalization"},
+    {id:"wallpaper", label:"Wallpaper"},
   ];
   const activeTab = tabs.find(t => t.id === tab) || tabs[0];
   return (
@@ -1049,6 +1076,7 @@ function SettingsDialog({ onClose, theme, setTheme, accent, setAccent }) {
             {tab==="providers" && <ProvidersTab/>}
             {tab==="runtime" && <RuntimeTab/>}
             {tab==="personalize" && <PersonalizeTab/>}
+            {tab==="wallpaper" && <WallpaperTab wallpaper={wallpaper} setWallpaper={setWallpaper}/>}
             {tab==="ui" && (
               <UITab theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent}/>
             )}
@@ -1440,19 +1468,41 @@ function ModelPicker({catalog, selection, onChange, disabled}) {
 }
 
 /* ── App ──────────────────────────────────────────────────────────── */
-function TongjiWorkbench({ onClose, notify }) {
-  const [tab, setTab] = useState("course");
+function CoursePlanner({ onClose, notify }) {
   const [major, setMajor] = useState("");
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [plan, setPlan] = useState(null);
   const [courseBusy, setCourseBusy] = useState(false);
+  const report = (error) => notify(error?.message || "请求未完成，请稍后重试。");
+  const makePlan = async (event) => {
+    event.preventDefault();
+    if (!major.trim()) return notify("请输入专业名称");
+    setCourseBusy(true);
+    try { setPlan(await requestJson("/tongji/course/plan", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({major, year:Number(year), limit:12})})); }
+    catch (error) { report(error); } finally { setCourseBusy(false); }
+  };
+  return <div className="tongji-overlay" role="dialog" aria-modal="true" aria-labelledby="course-planner-title">
+    <section className="tongji-panel campus-page">
+      <header className="tongji-head"><div><span className="tongji-kicker">TONGJI · COURSE PLANNER</span><h2 id="course-planner-title">选课方案</h2></div><button type="button" className="tongji-close" onClick={onClose} aria-label="关闭选课方案"><Icon name="close"/></button></header>
+      <div className="tongji-body"><section className="tongji-section">
+        <h3>一键生成选课参考</h3><p>按专业和入学/目标年份检索同济公开课程社区的候选；最终以培养方案与官方选课系统为准。</p>
+        <form className="tongji-form" onSubmit={makePlan}><label>专业<input value={major} onChange={e=>setMajor(e.target.value)} placeholder="例如：计算机科学与技术" autoFocus/></label><label>年份<input type="number" min="1900" max="2100" value={year} onChange={e=>setYear(e.target.value)}/></label><button disabled={courseBusy}>{courseBusy?"正在生成…":"生成方案"}</button></form>
+        {plan && <><div className="tongji-source">{plan.source_note} <a href={plan.sources.community_url} target="_blank" rel="noreferrer">打开 YOURTJ 社区 ↗</a> <a href={plan.sources.directory_url} target="_blank" rel="noreferrer">同济服务目录 ↗</a></div><div className="tongji-cards">{plan.recommendations.length ? plan.recommendations.map((item,index)=><article className="tongji-card" key={`${item.id||item.name}-${index}`}><strong>{item.name}</strong><span>{item.code || "课程编码待确认"}</span>{item.teacher && <small>教师：{item.teacher}</small>}{item.department && <small>{item.department}</small>}{item.rating != null && <small>公开评分：{item.rating}{item.review_count ? ` · ${item.review_count} 条评价` : ""}</small>}</article>) : <div className="tongji-empty">暂未取得匹配课程。你仍可通过上方公开社区和同济服务目录继续核对。</div>}</div><ul className="tongji-guidance">{plan.guidance.map(line=><li key={line}>{line}</li>)}</ul></>}
+      </section></div>
+    </section>
+  </div>;
+}
+
+function CanvasTerminal({ onClose, notify, onAskAI }) {
   const [canvas, setCanvas] = useState({base_url:"https://canvas.tongji.edu.cn", configured:false, tutorial:{steps:[]}});
   const [canvasToken, setCanvasToken] = useState("");
   const [canvasBusy, setCanvasBusy] = useState(false);
-  const [dashboard, setDashboard] = useState(null);
-  const [query, setQuery] = useState("");
-  const [searchResults, setSearchResults] = useState([]);
-  const [searchBusy, setSearchBusy] = useState(false);
+  const [courses, setCourses] = useState([]);
+  const [selectedCourse, setSelectedCourse] = useState(null);
+  const [assignments, setAssignments] = useState([]);
+  const [selectedAssignment, setSelectedAssignment] = useState(null);
+  const [assignmentDetail, setAssignmentDetail] = useState(null);
+  const [task, setTask] = useState("");
 
   const report = (error) => notify(error?.message || "请求未完成，请稍后重试。");
   const loadCanvas = useCallback(async () => {
@@ -1476,45 +1526,42 @@ function TongjiWorkbench({ onClose, notify }) {
       setCanvas(saved); setCanvasToken(""); notify("Canvas token 已保存在本机；重启后聊天 Agent 也可调用 Canvas 工具。");
     } catch (error) { report(error); } finally { setCanvasBusy(false); }
   };
-  const readCanvas = async () => {
+  const loadCourses = async () => {
     setCanvasBusy(true);
-    try { setDashboard(await requestJson("/tongji/canvas/dashboard")); } catch (error) { report(error); } finally { setCanvasBusy(false); }
+    try { const result = await requestJson("/tongji/canvas/courses"); setCourses(result.courses || []); setSelectedCourse(null); setAssignments([]); setSelectedAssignment(null); setAssignmentDetail(null); }
+    catch (error) { report(error); } finally { setCanvasBusy(false); }
   };
-  const search = async (event) => {
-    event.preventDefault();
-    if (!query.trim()) return notify("请输入搜索问题");
-    setSearchBusy(true);
-    try {
-      const response = await requestJson("/tongji/web/search", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({query, limit:8})});
-      setSearchResults(response.results || []);
-    } catch (error) { report(error); } finally { setSearchBusy(false); }
+  const selectCourse = async (course) => {
+    setSelectedCourse(course); setSelectedAssignment(null); setAssignmentDetail(null); setAssignments([]); setCanvasBusy(true);
+    try { const result = await requestJson(`/tongji/canvas/courses/${course.id}/assignments`); setAssignments(result.assignments || []); }
+    catch (error) { report(error); } finally { setCanvasBusy(false); }
+  };
+  const selectAssignment = async (assignment) => {
+    if (!selectedCourse) return; setSelectedAssignment(assignment); setAssignmentDetail(null); setCanvasBusy(true);
+    try { const result = await requestJson(`/tongji/canvas/courses/${selectedCourse.id}/assignments/${assignment.id}`); setAssignmentDetail(result.assignment || null); }
+    catch (error) { report(error); } finally { setCanvasBusy(false); }
+  };
+  const askAI = () => {
+    if (!selectedCourse || !selectedAssignment || !assignmentDetail) return notify("请先选择课程和作业，并读取作业详情");
+    const instruction = task.trim() || "阅读要求后，帮助我拆解任务、制定完成计划，并在需要时生成可供我审阅的草稿。不要自行提交。";
+    onAskAI(`我正在处理 Canvas 作业。课程：${selectedCourse.name}（ID: ${selectedCourse.id}）。作业：${selectedAssignment.name}（ID: ${selectedAssignment.id}）。要求：${assignmentDetail.description_text || "请通过 Canvas 工具读取详情"}。我的请求：${instruction}\n\n请先读取并核验 Canvas 作业详情；只生成或修改本地草稿。任何上传、提交或外部操作都必须先向我请求审批。`);
   };
   return <div className="tongji-overlay" role="dialog" aria-modal="true" aria-labelledby="tongji-title">
-    <section className="tongji-panel">
-      <header className="tongji-head"><div><span className="tongji-kicker">TONGJI STUDENT WORKBENCH</span><h2 id="tongji-title">TJUclaw 校园工具</h2></div><button type="button" className="tongji-close" onClick={onClose} aria-label="关闭同济工具"><Icon name="close"/></button></header>
-      <nav className="tongji-tabs" role="tablist" aria-label="同济工具">
-        <button role="tab" aria-selected={tab==="course"} className={tab==="course"?"active":""} onClick={()=>setTab("course")}>选课方案</button>
-        <button role="tab" aria-selected={tab==="canvas"} className={tab==="canvas"?"active":""} onClick={()=>setTab("canvas")}>Canvas</button>
-        <button role="tab" aria-selected={tab==="web"} className={tab==="web"?"active":""} onClick={()=>setTab("web")}>网络研究</button>
-      </nav>
-      <div className="tongji-body">
-        {tab === "course" && <section className="tongji-section">
-          <h3>一键生成选课参考</h3><p>按专业和入学/目标年份检索同济公开课程社区的候选；最终以培养方案与官方选课系统为准。</p>
-          <form className="tongji-form" onSubmit={makePlan}><label>专业<input value={major} onChange={e=>setMajor(e.target.value)} placeholder="例如：计算机科学与技术" autoFocus/></label><label>年份<input type="number" min="1900" max="2100" value={year} onChange={e=>setYear(e.target.value)}/></label><button disabled={courseBusy}>{courseBusy?"正在生成…":"生成方案"}</button></form>
-          {plan && <><div className="tongji-source">{plan.source_note} <a href={plan.sources.community_url} target="_blank" rel="noreferrer">打开 YOURTJ 社区 ↗</a> <a href={plan.sources.directory_url} target="_blank" rel="noreferrer">同济服务目录 ↗</a></div><div className="tongji-cards">{plan.recommendations.length ? plan.recommendations.map((item,index)=><article className="tongji-card" key={`${item.id||item.name}-${index}`}><strong>{item.name}</strong><span>{item.code || "课程编码待确认"}</span>{item.teacher && <small>教师：{item.teacher}</small>}{item.department && <small>{item.department}</small>}{item.rating != null && <small>公开评分：{item.rating}{item.review_count ? ` · ${item.review_count} 条评价` : ""}</small>}</article>) : <div className="tongji-empty">暂未取得匹配课程。你仍可通过上方公开社区和同济服务目录继续核对。</div>}</div><ul className="tongji-guidance">{plan.guidance.map(line=><li key={line}>{line}</li>)}</ul></>}
-        </section>}
-        {tab === "canvas" && <section className="tongji-section">
-          <h3>Canvas 作业与课程概览</h3><p>读取课程、待办、作业和公告。文件上传或提交仍沿用 Agent 的明确审批流程。</p>
-          <form className="tongji-form canvas-form" onSubmit={saveCanvas}><label className="wide">Canvas 地址<input type="url" value={canvas.base_url || ""} onChange={e=>setCanvas(c=>({...c,base_url:e.target.value}))}/></label><label className="wide">Access token<input type="password" value={canvasToken} onChange={e=>setCanvasToken(e.target.value)} placeholder={canvas.configured?"已配置；输入新 token 才会替换":"粘贴 Canvas access token"} autoComplete="off"/></label><button disabled={canvasBusy}>{canvasBusy?"处理中…":"本机保存"}</button><button type="button" className="secondary" onClick={readCanvas} disabled={canvasBusy || !canvas.configured}>连接并读取概览</button></form>
-          <div className="tongji-tutorial"><strong>获取 Canvas API token</strong><ol>{(canvas.tutorial?.steps || []).map(step=><li key={step}>{step}</li>)}</ol><small>{canvas.tutorial?.api_base_hint}</small></div>
-          {dashboard && <div className="canvas-dashboard"><div><h4>当前课程</h4>{dashboard.courses?.length ? dashboard.courses.map(course=><a key={course.id} href={course.html_url} target="_blank" rel="noreferrer">{course.name}</a>) : <span>未读取到活跃课程</span>}</div><div><h4>待办事项</h4>{dashboard.todo?.length ? dashboard.todo.map((item,index)=><a key={`${item.assignment_id}-${index}`} href={item.html_url} target="_blank" rel="noreferrer">{item.name}<small>{item.course_name}{item.due_at ? ` · 截止 ${item.due_at}` : ""}</small></a>) : <span>没有待办事项</span>}</div></div>}
-        </section>}
-        {tab === "web" && <section className="tongji-section">
-          <h3>公开网页研究</h3><p>这是 Agent 的内置只读能力：搜索公开网页，再由 Agent 用 <code>read_webpage</code> 核验来源。不会登录、提交表单或访问本机/校园内网。</p>
-          <form className="tongji-form web-form" onSubmit={search}><label className="wide">问题<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="例如：同济大学 2026 选课通知" autoFocus/></label><button disabled={searchBusy}>{searchBusy?"搜索中…":"搜索"}</button></form>
-          <div className="web-results">{searchResults.map((result,index)=><a key={`${result.url}-${index}`} href={result.url} target="_blank" rel="noreferrer"><strong>{result.title || result.url}</strong><span>{result.snippet}</span><small>{result.url}</small></a>)}</div>
-        </section>}
-      </div>
+    <section className="tongji-panel canvas-terminal-panel">
+      <header className="tongji-head"><div><span className="tongji-kicker">TONGJI · CANVAS REMOTE TERMINAL</span><h2 id="tongji-title">Canvas 作业终端</h2></div><button type="button" className="tongji-close" onClick={onClose} aria-label="关闭 Canvas 终端"><Icon name="close"/></button></header>
+      <div className="tongji-body"><section className="tongji-section">
+        <p>在本机安全保存 token 后，逐层读取课程、作业与要求。向 AI 发出任务会新建或继续普通聊天；提交、上传等外部动作仍会经过审批。</p>
+        <form className="tongji-form canvas-form" onSubmit={saveCanvas}><label className="wide">Canvas 地址<input type="url" value={canvas.base_url || ""} onChange={e=>setCanvas(c=>({...c,base_url:e.target.value}))}/></label><label className="wide">Access token<input type="password" value={canvasToken} onChange={e=>setCanvasToken(e.target.value)} placeholder={canvas.configured?"已配置；输入新 token 才会替换":"粘贴 Canvas access token"} autoComplete="off"/></label><button disabled={canvasBusy}>{canvasBusy?"处理中…":"本机保存"}</button><button type="button" className="secondary" onClick={loadCourses} disabled={canvasBusy || !canvas.configured}>读取课程</button></form>
+        <div className="tongji-tutorial"><strong>获取 Canvas API token</strong><ol>{(canvas.tutorial?.steps || []).map(step=><li key={step}>{step}</li>)}</ol><small>{canvas.tutorial?.api_base_hint}</small></div>
+        <div className="canvas-terminal" aria-busy={canvasBusy}>
+          <div className="canvas-terminal-head"><span>REMOTE · READ ONLY UNTIL APPROVED</span>{canvasBusy && <small>正在读取…</small>}</div>
+          <div className="canvas-terminal-columns">
+            <div className="canvas-terminal-column"><h4>01 · 课程</h4>{courses.length ? courses.map(course=><button type="button" key={course.id} className={selectedCourse?.id===course.id?"selected":""} onClick={()=>selectCourse(course)}><strong>{course.name}</strong><small>{course.course_code || course.term || "Canvas course"}</small></button>) : <p>保存 token 后点击“读取课程”。</p>}</div>
+            <div className="canvas-terminal-column"><h4>02 · 作业</h4>{selectedCourse ? (assignments.length ? assignments.map(item=><button type="button" key={item.id} className={selectedAssignment?.id===item.id?"selected":""} onClick={()=>selectAssignment(item)}><strong>{item.name}</strong><small>{item.due_at ? `截止 ${item.due_at}` : "无截止时间"}</small></button>) : <p>该课程没有可读取的作业。</p>) : <p>先从左侧选择课程。</p>}</div>
+            <div className="canvas-terminal-column canvas-detail"><h4>03 · 要求与 AI</h4>{assignmentDetail ? <><h5>{assignmentDetail.name}</h5><p className="assignment-description">{assignmentDetail.description_text || "作业没有公开文字说明；可让 AI 进一步读取 Canvas 详情。"}</p><small>提交状态：{assignmentDetail.submission?.workflow_state || (assignmentDetail.has_submitted_submissions ? "已提交" : "未提交")}</small><textarea value={task} onChange={e=>setTask(e.target.value)} placeholder="例如：按要求帮我制定方案，并生成第一版草稿"/><button type="button" className="canvas-ask-ai" onClick={askAI}>交给 AI 协助</button></> : <p>选择作业以读取要求，并在这里向 AI 下达任务。</p>}</div>
+          </div>
+        </div>
+      </section></div>
     </section>
   </div>;
 }
@@ -1559,12 +1606,15 @@ function App() {
   const [ctxMenu, setCtxMenu] = useState(null); // { ownerId, mode, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [showTongji, setShowTongji] = useState(false);
+  const [campusPanel, setCampusPanel] = useState("");
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [previewAtt, setPreviewAtt] = useState(null);
   const [theme, setThemeState] = useState(() => normalizeTheme(UI_CONFIG && UI_CONFIG.default_theme));
   const [accent, setAccentState] = useState(() => normalizeAccent(UI_CONFIG && UI_CONFIG.default_accent));
+  const [wallpaper, setWallpaperState] = useState(() => {
+    try { return localStorage.getItem("tjuclaw.wallpaper") || ""; } catch (error) { return ""; }
+  });
   const [dropActive, setDropActive] = useState(false);
   const [uploading, setUploading] = useState(0); // 0=done, 0-100=percent
   // The workspace stage owns the page scrollbar; keeping the ref on that
@@ -1640,6 +1690,24 @@ function App() {
     }
     setHasText(next.trim().length > 0);
   }, [mode]);
+
+  const setWallpaper = useCallback((value) => {
+    const next = String(value || "");
+    setWallpaperState(next);
+    try {
+      if (next) localStorage.setItem("tjuclaw.wallpaper", next);
+      else localStorage.removeItem("tjuclaw.wallpaper");
+    } catch (error) { /* storage may be unavailable in a private browser tab */ }
+  }, []);
+
+  useEffect(() => {
+    document.body.classList.toggle("wallpaper-active", Boolean(wallpaper));
+    document.body.style.setProperty("--tju-wallpaper", wallpaper ? `url("${wallpaper}")` : "none");
+    return () => {
+      document.body.classList.remove("wallpaper-active");
+      document.body.style.removeProperty("--tju-wallpaper");
+    };
+  }, [wallpaper]);
 
   useEffect(() => { loadSessions(); loadChats(); loadPermissions(); }, []);
   useEffect(() => {
@@ -2613,9 +2681,13 @@ function App() {
             <span aria-hidden="true"><Icon name="tasks"/></span>
             <span>Tasks</span>
           </button>
-          <button className="side-btn campus" onClick={() => setShowTongji(true)} title="同济校园工具">
+          <button className="side-btn campus" onClick={() => setCampusPanel("course")} title="选课方案">
             <span aria-hidden="true"><Icon name="tasks"/></span>
-            <span>同济工具</span>
+            <span>选课方案</span>
+          </button>
+          <button className="side-btn campus" onClick={() => setCampusPanel("canvas")} title="Canvas 作业终端">
+            <span aria-hidden="true"><Icon name="files"/></span>
+            <span>Canvas 终端</span>
           </button>
         </div>
         <div className="drawer-label">Recents</div>
@@ -2666,9 +2738,10 @@ function App() {
       {showNewChat && <NewChatDialog onCreate={createChat} onClose={()=>setShowNewChat(false)}/>}
       {showSettings && (
         <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}
-          accent={accent} setAccent={setAccent}/>
+          accent={accent} setAccent={setAccent} wallpaper={wallpaper} setWallpaper={setWallpaper}/>
       )}
-      {showTongji && <TongjiWorkbench onClose={()=>setShowTongji(false)} notify={flash}/>}
+      {campusPanel === "course" && <CoursePlanner onClose={()=>setCampusPanel("")} notify={flash}/>}
+      {campusPanel === "canvas" && <CanvasTerminal onClose={()=>setCampusPanel("")} notify={flash} onAskAI={(prompt)=>{ setCampusPanel(""); send(prompt); }}/>}
       {showWorkspace && <WorkspaceDialog
         onClose={()=>{setShowWorkspace(false); setWsInit(null);}}
         createSession={createSession}

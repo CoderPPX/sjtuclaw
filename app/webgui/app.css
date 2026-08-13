@@ -5657,6 +5657,47 @@ body::before {
   }
 }
 
+/* ── TJUclaw: discrete campus spaces and local wallpaper ─────────── */
+body.wallpaper-active {
+  background-image:
+    linear-gradient(110deg, color-mix(in srgb, var(--canvas) 88%, transparent), color-mix(in srgb, var(--canvas) 58%, transparent)),
+    var(--tju-wallpaper);
+  background-size: cover;
+  background-position: center;
+  background-attachment: fixed;
+}
+body.wallpaper-active .sidebar, body.wallpaper-active .main { background:color-mix(in srgb, var(--surface) 84%, transparent); backdrop-filter:blur(18px) saturate(1.08); }
+.wallpaper-card { display:flex; flex-direction:column; gap:13px; }
+.wallpaper-card > p { color:var(--text-soft); font-size:12px; line-height:1.55; }
+.wallpaper-preview { min-height:174px; display:grid; place-items:end start; padding:15px; border:1px dashed var(--hairline); border-radius:14px; background:var(--surface-soft); background-size:cover; background-position:center; overflow:hidden; }
+.wallpaper-preview span { max-width:100%; padding:7px 10px; border-radius:8px; background:color-mix(in srgb, var(--canvas) 78%, transparent); color:var(--text); font-size:11.5px; backdrop-filter:blur(8px); }
+.wallpaper-actions { display:flex; gap:9px; align-items:center; }
+.wallpaper-actions label { display:inline-flex; align-items:center; cursor:pointer; padding:7px 13px; border-radius:8px; font-size:12px; }
+.wallpaper-actions input { display:none; }
+.wallpaper-actions .dialog-cancel { padding:7px 13px; border-radius:8px; }
+.wallpaper-error { color:var(--danger); }
+
+.canvas-terminal-panel { width:min(1160px, 96vw); }
+.canvas-terminal { margin-top:20px; overflow:hidden; border:1px solid var(--hairline); border-radius:14px; background:var(--canvas-alt); box-shadow:inset 0 1px 0 rgba(255,255,255,.05); }
+.canvas-terminal-head { display:flex; justify-content:space-between; gap:12px; padding:10px 14px; color:var(--accent); border-bottom:1px solid var(--hairline); background:color-mix(in srgb, var(--surface) 55%, transparent); font:600 10px var(--font-mono); letter-spacing:.09em; }
+.canvas-terminal-head small { color:var(--text-faint); font:11px var(--font-ui); letter-spacing:0; }
+.canvas-terminal-columns { display:grid; grid-template-columns:minmax(185px, .85fr) minmax(210px, 1fr) minmax(280px, 1.3fr); min-height:340px; }
+.canvas-terminal-column { min-width:0; padding:14px; border-right:1px solid var(--hairline); display:flex; flex-direction:column; gap:7px; overflow:auto; max-height:520px; }
+.canvas-terminal-column:last-child { border-right:0; }
+.canvas-terminal-column h4 { margin-bottom:3px; color:var(--text-faint); font:600 10px var(--font-mono); letter-spacing:.08em; }
+.canvas-terminal-column > p { color:var(--text-soft); font-size:12px; line-height:1.55; }
+.canvas-terminal-column > button { text-align:left; display:flex; flex-direction:column; gap:4px; padding:10px; border:1px solid transparent; border-radius:9px; background:transparent; color:var(--text-soft); cursor:pointer; }
+.canvas-terminal-column > button:hover, .canvas-terminal-column > button.selected { color:var(--text); border-color:var(--hairline); background:var(--surface); }
+.canvas-terminal-column > button.selected { box-shadow:inset 3px 0 0 var(--accent); }
+.canvas-terminal-column strong { color:inherit; font-size:12.5px; line-height:1.35; }
+.canvas-terminal-column small { color:var(--text-faint); font-size:10.5px; line-height:1.4; }
+.canvas-detail h5 { color:var(--text); font-size:14px; line-height:1.4; }
+.assignment-description { white-space:pre-wrap; color:var(--text-soft); font-size:12px; line-height:1.6; }
+.canvas-detail textarea { width:100%; min-height:94px; margin-top:auto; resize:vertical; border:1px solid var(--hairline); border-radius:9px; outline:0; padding:10px; color:var(--text); background:var(--surface); font:12px/1.5 var(--font-ui); }
+.canvas-detail textarea:focus { border-color:var(--accent); }
+.canvas-ask-ai { border:0; border-radius:9px; padding:10px 12px; background:var(--accent); color:var(--accent-contrast); font:600 12px var(--font-ui); cursor:pointer; }
+@media (max-width: 760px) { .canvas-terminal-columns { grid-template-columns:1fr; } .canvas-terminal-column { max-height:270px; border-right:0; border-bottom:1px solid var(--hairline); } .canvas-terminal-column:last-child { border-bottom:0; } .wallpaper-actions { flex-wrap:wrap; } }
+
 /* TJUclaw campus workbench.  The tool surface is a modal so normal Chat and
    Session layout remains untouched (and keeps the IME-safe composer mounted). */
 .tongji-overlay {

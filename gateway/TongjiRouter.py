@@ -120,6 +120,47 @@ def createTongjiRouter(
         except CanvasError as exc:
             raise HTTPException(status_code=502, detail=exc.message) from exc
 
+    def _canvasClient() -> CanvasClient:
+        """Open the locally configured Canvas connection for one UI request."""
+        try:
+            config = loadCanvasConfig()
+        except CanvasConfigError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        if not config.hasToken:
+            raise HTTPException(status_code=400, detail="请先保存 Canvas API token")
+        return canvas_factory(config.base_url, config.token)
+
+    @router.get("/canvas/courses")
+    async def canvasCourses() -> dict[str, Any]:
+        """List courses for the Canvas terminal without disclosing its token."""
+        client = _canvasClient()
+        try:
+            return {"courses": client.listCourses()}
+        except CanvasError as exc:
+            raise HTTPException(status_code=502, detail=exc.message) from exc
+        finally:
+            client.close()
+
+    @router.get("/canvas/courses/{course_id}/assignments")
+    async def canvasAssignments(course_id: int) -> dict[str, Any]:
+        client = _canvasClient()
+        try:
+            return {"assignments": client.listAssignments(course_id)}
+        except CanvasError as exc:
+            raise HTTPException(status_code=502, detail=exc.message) from exc
+        finally:
+            client.close()
+
+    @router.get("/canvas/courses/{course_id}/assignments/{assignment_id}")
+    async def canvasAssignmentDetail(course_id: int, assignment_id: int) -> dict[str, Any]:
+        client = _canvasClient()
+        try:
+            return {"assignment": client.getAssignmentDetail(course_id, assignment_id)}
+        except CanvasError as exc:
+            raise HTTPException(status_code=502, detail=exc.message) from exc
+        finally:
+            client.close()
+
     @router.post("/web/search")
     async def webSearch(payload: WebSearchRequest) -> dict[str, Any]:
         try:
