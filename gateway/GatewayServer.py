@@ -18,12 +18,14 @@ from starlette.responses import StreamingResponse
 
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.StreamEvents import (
-    ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AssistantDeltaEvent,
-    AssistantDoneEvent, ImageEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
+    ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AskUserRequiredEvent,
+    AssistantDeltaEvent, AssistantDoneEvent, ImageEvent, StatusEvent,
+    ToolCallEvent, ToolResultEvent,
 )
 from agent.sessions.SessionManager import SessionManager
 from agent.chats.ChatManager import ChatManager
 from gateway.ApprovalRouter import createApprovalRouter, createPermissionsRouter
+from gateway.AskRouter import createAskRouter
 from gateway.AttachmentRouter import createAttachmentRouter
 from gateway.ChatRouter import createChatRouter
 from gateway.PreviewRouter import createPreviewRouter
@@ -86,6 +88,15 @@ def _serializeEvent(ev: Any) -> dict[str, Any]:
             "filename": ev.filename,
             "mime_type": ev.mime_type,
         }
+    if isinstance(ev, AskUserRequiredEvent):
+        return {
+            "type": "ask_user",
+            "ask_id": ev.ask_id,
+            "tool_call_id": ev.tool_call_id,
+            "question": ev.question,
+            "options": ev.options,
+            "allow_chat": ev.allow_chat,
+        }
     return {"type": "unknown"}
 
 
@@ -101,6 +112,7 @@ def createGatewayApp(
     workspace_manager: Any = None,
     download_registry: Any = None,
     approval_manager: Any = None,
+    ask_manager: Any = None,
     command_registry: Any = None,
     intent_executor: Any = None,
     scheduler_manager: Any = None,
@@ -259,6 +271,10 @@ def createGatewayApp(
     if approval_manager is not None:
         app.include_router(createApprovalRouter(approval_manager))
         app.include_router(createPermissionsRouter(approval_manager))
+
+    # Ask routes (agent->user questions; the user answers via /asks/{id}/answer).
+    if ask_manager is not None:
+        app.include_router(createAskRouter(ask_manager))
 
     # Scheduler routes (create/list/cancel/trigger/runs) - README §7.5.
     if scheduler_manager is not None:

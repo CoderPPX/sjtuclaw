@@ -11,9 +11,10 @@ import argparse
 import os
 
 from app.runtime import (
-    buildRuntime, getApprovalManager, getChatManager, getCommandRegistry,
-    getMemoryStore, getModelName, getRuntime, getSchedulerManager,
-    getSessionManager, getSkillRegistry, getWorkspaceManager,
+    buildRuntime, getApprovalManager, getAskManager, getChatManager,
+    getCommandRegistry, getMemoryStore, getModelName, getRuntime,
+    getSchedulerManager, getSessionManager, getSkillRegistry,
+    getWorkspaceManager,
 )
 from app.runtime.commands.IntentExecutor import IntentExecutor
 from app.cli.App import SjtuclawApp
@@ -26,6 +27,7 @@ def buildBundle() -> dict:
         "runtime": getRuntime(),
         "session_manager": sm,
         "approval_manager": am,
+        "ask_manager": getAskManager(),
         "command_registry": getCommandRegistry(),
         "intent_executor": IntentExecutor(sm, getChatManager(), approval_manager=am),
         "scheduler_manager": getSchedulerManager(),

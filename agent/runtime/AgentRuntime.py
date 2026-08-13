@@ -14,6 +14,7 @@ from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_SHELL
 from agent.runtime.CapabilityPolicy import CapabilityPolicy
 from agent.approval.ApprovalManager import ApprovalManager
 from agent.approval.RiskHint import riskHint
+from agent.ask.AskManager import AskManager
 from agent.runtime.Messages import (
     BaseMessage, UserMessage, AssistantMessage,
     ToolCallMessage, ToolResultMessage,
@@ -26,12 +27,14 @@ import threading
 from agent.skills.SkillUsageTracker import SkillUsageRecord, SkillUsageTracker
 from agent.runtime.StreamEvents import (
     AssistantDeltaEvent, AssistantDoneEvent, ToolCallEvent, ToolResultEvent,
-    StatusEvent, ApprovalRequiredEvent, ApprovalAutoApprovedEvent, ImageEvent, RuntimeEvent,
+    StatusEvent, ApprovalRequiredEvent, ApprovalAutoApprovedEvent, ImageEvent,
+    AskUserRequiredEvent, RuntimeEvent,
 )
 
 CHAT_ALLOWED_TOOL_NAMES = frozenset({
     "read_attachment",
     "run_workflow",
+    "ask_user",
     # Shuiyuan (Discourse) - workspace-free API tools, safe in Chat.
     "search_shuiyuan",
     "check_shuiyuan_replies",
@@ -70,6 +73,7 @@ class AgentRuntime:
         tool_executor: ToolExecutor,
         runtime_config: RuntimeConfig,
         approval_manager: ApprovalManager | None = None,
+        ask_manager: "AskManager | None" = None,
         workspace_manager: "WorkspaceManager | None" = None,
         chat_manager: ChatManager | None = None,
         model_catalog: ModelCatalog | None = None,
@@ -84,6 +88,7 @@ class AgentRuntime:
         self._tool_executor = tool_executor
         self._runtime_config = runtime_config
         self._approval_manager = approval_manager or ApprovalManager()
+        self._ask_manager = ask_manager or AskManager()
         self._workspace_manager = workspace_manager
         self._usage_tracker = SkillUsageTracker()
         self._skill_registry = None
@@ -957,6 +962,108 @@ class AgentRuntime:
             is_error=True,
         ))
 
+    def _executeAskUser(
+        self,
+        session_id: str,
+        tc: ToolCall,
+        on_event,
+        abort_ev: Any = None,
+    ) -> ToolResult:
+        """Handle the ask_user tool: suspend the run until the user answers.
+
+        In CLI mode AskManager.createAsk prompts synchronously and returns an
+        answered request; in Gateway mode the request stays pending, we emit an
+        ``ask_user`` SSE event, and block in waitForAnswer (a cooperative poll
+        of the file store) until the user answers via /asks/{id}/answer. The
+        answer returns as this tool's result and re-enters the conversation as a
+        normal tool_result.
+        """
+        arguments = tc.arguments or {}
+        question = str(arguments.get("question") or "").strip()
+        options = arguments.get("options") or []
+        if isinstance(options, str):
+            options = [options]
+        if not isinstance(options, list):
+            options = []
+        allow_chat = bool(arguments.get("allow_chat", True))
+        if not question:
+            return ToolResult(
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result="ask_user requires a non-empty question.",
+                is_error=True,
+            )
+        try:
+            ask = self._ask_manager.createAsk(
+                session_id, tc.toolCallId, question,
+                options=[str(option) for option in options],
+                allow_chat=allow_chat,
+            )
+        except ValueError as exc:
+            return ToolResult(
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result=str(exc),
+                is_error=True,
+            )
+
+        if ask.status == "answered":
+            return ToolResult(
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result=ask.answer,
+            )
+        if ask.status == "aborted":
+            return ToolResult(
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result="(aborted)",
+                is_error=True,
+            )
+
+        # Gateway mode: notify the UI and block until the user answers.
+        if on_event:
+            on_event(AskUserRequiredEvent(
+                ask_id=ask.askId,
+                tool_call_id=tc.toolCallId,
+                question=ask.question,
+                options=ask.options,
+                allow_chat=ask.allowChat,
+            ))
+            ask = self._ask_manager.waitForAnswer(ask.askId, cancel_event=abort_ev)
+            if ask is None:
+                return ToolResult(
+                    tool_call_id=tc.toolCallId,
+                    tool_name=tc.toolName,
+                    result="(aborted)",
+                    is_error=True,
+                )
+            if ask.status == "answered":
+                return ToolResult(
+                    tool_call_id=tc.toolCallId,
+                    tool_name=tc.toolName,
+                    result=ask.answer,
+                )
+            if ask.status == "expired":
+                return ToolResult(
+                    tool_call_id=tc.toolCallId,
+                    tool_name=tc.toolName,
+                    result="(expired - no answer within the timeout)",
+                    is_error=True,
+                )
+            return ToolResult(
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result="(aborted)",
+                is_error=True,
+            )
+        return ToolResult(
+            tool_call_id=tc.toolCallId,
+            tool_name=tc.toolName,
+            result="ask_user requires an interactive UI but none is available (unattended mode).",
+            is_error=True,
+        )
+
     def _executeWithApproval(
         self,
         session_id: str,
@@ -974,6 +1081,8 @@ class AgentRuntime:
                 result=f"Tool '{tc.toolName}' is not available in Chat.",
                 is_error=True,
             )
+        if tc.toolName == "ask_user":
+            return self._executeAskUser(session_id, tc, on_event, abort_ev)
         am = self._approval_manager
         tool = self._tool_registry.get(tc.toolName)
         safety = tool.definition.safetyLevel if tool is not None else SAFETY_READ_ONLY

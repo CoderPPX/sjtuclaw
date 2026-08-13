@@ -74,6 +74,7 @@ from agent.integrations.IntegrationRegistry import IntegrationManifest, Integrat
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
 from agent.approval.ApprovalManager import ApprovalManager
+from agent.ask.AskManager import AskManager
 from agent.approval.PermissionsConfig import loadPermissionsConfig
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.DownloadRegistry import DownloadRegistry
@@ -89,6 +90,7 @@ from app.runtime.commands.ApprovalCommands import buildApprovalCommands
 from agent.runtime.AgentRuntime import AgentRuntime
 from agent.scheduler.SchedulerManager import SchedulerManager
 from agent.tools.WorkflowTools import RunWorkflowTool
+from agent.tools.AskUserTool import AskUserTool
 from agent.workflows.WorkflowRegistry import WorkflowRegistry
 from agent.workflows.ShuiyuanDeepSearchWorkflow import ShuiyuanDeepSearchWorkflow
 from agent.workflows.WorkflowConfig import loadWorkflowConfig
@@ -129,6 +131,7 @@ _model_catalog: ModelCatalog | None = None
 _integration_registry: IntegrationRegistry | None = None
 _workflow_registry: WorkflowRegistry | None = None
 _workflow_run_store: RunStore | None = None
+_ask_manager: AskManager | None = None
 
 
 def buildRuntime(interactive: bool = False) -> None:
@@ -147,7 +150,7 @@ def _buildRuntime(interactive: bool = False) -> None:
     """
     global _runtime, _session_manager, _chat_manager, _memory_store, _skill_registry
     global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry, _preview_service
-    global _approval_manager, _scheduler_manager
+    global _approval_manager, _scheduler_manager, _ask_manager
     global _tool_registry, _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
     global _integration_registry, _workflow_registry, _workflow_run_store
 
@@ -186,6 +189,8 @@ def _buildRuntime(interactive: bool = False) -> None:
     # interactive=True (CLI): approvals prompt inline via input().
     # interactive=False (web/Gateway): approvals block on the /approvals API.
     _approval_manager.interactive = interactive
+    _ask_manager = AskManager()
+    _ask_manager.interactive = interactive
 
     _tool_registry = ToolRegistry()
     _integration_registry = IntegrationRegistry()
@@ -212,6 +217,7 @@ def _buildRuntime(interactive: bool = False) -> None:
     _tool_registry.register(ReadSkillResourceTool(_skill_registry))
     _tool_registry.register(RunSkillScriptTool(_skill_registry))
     _tool_registry.register(RunWorkflowTool(_workflow_registry, _workflow_run_store))
+    _tool_registry.register(AskUserTool(_ask_manager))
 
     # Shuiyuan (Discourse) integration.  The manifest keeps the client/config
     # closure local while making activation discoverable to future integrations.
@@ -309,6 +315,7 @@ def _buildRuntime(interactive: bool = False) -> None:
         context_builder=cb, compaction_manager=cm,
         tool_registry=_tool_registry, tool_executor=executor,
         runtime_config=rc, approval_manager=_approval_manager,
+        ask_manager=_ask_manager,
         workspace_manager=_workspace_manager,
         chat_manager=_chat_manager,
         model_catalog=_model_catalog,
@@ -322,6 +329,7 @@ def _buildRuntime(interactive: bool = False) -> None:
     _session_manager.registerSessionCleaner(_attachment_index)
     _session_manager.registerSessionCleaner(_shell_manager)
     _session_manager.registerSessionCleaner(_approval_manager)
+    _session_manager.registerSessionCleaner(_ask_manager)
     _session_manager.registerSessionCleaner(_runtime.usageTracker())
     _session_manager.registerSessionCleaner(_scheduler_manager)
     # Chat has no workspace, shell, or skill state. Attachments, approvals, and
@@ -419,6 +427,10 @@ def getApprovalManager() -> ApprovalManager:
     assert _approval_manager is not None
     return _approval_manager
 
+def getAskManager() -> AskManager:
+    assert _ask_manager is not None
+    return _ask_manager
+
 def getSchedulerManager() -> SchedulerManager:
     assert _scheduler_manager is not None
     return _scheduler_manager
@@ -513,6 +525,7 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         workspace_manager=getWorkspaceManager(),
         download_registry=getDownloadRegistry(),
         approval_manager=getApprovalManager(),
+        ask_manager=getAskManager(),
         command_registry=getCommandRegistry(),
         intent_executor=IntentExecutor(session_manager, getChatManager(), approval_manager=getApprovalManager()),
         scheduler_manager=getSchedulerManager(),

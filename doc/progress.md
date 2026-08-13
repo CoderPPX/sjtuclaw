@@ -2259,3 +2259,48 @@ decoded" 并改指 `copy_attachment_to_workspace`+`read_file`；而 `ReadFileToo
 - 读失败/429 均为尽力而为:单 agent 失败不杀死 run;全部失败才报错。
 - `WorkflowBudgetExceeded`/`WorkflowAborted` 在 worker 线程内仍然正确传播(不吞)。
 - 交互式追问会话、webgui 进度面板不在本次范围(后续可选)。
+
+---
+
+## ask_user 工具 —— LLM 向用户提问
+
+### 目标
+让 LLM 在任务中途调用 `ask_user(question, options?, allow_chat?)` 向用户提问并等待回答,
+用户可选选项或自由文本(`chat about this` = 自由文本回答模式),答案作为 tool_result 回到
+LLM 上下文,run 继续。**完整镜像审批(Approval)挂起架构**,零新线程/推送机制。
+
+### 改动
+- **新增 `agent/ask/`**:`AskRequest`(ask_id/session/tool_call/question/options/
+  allow_chat/status/answer)、`AskStore`(`data/asks/`)、`AskManager`(createAsk/
+  answer/waitForAnswer/expireDue;interactive 时 input() 同步提示;选项校验:
+  options+not allow_chat 时答案必须命中其一,数字输入映射选项)。
+- **新增 `agent/tools/AskUserTool.py`**:`ask_user`,`SAFETY_READ_ONLY`,
+  chat/session 通用,参数 question(options 可选, allow_chat 默认 true)。
+- **`StreamEvents.py`**:`AskUserRequiredEvent(ask_id, tool_call_id, question,
+  options, allow_chat)` → SSE `{type:"ask_user", ...}`。
+- **`AgentRuntime.py`**:`ask_manager` 参数;`_executeWithApproval` 顶部拦截
+  ask_user → `_executeAskUser`(interactive 直接答 / web 模式 emit 事件 +
+  waitForAnswer 轮询 / unattended 报错);答案作 `ToolResult` 回填;加入
+  `CHAT_ALLOWED_TOOL_NAMES`。
+- **`gateway/AskRouter.py`**:`GET /asks`、`GET /asks/{id}`、`POST /asks/{id}/answer`。
+- **`GatewayServer.py`**:`_serializeEvent` 映射 + `createGatewayApp` 装配。
+- **`app/runtime/__init__.py`**:建 `_ask_manager`(interactive 跟随)、注入
+  AgentRuntime/Gateway、注册 AskUserTool、注册会话清理器、`getAskManager()`。
+- **webgui(app.jsx + app.css)**:SSE 处理 `ask_user` → `pendingAsk` 状态;提问卡
+  (选项按钮 + allow_chat 自由文本输入);`resolveAsk` POST /asks/{id}/answer,
+  乐观清除;`tool_result` 匹配 `tool_call_id` 自动清除提问卡;composer/模型切换门控。
+- **TUI(app/cli)**:`AskUserModal`(选项按钮 + 自由文本 Input),进程内
+  `ask_manager.answer` 解析;`buildBundle` 注入 ask_manager。
+
+### 验证
+- `tests/test_ask_user.py` 6 项(AskManager 状态机/选项校验/超时、工具定义、
+  /asks 路由校验、**runtime 集成**:mock LLM 一轮 ask_user → 挂起 → answer →
+  恢复 → 最终输出含答案)。
+- 回归 106 passed(chat/approval/workflow/ask/gateway/model/provider)。
+- webgui bundle 重建 + `check:webgui` 同步通过。
+
+### 注意事项
+- 挂起期间 run 保持存活(轮询文件存储,`isOwnerBusy` 为 True,新消息排队)。
+- 答案回填走现有 `ToolResultMessage`,LLMClient 循环零改动。
+- 超时由 `AskManager.expireDue` 惰性执行(默认 300s),过期后 run 以
+  "(expired)" tool_result 恢复,webgui 靠 `tool_call_id` 匹配自动清卡。
