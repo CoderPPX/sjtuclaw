@@ -319,3 +319,25 @@ class ShuiyuanClient:
             return resp.json()
         except httpx.HTTPError as e:
             raise ShuiyuanApiError(f"Request failed: {e}") from e
+
+    def download(self, url: str) -> bytes:
+        """Download a binary resource (e.g. a post image) and return its bytes.
+
+        The forum API key is only sent to same-site URLs; external hotlinked
+        images are fetched anonymously so the key is never leaked to another
+        host.
+        """
+        if not url.startswith(("http://", "https://")):
+            raise ShuiyuanApiError(f"Invalid download URL: {url}")
+        headers = self._headers if url.startswith(self._site) else {}
+        try:
+            with compatibleProxyEnvironment():
+                resp = httpx.get(url, headers=headers, timeout=self._timeout)
+            if resp.status_code == 401:
+                raise ShuiyuanApiError("API key invalid or expired (401)")
+            if resp.status_code == 429:
+                raise ShuiyuanApiError("Rate limited (429) - try later")
+            resp.raise_for_status()
+            return resp.content
+        except httpx.HTTPError as e:
+            raise ShuiyuanApiError(f"Download failed: {e}") from e

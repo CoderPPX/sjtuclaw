@@ -45,6 +45,7 @@ CHAT_ALLOWED_TOOL_NAMES = frozenset({
     "create_shuiyuan_topic",
     "reply_shuiyuan",
     "read_shuiyuan_posts",
+    "extract_shuiyuan_images",
     # Canvas (LMS) read-only tools - workspace-free REST reads, same shape as
     # Shuiyuan. canvas_download_file is excluded: it needs a workspace to
     # sandbox the download path, so it stays Session-only.
