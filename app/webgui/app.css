@@ -5657,6 +5657,40 @@ body::before {
   }
 }
 
+/* ── TJUclaw course planner / student timetable ─────────────────── */
+.tongji-source.offline { border-left:3px solid var(--accent); padding:8px 11px; border-radius:8px; background:var(--accent-soft); }
+.course-add { align-self:flex-start; margin-top:auto; padding:6px 10px; border:1px solid var(--hairline); border-radius:7px; background:var(--surface); color:var(--accent); font:600 11px var(--font-ui); cursor:pointer; }
+.course-add:disabled { color:var(--text-faint); cursor:default; }
+.course-schedule { margin-top:28px; padding:20px; border:1px solid var(--hairline); border-radius:15px; background:var(--surface-soft); }
+.course-schedule-head { display:flex; justify-content:space-between; align-items:start; gap:16px; margin-bottom:16px; }
+.course-schedule-head h3 { color:var(--text); font-size:17px; }
+.course-schedule-head p { max-width:600px; margin-top:5px; color:var(--text-soft); font-size:12px; line-height:1.55; }
+.course-schedule-head .secondary { flex:0 0 auto; padding:8px 11px; border:1px solid var(--hairline); border-radius:8px; background:var(--surface); color:var(--text-soft); cursor:pointer; }
+.schedule-palette { display:flex; flex-wrap:wrap; gap:9px; margin-bottom:18px; }
+.schedule-chip { width:170px; display:flex; flex-direction:column; gap:4px; padding:10px; border:1px solid var(--hairline); border-left:4px solid var(--accent); border-radius:9px; background:var(--surface); color:var(--text); cursor:grab; }
+.schedule-chip:active { cursor:grabbing; }
+.schedule-chip strong { font-size:12px; line-height:1.35; }
+.schedule-chip small { color:var(--text-faint); font-size:10.5px; }
+.schedule-chip label { display:flex; align-items:center; justify-content:space-between; gap:7px; margin-top:4px; color:var(--text-soft); font-size:10.5px; }
+.schedule-chip select { border:1px solid var(--hairline); border-radius:5px; padding:3px 4px; color:var(--text); background:var(--canvas); font-size:10.5px; }
+.schedule-grid { display:grid; grid-template-columns:104px repeat(7, minmax(118px, 1fr)); min-width:940px; border:1px solid var(--hairline); border-radius:9px; overflow:hidden; background:var(--surface); }
+.schedule-grid { overflow:visible; }
+.course-schedule { overflow-x:auto; }
+.schedule-corner, .schedule-day { height:42px; display:grid; place-items:center; border-right:1px solid var(--hairline); border-bottom:1px solid var(--hairline); background:color-mix(in srgb, var(--accent) 10%, var(--surface)); color:var(--text); font-weight:650; font-size:13px; }
+.schedule-day:last-of-type { border-right:0; }
+.schedule-periods, .schedule-day-column { display:grid; grid-template-rows:repeat(11, 68px); position:relative; }
+.schedule-periods { border-right:1px solid var(--hairline); }
+.schedule-periods span { display:grid; place-items:center; border-bottom:1px solid var(--hairline); color:var(--text-soft); font-size:12px; }
+.schedule-periods span:nth-child(1), .schedule-periods span:nth-child(2), .schedule-periods span:nth-child(3), .schedule-periods span:nth-child(4), .schedule-periods span:nth-child(9), .schedule-periods span:nth-child(10), .schedule-periods span:nth-child(11) { background:color-mix(in srgb, var(--canvas) 70%, var(--surface)); }
+.schedule-day-column { border-right:1px solid var(--hairline); }
+.schedule-day-column:last-child { border-right:0; }
+.schedule-slot { grid-column:1; border-bottom:1px dashed color-mix(in srgb, var(--hairline) 85%, transparent); min-height:68px; }
+.schedule-slot:nth-child(1), .schedule-slot:nth-child(2), .schedule-slot:nth-child(3), .schedule-slot:nth-child(4), .schedule-slot:nth-child(9), .schedule-slot:nth-child(10), .schedule-slot:nth-child(11) { background:color-mix(in srgb, var(--canvas) 42%, transparent); }
+.schedule-block { grid-column:1; z-index:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; margin:5px; padding:8px; overflow:hidden; border:0; border-radius:5px; color:white; text-align:center; cursor:pointer; box-shadow:0 5px 13px rgba(16,20,36,.17); }
+.schedule-block strong { font-size:12px; line-height:1.35; }
+.schedule-block small, .schedule-block span { font-size:10px; line-height:1.35; opacity:.9; }
+@media (max-width: 760px) { .course-schedule { padding:14px; } .course-schedule-head { flex-direction:column; } .schedule-grid { min-width:860px; grid-template-columns:86px repeat(7, minmax(110px, 1fr)); } }
+
 /* ── TJUclaw: discrete campus spaces and local wallpaper ─────────── */
 body.wallpaper-active {
   background-image:

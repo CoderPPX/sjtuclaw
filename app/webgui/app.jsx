@@ -1468,17 +1468,46 @@ function ModelPicker({catalog, selection, onChange, disabled}) {
 }
 
 /* ── App ──────────────────────────────────────────────────────────── */
+const SCHEDULE_DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const SCHEDULE_PERIODS = ["上午 1", "上午 2", "上午 3", "上午 4", "下午 5", "下午 6", "下午 7", "下午 8", "晚上 9", "晚上 10", "晚上 11"];
+const SCHEDULE_COLORS = ["#3b82f6", "#8b5cf6", "#0f9f7b", "#e07a35", "#d85278", "#478b9a"];
+
+function CourseSchedule({ courses, notify }) {
+  const [durations, setDurations] = useState({});
+  const [scheduled, setScheduled] = useState([]);
+  const durationFor = (course) => Number(durations[course.id] || 2);
+  const place = (course, day, start) => {
+    const duration = durationFor(course);
+    if (start + duration > SCHEDULE_PERIODS.length) return notify("该课程会超出当天晚间第 11 节。");
+    const conflicts = scheduled.some(item => item.day === day && start < item.start + item.duration && item.start < start + duration);
+    if (conflicts) return notify("该时段已有课程；请拖到空白时段。");
+    setScheduled(items => [...items.filter(item => item.course.id !== course.id), {course, day, start, duration, color:SCHEDULE_COLORS[items.length % SCHEDULE_COLORS.length]}]);
+  };
+  const drop = (event, day, start) => {
+    event.preventDefault();
+    const course = courses.find(item => String(item.id) === event.dataTransfer.getData("application/tjuclaw-course"));
+    if (course) place(course, day, start);
+  };
+  if (!courses.length) return null;
+  return <section className="course-schedule" aria-label="模拟课程表">
+    <div className="course-schedule-head"><div><h3>模拟排课</h3><p>先选课程和连续节数，再拖到下方课程表。课程时段由你按本学期官方信息填写；系统只做冲突检查。</p></div><button type="button" className="secondary" onClick={()=>setScheduled([])} disabled={!scheduled.length}>清空课表</button></div>
+    <div className="schedule-palette">{courses.map(course => <div className="schedule-chip" key={course.id} draggable onDragStart={event=>event.dataTransfer.setData("application/tjuclaw-course", String(course.id))}><strong>{course.name}</strong><small>{course.teacher || "教师待确认"}</small><label>连续节数<select value={durationFor(course)} onChange={event=>setDurations(values=>({...values,[course.id]:event.target.value}))}>{[1,2,3,4].map(value=><option key={value} value={value}>{value} 节</option>)}</select></label></div>)}</div>
+    <div className="schedule-grid" role="grid" aria-label="周一至周日课程表"><div className="schedule-corner">节次</div>{SCHEDULE_DAYS.map(day=><div className="schedule-day" key={day}>{day}</div>)}<div className="schedule-periods">{SCHEDULE_PERIODS.map(period=><span key={period}>{period}</span>)}</div>{SCHEDULE_DAYS.map((day, dayIndex)=><div className="schedule-day-column" key={dayIndex}>{SCHEDULE_PERIODS.map((period, start)=><div key={period} className="schedule-slot" onDragOver={event=>event.preventDefault()} onDrop={event=>drop(event, dayIndex, start)}/>)}{scheduled.filter(item=>item.day===dayIndex).map(item=><button type="button" key={item.course.id} className="schedule-block" style={{gridRow:`${item.start + 1} / span ${item.duration}`, background:item.color}} title="点击从课表移除" onClick={()=>setScheduled(items=>items.filter(value=>value.course.id!==item.course.id))}><strong>{item.course.name}</strong><small>{item.course.teacher || ""}</small><span>{item.duration} 节 · 点击移除</span></button>)}</div>)}</div>
+  </section>;
+}
+
 function CoursePlanner({ onClose, notify }) {
   const [major, setMajor] = useState("");
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [plan, setPlan] = useState(null);
+  const [scheduleCourses, setScheduleCourses] = useState([]);
   const [courseBusy, setCourseBusy] = useState(false);
   const report = (error) => notify(error?.message || "请求未完成，请稍后重试。");
   const makePlan = async (event) => {
     event.preventDefault();
     if (!major.trim()) return notify("请输入专业名称");
     setCourseBusy(true);
-    try { setPlan(await requestJson("/tongji/course/plan", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({major, year:Number(year), limit:12})})); }
+    try { const result = await requestJson("/tongji/course/plan", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({major, year:Number(year), limit:12})}); setPlan(result); setScheduleCourses([]); }
     catch (error) { report(error); } finally { setCourseBusy(false); }
   };
   return <div className="tongji-overlay" role="dialog" aria-modal="true" aria-labelledby="course-planner-title">
@@ -1487,7 +1516,7 @@ function CoursePlanner({ onClose, notify }) {
       <div className="tongji-body"><section className="tongji-section">
         <h3>一键生成选课参考</h3><p>按专业和入学/目标年份检索同济公开课程社区的候选；最终以培养方案与官方选课系统为准。</p>
         <form className="tongji-form" onSubmit={makePlan}><label>专业<input value={major} onChange={e=>setMajor(e.target.value)} placeholder="例如：计算机科学与技术" autoFocus/></label><label>年份<input type="number" min="1900" max="2100" value={year} onChange={e=>setYear(e.target.value)}/></label><button disabled={courseBusy}>{courseBusy?"正在生成…":"生成方案"}</button></form>
-        {plan && <><div className="tongji-source">{plan.source_note} <a href={plan.sources.community_url} target="_blank" rel="noreferrer">打开 YOURTJ 社区 ↗</a> <a href={plan.sources.directory_url} target="_blank" rel="noreferrer">同济服务目录 ↗</a></div><div className="tongji-cards">{plan.recommendations.length ? plan.recommendations.map((item,index)=><article className="tongji-card" key={`${item.id||item.name}-${index}`}><strong>{item.name}</strong><span>{item.code || "课程编码待确认"}</span>{item.teacher && <small>教师：{item.teacher}</small>}{item.department && <small>{item.department}</small>}{item.rating != null && <small>公开评分：{item.rating}{item.review_count ? ` · ${item.review_count} 条评价` : ""}</small>}</article>) : <div className="tongji-empty">暂未取得匹配课程。你仍可通过上方公开社区和同济服务目录继续核对。</div>}</div><ul className="tongji-guidance">{plan.guidance.map(line=><li key={line}>{line}</li>)}</ul></>}
+        {plan && <><div className={"tongji-source"+(plan.offline?" offline":"")}>{plan.source_note} <a href={plan.sources.community_url} target="_blank" rel="noreferrer">打开 YOURTJ 社区 ↗</a> <a href={plan.sources.directory_url} target="_blank" rel="noreferrer">同济服务目录 ↗</a></div><div className="tongji-cards">{plan.recommendations.length ? plan.recommendations.map((item,index)=>{ const added=scheduleCourses.some(course=>course.id===item.id); return <article className="tongji-card" key={`${item.id||item.name}-${index}`}><strong>{item.name}</strong><span>{item.code || "课程编码待确认"}</span>{item.teacher && <small>教师：{item.teacher}</small>}{item.department && <small>{item.department}</small>}{item.categories?.length ? <small>{item.categories.join(" · ")}</small> : null}{item.rating != null && <small>{plan.offline?"历史汇总评分":"公开评分"}：{item.rating}{item.review_count ? ` · ${item.review_count} 条评价` : ""}</small>}<button type="button" className="course-add" disabled={added} onClick={()=>setScheduleCourses(courses=>[...courses,item])}>{added?"已加入课表":"加入排课"}</button></article>;}) : <div className="tongji-empty">暂未取得匹配课程。你仍可通过上方公开社区和同济服务目录继续核对。</div>}</div><CourseSchedule courses={scheduleCourses} notify={notify}/><ul className="tongji-guidance">{plan.guidance.map(line=><li key={line}>{line}</li>)}</ul></>}
       </section></div>
     </section>
   </div>;

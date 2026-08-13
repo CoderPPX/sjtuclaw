@@ -20,7 +20,10 @@ app/webgui/*.map
 
 *.db
 
-data/
+data/*
+!data/tongji/
+data/tongji/*
+!data/tongji/wlc.offline.json
 logs/
 
 config/*

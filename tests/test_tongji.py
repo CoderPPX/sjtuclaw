@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import shutil
 import sys
 import tempfile
@@ -41,12 +42,25 @@ class TongjiCourseServiceTests(unittest.TestCase):
         service.close()
 
     def test_source_failure_keeps_plan_links_available(self) -> None:
-        service = TongjiCourseService(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
-        result = service.search("建筑", 2025)
-        self.assertEqual(result["recommendations"], [])
-        self.assertIn("不可用", result["source_note"])
-        self.assertIn("directory_url", result["sources"])
-        service.close()
+        with tempfile.TemporaryDirectory() as temp:
+            offline = Path(temp) / "courses.json"
+            offline.write_text(json.dumps({"courses": [
+                {"id": 1, "name": "建筑设计基础", "code": "A1", "teacher": "张老师", "department": "建筑与城市规划学院", "categories": ["专业基础课"], "rating": {"count": 8, "avg": 4.6}},
+                {"id": 2, "name": "建筑历史专题", "code": "A2", "teacher": "李老师", "department": "建筑与城市规划学院", "categories": ["专业选修课"], "rating": {"count": 3, "avg": 4.3}},
+                {"id": 3, "name": "城市文化", "code": "G1", "teacher": "王老师", "department": "人文学院", "categories": ["人文经典与审美素养"], "rating": {"count": 4, "avg": 4.8}},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            service = TongjiCourseService(
+                transport=httpx.MockTransport(lambda request: httpx.Response(503)),
+                offline_catalog_path=offline,
+            )
+            result = service.search("建筑", 2025)
+            self.assertTrue(result["offline"])
+            self.assertTrue(result["recommendations"])
+            self.assertEqual(result["recommendations"][0]["data_source"], "offline_history")
+            self.assertTrue(result["simulated_plan"])
+            self.assertIn("不可用", result["source_note"])
+            self.assertIn("directory_url", result["sources"])
+            service.close()
 
 
 class PublicWebClientTests(unittest.TestCase):
