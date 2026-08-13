@@ -26,6 +26,7 @@ from agent.providers.AnthropicAdapter import AnthropicAdapter
 from agent.providers.ModelConfig import DEFAULT_EFFORT, LLMRequestOptions, ModelConfig
 from agent.providers.OpenAIAdapter import OpenAIAdapter
 from agent.providers.ProviderAdapter import ProviderAdapter
+from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
 from agent.runtime.ChatResponse import ChatResponse, StreamDelta
 from agent.runtime.Messages import BaseMessage
 from agent.tools.ToolDefinition import ToolDefinition
@@ -78,7 +79,11 @@ class LLMClient:
 
         # Construct the SDK client with ANTHROPIC_*/OPENAI_* env vars stripped,
         # so the SDK cannot substitute env credentials for the models.json ones.
-        with _isolateSdkEnv():
+        # Proxy env is normalized too (compatibleProxyEnvironment): clients are
+        # built lazily at model resolution (e.g. GET /chats), where the runtime
+        # build-time guard in app.runtime does not apply, and an unsupported
+        # socks:// ALL_PROXY would otherwise crash httpx at construction.
+        with _isolateSdkEnv(), compatibleProxyEnvironment():
             if self._config.type == "openai":
                 return OpenAI(
                     base_url=self._config.base_url,

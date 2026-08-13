@@ -1450,7 +1450,6 @@ function App() {
   // Chat is the neutral entry point; switching to Session is an explicit action
   // from the centered mode control rather than a persisted startup context.
   const [mode, setModeState] = useState("chat");
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sessions, setSessions] = useState([]);
   const [chats, setChats] = useState([]);
   const [currentByMode, setCurrentByMode] = useState({session:"", chat:""});
@@ -2014,7 +2013,6 @@ function App() {
 
   const switchContext = async (id, targetMode=mode) => {
     setCtxMenu(null);
-    setSidebarOpen(false);
     if (id === currentByMode[targetMode] && targetMode === mode) return;
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     // Defer setCurrentId until the session validates; a 404 (typo / stale id)
@@ -2038,7 +2036,6 @@ function App() {
 
   const changeContextMode = async (targetMode) => {
     if (targetMode === mode) return;
-    setSidebarOpen(false);
     setShowTasks(false);
     setPreviewAtt(null);
     setAttachments([]);
@@ -2546,15 +2543,12 @@ function App() {
   const empty = messages.length===0 && !loading;
   return (
     <>
-      {sidebarOpen && <button className="sidebar-scrim" type="button" aria-label="Close navigation"
-        onClick={()=>setSidebarOpen(false)} />}
-      <aside className={"sidebar"+(sidebarOpen ? " open" : "")}>
+      <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark">
             <img className="brand-symbol" src="/static/openclaw.svg" alt="OpenClaw" />
             <span className="brand-copy"><strong>SJTUClaw</strong></span>
           </span>
-          <button className="sidebar-toggle" type="button" onClick={()=>setSidebarOpen(false)} aria-label="Close navigation">‹</button>
         </div>
         <div className="side-top">
           <button className={"side-btn new-sess "+(mode==="chat"?"new-chat":"")} onClick={startContext}>
@@ -2628,7 +2622,6 @@ function App() {
 
       <main className="main" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPaste={onPaste}>
         <header className="topbar">
-          <button className="mobile-nav-btn" type="button" onClick={()=>setSidebarOpen(true)} aria-label="Open navigation"><Icon name="menu"/></button>
           <nav className="topbar-mode-switch" role="tablist" aria-label="Conversation mode">
             <button role="tab" aria-selected={mode==="chat"} className={mode==="chat"?"active":""}
               onClick={()=>changeContextMode("chat")}>Chat</button>

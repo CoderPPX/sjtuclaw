@@ -218,25 +218,6 @@ button:active:not(:disabled) {
   letter-spacing: -.015em;
 }
 
-.sidebar-toggle,
-.mobile-nav-btn {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text-soft);
-  background: transparent;
-}
-
-.sidebar-toggle:hover,
-.mobile-nav-btn:hover {
-  color: var(--text);
-  background: var(--surface-soft);
-}
-
 .side-top {
   display: flex;
   flex-direction: column;
@@ -386,12 +367,6 @@ button:active:not(:disabled) {
   border: 0;
   background: var(--canvas);
   backdrop-filter: none;
-}
-
-.mobile-nav-btn {
-  position: absolute;
-  top: 12px;
-  left: 12px;
 }
 
 .topbar-mode-switch {
@@ -714,7 +689,7 @@ button:active:not(:disabled) {
 }
 
 .message-actions {
-  margin-top: 6px;
+  margin-top: 0;
   opacity: 0;
 }
 
@@ -727,10 +702,10 @@ button:active:not(:disabled) {
 .message-action {
   display: grid;
   place-items: center;
-  width: 30px;
-  min-width: 30px;
-  height: 30px;
-  min-height: 30px;
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  min-height: 22px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-xs);
@@ -2012,31 +1987,6 @@ button:active:not(:disabled) {
   }
 }
 
-@media (max-width: 480px) {
-  .brand-copy,
-  .permission-picker {
-    display: none;
-  }
-
-  .composer-row {
-    gap: 2px;
-  }
-
-  .attach-btn,
-  .send-btn,
-  .composer-leading .files-btn {
-    width: 36px;
-    min-width: 36px;
-    height: 36px;
-    min-height: 36px;
-  }
-
-  .theme-mode-grid,
-  .accent-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -2398,22 +2348,5 @@ button:active:not(:disabled) {
 
   .composer-choice-picker.compact {
     display: none;
-  }
-}
-
-@media (max-width: 480px) {
-  .composer-choice-trigger {
-    max-width: 92px;
-    padding-right: 8px;
-    padding-left: 8px;
-  }
-
-  .composer-choice-menu {
-    position: fixed;
-    right: 8px;
-    bottom: 76px;
-    left: 8px;
-    width: auto;
-    max-width: none;
   }
 }
