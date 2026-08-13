@@ -2152,10 +2152,16 @@ function App() {
       const r = await fetch(API+"/commands/complete?input="+encodeURIComponent(v));
       if (!r.ok) return;
       const res = await r.json();
-      if (!res.items || res.items.length === 0 || res.kind === "none") {
+      // The /session family (session new/list/switch/rename/delete) is not
+      // offered in the web UI - sessions are managed via the sidebar.
+      const items = (res.items || []).filter(it => {
+        const token = String(it.insert || it.label || "").trim().split(/\s+/, 1)[0].toLowerCase().replace(/^\//, "");
+        return token !== "session";
+      });
+      if (!items.length || res.kind === "none") {
         setCmd({open:false, items:[], replaceFrom:0, selected:0});
       } else {
-        setCmd({open:true, items:res.items, replaceFrom:res.replace_from||0, selected:0});
+        setCmd({open:true, items, replaceFrom:res.replace_from||0, selected:0});
       }
     } catch(e) {}
   };
@@ -2171,6 +2177,11 @@ function App() {
     const commandName = text.trim().split(/\s+/, 1)[0].toLowerCase();
     if (mode === "chat" && commandName !== "/compact") {
       flash("Only /compact is available in Chat; other slash commands and skills require a Session.");
+      return;
+    }
+    // The /session family is not available in the web UI.
+    if (commandName === "/session") {
+      flash("Session commands are not available in the web UI; use the sidebar to manage sessions.");
       return;
     }
     if (dispatchingRef.current) return;
