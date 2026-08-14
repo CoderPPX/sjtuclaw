@@ -141,11 +141,48 @@ def waitForServer(host: str, port: int, timeout: float = 10.0) -> bool:
     return False
 
 
+def writeStartupDiagnostic(message: str) -> None:
+    """Persist a non-secret startup error next to the portable executable."""
+    try:
+        Path("tjuclaw-startup.log").write_text(message + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def reportStartupDiagnostic(message: str) -> None:
+    """Write startup diagnostics even in a windowed executable without stderr."""
+    try:
+        if sys.stderr is not None:
+            print(message, file=sys.stderr, flush=True)
+    except OSError:
+        pass
+    writeStartupDiagnostic(message)
+
+
 def serveWebServer(agent_runtime: AgentRuntime, session_manager: SessionManager) -> None:
     """Build the shared WebServer app and run uvicorn (blocking; call in a thread)."""
-    from app.webserver.Server import createWebServerApp
-    app = createWebServerApp(session_manager, agent_runtime, dev=False)
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    try:
+        from app.webserver.Server import createWebServerApp
+        app = createWebServerApp(session_manager, agent_runtime, dev=False)
+        # A frozen ``--windowed`` executable has no stdout/stderr handles.
+        # Uvicorn's default logging and lifespan supervisor can then stop its
+        # background thread before it binds a port. The WebGUI has no ASGI
+        # lifespan hooks, so use a quiet, direct server instance instead.
+        config = uvicorn.Config(
+            app,
+            host=HOST,
+            port=PORT,
+            lifespan="off",
+            log_config=None,
+            access_log=False,
+        )
+        server = uvicorn.Server(config)
+        server.run()
+        if not server.started:
+            writeStartupDiagnostic(f"WebServer exited before listening on {HOST}:{PORT}.")
+    except BaseException as exc:
+        diagnostic = f"WebServer startup failed: {exc}"
+        reportStartupDiagnostic(diagnostic)
 
 
 class DesktopApp(QMainWindow):
@@ -203,6 +240,8 @@ def main() -> None:
     try:
         buildRuntime()
     except Exception as exc:
+        diagnostic = f"Runtime initialization failed: {exc}"
+        reportStartupDiagnostic(diagnostic)
         QMessageBox.critical(
             None,
             "TJUclaw Desktop 启动失败",
@@ -223,6 +262,8 @@ def main() -> None:
 
     # 4. Wait until the server is accepting connections before loading the page.
     if not waitForServer(HOST, PORT, timeout=10.0):
+        diagnostic = f"WebServer did not start on {HOST}:{PORT}."
+        reportStartupDiagnostic(diagnostic)
         QMessageBox.warning(
             None,
             "TJUclaw Desktop",
