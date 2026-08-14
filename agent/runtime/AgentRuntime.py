@@ -1111,6 +1111,7 @@ class AgentRuntime:
             session_id=session_id, tool_call_id=tc.toolCallId,
             tool_name=tc.toolName, arguments=tc.arguments, safety=safety,
             permission_mode=permission_mode,
+            require_confirm=tool.definition.requireConfirm if tool is not None else False,
         )
 
         if approval.status == "approved" and approval.resolvedBy.startswith("auto"):

@@ -21,7 +21,7 @@ from agent.approval.ApprovalManager import ApprovalManager  # noqa: E402
 from agent.approval.PermissionsConfig import (  # noqa: E402
     loadPermissionsConfig, SCOPE_PERSISTENT, SCOPE_SESSION,
 )
-from agent.tools.ToolDefinition import SAFETY_WRITE, SAFETY_SHELL  # noqa: E402
+from agent.tools.ToolDefinition import SAFETY_WORKSPACE_WRITE, SAFETY_SHELL  # noqa: E402
 
 
 def _am(config_path: Path | None = None) -> ApprovalManager:
@@ -63,11 +63,11 @@ class AllowRulesTest(unittest.TestCase):
         am = _am()
         am.addAllowRule("create_file", "src/*", SCOPE_SESSION)
         # create_file path matches
-        a = am.decide("s1", "t1", "create_file", {"path": "src/a.py", "content": "x"}, SAFETY_WRITE)
+        a = am.decide("s1", "t1", "create_file", {"path": "src/a.py", "content": "x"}, SAFETY_WORKSPACE_WRITE)
         self.assertEqual(a.status, "approved")
         # edit_file on same path -> no rule for edit_file -> prompts
         b = am.decide("s1", "t2", "edit_file",
-                      {"path": "src/a.py", "old_string": "a", "new_string": "b"}, SAFETY_WRITE)
+                      {"path": "src/a.py", "old_string": "a", "new_string": "b"}, SAFETY_WORKSPACE_WRITE)
         self.assertEqual(b.status, "pending")
         # select_skill signature = skill_name
         am.addAllowRule("select_skill", "course-report", SCOPE_SESSION)
@@ -77,7 +77,7 @@ class AllowRulesTest(unittest.TestCase):
         # copy_attachment_to_workspace signature = target_path
         am.addAllowRule("copy_attachment_to_workspace", "inbox/*", SCOPE_SESSION)
         d = am.decide("s1", "t4", "copy_attachment_to_workspace",
-                      {"attachment_id": "x", "target_path": "inbox/a.txt"}, SAFETY_WRITE)
+                      {"attachment_id": "x", "target_path": "inbox/a.txt"}, SAFETY_WORKSPACE_WRITE)
         self.assertEqual(d.status, "approved")
 
     def test_persistent_rule_writes_to_config_and_reloads(self):

@@ -2381,3 +2381,38 @@ to finish before switching models.")。窗口时长 = 当前这轮响应的剩�
   (断言 follow_redirects=True 且外站不带 User-Api-Key);
   `test_shuiyuan_images.py` 新增 `test_emoji_and_avatar_are_filtered`。
 - shuiyuan 回归 101 passed。
+
+---
+
+## 权限架构:write 拆分为 workspace_write / external_write + require_confirm
+
+### 动机
+原 `write` 把"本地工作区写"和"外部系统写"混在一起:编辑文件(可逆、沙箱内)
+与发帖/交作业(不可逆、对外可见、影响成绩)用同一套权限语义;且 write 一律
+session-only,导致无需工作区的外部写也无法进 chat。
+
+### 改动
+- `ToolDefinition.py`:新增 `SAFETY_WORKSPACE_WRITE = "workspace_write"`、
+  `SAFETY_EXTERNAL_WRITE = "external_write"`(移除 `SAFETY_WRITE`);新增
+  `require_confirm: bool` 字段 + `requireConfirm` 属性;contexts 推断:
+  read_only/external_write → {session, chat},workspace_write/shell → {session}。
+- `ApprovalManager.py`:`decide(..., require_confirm=False)` 透传到
+  `_autoDecision`;`full` 模式对 external_write+require_confirm 仍提示(不静默
+  放行);`accept_edits` 只自动批准 workspace_write(不自动批外部写)。
+- `AgentRuntime._executeWithApproval`:把 `tool.definition.requireConfirm` 传进
+  `am.decide`。
+- 工具迁移:
+  - workspace_write:create/overwrite/edit_file、copy_attachment_to_workspace、
+    canvas_download_file
+  - external_write:shuiyuan like/react/create_topic/reply(create/reply
+    require_confirm=True)、canvas_submit_assignment(require_confirm=True)、
+    canvas_upload_submission_file(require_confirm=True + 显式 contexts={session},
+    因需读工作区文件)
+- 效果:shuiyuan 写工具进 chat(带审批),chat 可发帖;高后果外部写即使 full
+  模式也保留确认。
+
+### 验证
+- 全量 pytest 602 passed。
+- 新增测试:accept_edits 不自动批 external_write、full 模式对
+  external_write+require_confirm 仍提示;shuiyuan 写工具 safety/requireConfirm
+  断言。

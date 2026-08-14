@@ -11,7 +11,11 @@ from agent.approval.PermissionsConfig import (
     MODE_ASK, MODE_ACCEPT_EDITS, MODE_PLAN, MODE_FULL, VALID_MODES,
     PERMISSIONS_PATH, savePermissionsConfig,
 )
-from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_WRITE
+from agent.tools.ToolDefinition import (
+    SAFETY_EXTERNAL_WRITE,
+    SAFETY_READ_ONLY,
+    SAFETY_WORKSPACE_WRITE,
+)
 
 
 class ApprovalManager:
@@ -128,6 +132,7 @@ class ApprovalManager:
     def _autoDecision(
         self, tool_name: str, arguments: dict[str, Any], safety: str,
         permission_mode: str | None = None,
+        require_confirm: bool = False,
     ) -> tuple[str, str, str] | None:
         """Apply mode + rules. Returns (status, resolved_by, reason) for an
         auto-decision, or None if the request needs a user prompt.
@@ -135,8 +140,12 @@ class ApprovalManager:
         ``permission_mode`` binds a decision to its Session/Chat without
         mutating the process-wide fallback mode. This is required when owners
         run concurrently. Order (safety first): deny rules -> plan -> full ->
-        allow rules -> accept_edits(write). 'ask' and unmatched requests fall
-        through to None.
+        allow rules -> accept_edits(workspace_write). 'ask' and unmatched
+        requests fall through to None.
+
+        ``require_confirm`` marks high-consequence external writes (posting,
+        submitting homework): even ``full`` mode keeps prompting for those so
+        an irreversible external action is never silently auto-approved.
         """
         mode = permission_mode or self._cfg.mode
         if mode not in VALID_MODES:
@@ -147,11 +156,15 @@ class ApprovalManager:
         if mode == MODE_PLAN:
             return ("rejected", "plan", "plan mode: execution disabled")
         if mode == MODE_FULL:
+            if safety == SAFETY_EXTERNAL_WRITE and require_confirm:
+                return None  # high-consequence external write: still prompt
             return ("approved", "auto:mode", "auto-approved (mode: full)")
         rule = self.matchRule(tool_name, arguments, self._allowRules())
         if rule is not None:
             return ("approved", "auto:rule", f"auto-approved (rule: {rule.tool} {rule.pattern})")
-        if mode == MODE_ACCEPT_EDITS and safety == SAFETY_WRITE:
+        if mode == MODE_ACCEPT_EDITS and safety == SAFETY_WORKSPACE_WRITE:
+            # accept_edits only auto-approves LOCAL workspace edits, never
+            # external writes (posting/submitting) or shell.
             return ("approved", "auto:mode", "auto-approved (mode: accept_edits)")
         return None
 
@@ -203,6 +216,7 @@ class ApprovalManager:
         arguments: dict[str, Any],
         safety: str,
         permission_mode: str | None = None,
+        require_confirm: bool = False,
     ) -> ApprovalRequest:
         """Create + decide an approval request (Phase 2 entry point).
 
@@ -211,6 +225,9 @@ class ApprovalManager:
         recorded already-resolved (approved/rejected) with a reason and
         resolved_by. Otherwise it falls through to createApproval (which
         prompts inline in CLI mode, or stays pending in Gateway mode).
+
+        ``require_confirm`` (from the tool's ToolDefinition) keeps high-
+        consequence external writes prompting even in permissive modes.
 
         Returns the ApprovalRequest. status is one of:
         - "approved" (auto via rule/mode, or user-approved in interactive CLI)
@@ -222,6 +239,7 @@ class ApprovalManager:
             arguments,
             safety,
             permission_mode=permission_mode,
+            require_confirm=require_confirm,
         )
         if auto is not None:
             status, resolved_by, reason = auto
