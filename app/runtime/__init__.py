@@ -191,6 +191,8 @@ def _buildRuntime(interactive: bool = False) -> None:
     # interactive=False (web/Gateway): approvals block on the /approvals API.
     _approval_manager.interactive = interactive
     _ask_manager = AskManager()
+    # Same interactive flag: CLI prompts the question inline via input();
+    # web/Gateway leaves the ask pending and blocks on the /asks API.
     _ask_manager.interactive = interactive
 
     _tool_registry = ToolRegistry()
