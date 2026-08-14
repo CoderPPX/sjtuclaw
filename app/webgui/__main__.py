@@ -10,11 +10,13 @@ SessionManager, tools, skills, scheduler, ...) as the WebServer - it
 implements no business logic of its own.
 """
 
+import json
 import os
 import socket
 import sys
 import threading
 import time
+from pathlib import Path
 
 import uvicorn
 
@@ -35,6 +37,36 @@ if _PROJECT_ROOT not in sys.path:
 # This keeps API keys, Canvas tokens and user data outside the executable and
 # makes the release safe to move or delete as a single folder.
 os.chdir(_bundleRoot())
+
+
+def _migrateLegacyPortableRuntimeConfig() -> None:
+    """Remove the Linux-only shell shipped by early Windows portable builds.
+
+    TJUclaw v0.1.0 mistakenly generated ``config/runtime.json`` with
+    ``"shell": "bash"``. That is a default rather than a user choice, and
+    prevents Windows machines without Git Bash from starting. Keep explicit
+    user shell choices untouched; only remove this known legacy default in a
+    frozen Windows release so normal shell auto-discovery can select PowerShell
+    or cmd instead.
+    """
+    if not (getattr(sys, "frozen", False) and os.name == "nt"):
+        return
+    path = Path("config/runtime.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("shell") != "bash":
+            return
+        data.pop("shell")
+        path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except (OSError, json.JSONDecodeError):
+        # RuntimeConfig reports a detailed error for damaged config files.
+        return
+
+
+_migrateLegacyPortableRuntimeConfig()
 
 # ── IME bootstrap (must run BEFORE QApplication is created) ──────────
 # The pip PyQt6-Qt6 wheel bundles Qt 6.11.x whose platforminputcontexts
