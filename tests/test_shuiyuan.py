@@ -111,6 +111,25 @@ class ShuiyuanClientTest(unittest.TestCase):
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
         result = client.search("query")
         self.assertEqual(result["topics"][0]["title"], "T")
+
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_download_follows_redirects_and_scopes_auth(self, mock_get) -> None:
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.content = b"\x89PNG\r\n\x1a\nbytes"
+        resp.raise_for_status.return_value = None
+        mock_get.return_value = resp
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k", site_url="https://s.example"))
+        # secure-uploads need the 302 followed to the storage CDN
+        result = client.download("https://s.example/secure-uploads/x.png")
+        self.assertEqual(result, b"\x89PNG\r\n\x1a\nbytes")
+        self.assertTrue(mock_get.call_args.kwargs.get("follow_redirects"))
+        self.assertIn("User-Api-Key", mock_get.call_args.kwargs.get("headers", {}))
+        # external hotlinked images are fetched without the forum API key
+        mock_get.reset_mock()
+        mock_get.return_value = resp
+        client.download("https://external.invalid/x.png")
+        self.assertNotIn("User-Api-Key", mock_get.call_args.kwargs.get("headers", {}))
         mock_get.assert_called_once()
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")

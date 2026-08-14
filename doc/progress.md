@@ -2356,3 +2356,28 @@ to finish before switching models.")。窗口时长 = 当前这轮响应的剩�
 - `tests/test_shuiyuan_images.py` 6 项(URL 解析去重、魔数嗅探、端到端存取、
   max_images 上限、下载失败尽力而为、无图报错)。
 - shuiyuan 回归 99 passed。
+
+---
+
+## 修复:secure-uploads 图片提取失败 + emoji/头像噪声
+
+### 问题(实测定位)
+水源论坛启用 Discourse secure uploads,帖子内容图的 URL 形如
+`/secure-uploads/original/...`,API 返回的 cooked 里**不带签名**。直接下载返回
+302 → 但 `ShuiyuanClient.download` 的 `httpx.get` 默认 `follow_redirects=False`,
+拿到的是 302 空 body → 内容图被跳过。同时 `_extractImageUrls` 把 cooked 里的
+**emoji**(`/images/emoji/`)和**头像**(`/user_avatar/`)也当图片,污染结果。
+
+### 修复
+- `ShuiyuanClient.download`:加 `follow_redirects=True` —— secure-uploads 的 302
+  会重定向到论坛自己的存储 CDN(S3 presigned URL),跟随后拿到真实图片
+  (实测 58KB 有效 JPEG)。
+- `ExtractShuiyuanImagesTool._extractImageUrls`:排除 `/images/emoji/` 与
+  `/user_avatar/`,只保留内容上传图。
+
+### 验证
+- 实测:secure-uploads URL + `follow_redirects=True` → 200、58KB、JPEG 魔数正确。
+- `test_shuiyuan.py` 新增 `test_download_follows_redirects_and_scopes_auth`
+  (断言 follow_redirects=True 且外站不带 User-Api-Key);
+  `test_shuiyuan_images.py` 新增 `test_emoji_and_avatar_are_filtered`。
+- shuiyuan 回归 101 passed。

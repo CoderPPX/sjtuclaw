@@ -61,6 +61,16 @@ class ExtractImageUrlsTest(unittest.TestCase):
         self.assertEqual(_sniffMime(b"<svg ...>"), "image/svg+xml")
         self.assertEqual(_sniffMime(b"unknown"), "application/octet-stream")
 
+    def test_emoji_and_avatar_are_filtered(self) -> None:
+        post = {
+            "cooked": (
+                '<img src="https://s/u/content.png">'
+                '<img src="https://s/images/emoji/noto/sob.png">'
+                '<img src="https://s/user_avatar/x/1.png">'
+            ),
+        }
+        self.assertEqual(_extractImageUrls(post), ["https://s/u/content.png"])
+
 
 class ExtractShuiyuanImagesToolTest(unittest.TestCase):
     def _run(self, client, arguments, session_id="s1"):

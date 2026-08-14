@@ -26,18 +26,28 @@ _IMG_TAG_RE = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
 _MD_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 
 
+_NOISE_SEGMENTS = ("/images/emoji/", "/user_avatar/")
+
+
+def _isContentImage(url: str) -> bool:
+    """Discourse cooked HTML also inlines emoji and avatars; keep only the
+    post's actual uploaded images (uploads / secure-uploads / CDN originals)."""
+    return not any(segment in url for segment in _NOISE_SEGMENTS)
+
+
 def _extractImageUrls(post: dict[str, Any]) -> list[str]:
-    """Pull image URLs from a post's cooked HTML and raw markdown (deduped)."""
+    """Pull content image URLs from a post's cooked HTML and raw markdown,
+    skipping inline emoji and avatar noise (deduped)."""
     urls: list[str] = []
     cooked = str(post.get("cooked") or "")
     raw = str(post.get("raw") or "")
     for match in _IMG_TAG_RE.finditer(cooked):
         url = match.group(1).strip()
-        if url and url not in urls:
+        if url and _isContentImage(url) and url not in urls:
             urls.append(url)
     for match in _MD_IMG_RE.finditer(raw):
         url = match.group(1).strip()
-        if url and url not in urls:
+        if url and _isContentImage(url) and url not in urls:
             urls.append(url)
     return urls
 

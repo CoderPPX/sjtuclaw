@@ -325,14 +325,20 @@ class ShuiyuanClient:
 
         The forum API key is only sent to same-site URLs; external hotlinked
         images are fetched anonymously so the key is never leaked to another
-        host.
+        host. Secure uploads (/secure-uploads/...) answer with a 302 to the
+        forum's own storage CDN (a presigned S3 URL), so redirects must be
+        followed - httpx defaults to not following them, which would leave the
+        download with an empty body.
         """
         if not url.startswith(("http://", "https://")):
             raise ShuiyuanApiError(f"Invalid download URL: {url}")
         headers = self._headers if url.startswith(self._site) else {}
         try:
             with compatibleProxyEnvironment():
-                resp = httpx.get(url, headers=headers, timeout=self._timeout)
+                resp = httpx.get(
+                    url, headers=headers, timeout=self._timeout,
+                    follow_redirects=True,
+                )
             if resp.status_code == 401:
                 raise ShuiyuanApiError("API key invalid or expired (401)")
             if resp.status_code == 429:
