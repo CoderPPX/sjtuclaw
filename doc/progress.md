@@ -2330,3 +2330,54 @@ to finish before switching models.")。窗口时长 = 当前这轮响应的剩�
 - 附带修正 `tests/test_ui_config.py` 的过时断言(KaTeX 已懒加载,不再静态
   link `katex.css`)。
 - 全量 `pytest` 592 passed。
+
+---
+
+## Shuiyuan 帖子图片提取(extract_shuiyuan_images)
+
+### 目标
+从水源帖子里提取图片并存为附件,接上已有的 OCR / 多模态 / 预览管线。
+
+### 改动
+- `agent/attachments/Attachment.py`:新增 `SOURCE_FORUM_IMAGE = "shuiyuan_image"` 溯源标签。
+- `agent/integrations/shuiyuan/ShuiyuanClient.py`:新增 `download(url) -> bytes`
+  (二进制下载;**仅同站 URL 带 User-Api-Key**,外站匿名下载防 API key 泄露;
+  compatibleProxyEnvironment + 401/429 包装)。
+- `agent/integrations/shuiyuan/ExtractShuiyuanImagesTool.py`(新):
+  - `_extractImageUrls`:解析 `cooked` HTML 的 `<img src>` + `raw` markdown 的 `![..](url)`,去重
+  - `_sniffMime`:魔数嗅探 PNG/JPEG/GIF/WebP/SVG
+  - `execute`:readTopic → 提取 URL → download → `AttachmentService.createAttachment`
+    (`source=SOURCE_FORUM_IMAGE`,`original_path=url`)→ 返回 attachment 列表
+  - 有界(`max_images`,默认 5)、尽力而为(单个下载/存储失败跳过)
+- `app/runtime/__init__.py`:`_registerShuiyuan` 注册 `ExtractShuiyuanImagesTool(client, _attachment_index)`。
+- `AgentRuntime.py`:加入 `CHAT_ALLOWED_TOOL_NAMES`(chat 可用,workspace-free)。
+
+### 验证
+- `tests/test_shuiyuan_images.py` 6 项(URL 解析去重、魔数嗅探、端到端存取、
+  max_images 上限、下载失败尽力而为、无图报错)。
+- shuiyuan 回归 99 passed。
+
+---
+
+## 修复:secure-uploads 图片提取失败 + emoji/头像噪声
+
+### 问题(实测定位)
+水源论坛启用 Discourse secure uploads,帖子内容图的 URL 形如
+`/secure-uploads/original/...`,API 返回的 cooked 里**不带签名**。直接下载返回
+302 → 但 `ShuiyuanClient.download` 的 `httpx.get` 默认 `follow_redirects=False`,
+拿到的是 302 空 body → 内容图被跳过。同时 `_extractImageUrls` 把 cooked 里的
+**emoji**(`/images/emoji/`)和**头像**(`/user_avatar/`)也当图片,污染结果。
+
+### 修复
+- `ShuiyuanClient.download`:加 `follow_redirects=True` —— secure-uploads 的 302
+  会重定向到论坛自己的存储 CDN(S3 presigned URL),跟随后拿到真实图片
+  (实测 58KB 有效 JPEG)。
+- `ExtractShuiyuanImagesTool._extractImageUrls`:排除 `/images/emoji/` 与
+  `/user_avatar/`,只保留内容上传图。
+
+### 验证
+- 实测:secure-uploads URL + `follow_redirects=True` → 200、58KB、JPEG 魔数正确。
+- `test_shuiyuan.py` 新增 `test_download_follows_redirects_and_scopes_auth`
+  (断言 follow_redirects=True 且外站不带 User-Api-Key);
+  `test_shuiyuan_images.py` 新增 `test_emoji_and_avatar_are_filtered`。
+- shuiyuan 回归 101 passed。

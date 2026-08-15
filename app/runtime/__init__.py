@@ -70,6 +70,7 @@ from agent.integrations.shuiyuan.ShuiyuanTools import (
     ReplyShuiyuanTool,
     SearchShuiyuanTool,
 )
+from agent.integrations.shuiyuan.ExtractShuiyuanImagesTool import ExtractShuiyuanImagesTool
 from agent.integrations.IntegrationRegistry import IntegrationManifest, IntegrationRegistry
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
@@ -231,6 +232,7 @@ def _buildRuntime(interactive: bool = False) -> None:
             CreateShuiyuanTopicTool, ReplyShuiyuanTool, ReadShuiyuanPostsTool,
         ):
             registry.register(tool_cls(_shuiyuan_client))
+        registry.register(ExtractShuiyuanImagesTool(_shuiyuan_client, _attachment_index))
         assert _workflow_registry is not None
         _workflow_registry.register(ShuiyuanDeepSearchWorkflow(
             _shuiyuan_client, client, loadWorkflowConfig()
