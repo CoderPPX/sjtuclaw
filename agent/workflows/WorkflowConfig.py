@@ -31,6 +31,12 @@ class DeepSearchPolicy:
     max_workers: int = 3
     max_tool_calls: int = 32
     max_text_length: int = 1000
+    # Agent-centric round knobs (mirror the Shuiyuan Deep Research extension):
+    #   agents_per_round - max agents fanning out per round;
+    #   posts_per_topic  - max posts each agent reads per topic;
+    #   max_read_length  - per-post char cap in an agent's digest material;
+    #   stagger_ms       - delay between agent starts to stay gentle on the
+    #                      forum's rate limit.
     agents_per_round: int = 4
     posts_per_topic: int = 5
     max_read_length: int = 600

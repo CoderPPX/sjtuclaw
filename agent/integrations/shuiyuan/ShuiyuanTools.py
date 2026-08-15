@@ -466,7 +466,7 @@ class LikeShuiyuanPostTool(Tool):
                 "The tool checks the current state first and does nothing if the "
                 "authenticated user has already liked the post."
             ),
-            safety_level=SAFETY_EXTERNAL_WRITE,
+            safety_level=SAFETY_EXTERNAL_WRITE,  # low-consequence external write (no mandatory confirm)
             parameters={
                 "type": "object",
                 "properties": {
@@ -608,7 +608,7 @@ class CreateShuiyuanTopicTool(Tool):
             name="create_shuiyuan_topic",
             description="Create a new topic on the SJTU Shuiyuan forum. Title <= 48 chars. Markdown body.",
             safety_level=SAFETY_EXTERNAL_WRITE,
-            require_confirm=True,
+            require_confirm=True,  # publishing visible forum content - always confirm
             parameters={
                 "type": "object",
                 "properties": {
@@ -674,7 +674,7 @@ class ReplyShuiyuanTool(Tool):
                 "pass them instead of raw – the tool rolls the dice and replies."
             ),
             safety_level=SAFETY_EXTERNAL_WRITE,
-            require_confirm=True,
+            require_confirm=True,  # visible reply content - always confirm
             parameters={
                 "type": "object",
                 "properties": {
