@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import threading
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from agent.providers.LLMClient import LLMClient, LLMError
-from agent.providers.ModelCatalog import ModelCatalog, ModelCatalogError
+from agent.providers.ModelCatalog import CatalogLLMClient, ModelCatalog, ModelCatalogError
 from agent.providers.ModelConfig import LLMRequestOptions, ModelConfig, ReasoningConfig
 
 
@@ -107,6 +109,34 @@ class ModelCatalogTest(unittest.TestCase):
         second = threading.Thread(target=worker, args=({"provider_id":"provider-b", "model_name":"model-b", "effort":"xhigh"},))
         first.start(); second.start(); first.join(3); second.join(3)
         self.assertCountEqual(seen, [("provider-a", "provider-a"), ("provider-b", "provider-b")])
+
+
+class CatalogLLMClientTest(unittest.TestCase):
+    @staticmethod
+    def _catalog(data: dict | None = None):
+        temp = TemporaryDirectory()
+        path = Path(temp.name) / "models.json"
+        path.write_text(json.dumps(data or _config()), encoding="utf-8")
+        return temp, ModelCatalog(path)
+
+    def test_chat_dict_delegates_to_request_local_client(self) -> None:
+        temp, catalog = self._catalog(); self.addCleanup(temp.cleanup)
+        recorded: list[list[dict]] = []
+
+        class _StubClient:
+            def chatDict(self, messages):
+                recorded.append(messages)
+                return "stub-answer"
+
+        facade = CatalogLLMClient(catalog)
+        messages = [{"role": "user", "content": "hi"}, {"role": "system", "content": "sys"}]
+        # Whatever the catalog resolves to, chatDict must forward verbatim to the
+        # request-local client behind currentContext and return its answer.
+        with patch.object(catalog, "currentContext", return_value=SimpleNamespace(client=_StubClient())):
+            answer = facade.chatDict(messages)
+
+        self.assertEqual(answer, "stub-answer")
+        self.assertEqual(recorded, [messages])
 
 
 class ReasoningPolicyTest(unittest.TestCase):

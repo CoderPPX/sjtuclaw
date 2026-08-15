@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import threading
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanApiError
 from agent.runtime.CapabilityPolicy import CapabilityPolicy
 from agent.integrations.IntegrationRegistry import IntegrationManifest, IntegrationRegistry
 from agent.tools.ToolRegistry import ToolRegistry
@@ -149,20 +152,127 @@ class WorkflowRunnerTest(unittest.TestCase):
             self.assertEqual(response.status_code, 403)
 
 
+class _DigestLLM:
+    """Returns a full agent-digest JSON; also exercises the {q, angle} plan form."""
+
+    def chatDict(self, messages):
+        prompt = messages[-1]["content"]
+        if "拆成" in prompt:
+            return '{"queries":[{"q":"alpha","angle":"同义词"},{"q":"beta","angle":"缩写"}]}'
+        if "论坛原始材料" in prompt:
+            return json.dumps({
+                "summary": "角度下的调研总结",
+                "findings": ["发现一", "发现二"],
+                "relevant_topics": [{"id": 1, "title": "t1", "url": "https://forum/t/1", "why": "相关"}],
+                "followup_queries": ["gamma 新线索"],
+            })
+        return "## 总览\n有证据。"
+
+
+class _PlanLLM:
+    def __init__(self, payload: str) -> None:
+        self._payload = payload
+
+    def chatDict(self, messages):
+        return self._payload
+
+
+class _RetryClient:
+    """Fails the first search with a 429, then succeeds."""
+
+    def __init__(self) -> None:
+        self._search_calls = 0
+
+    def search(self, query):
+        self._search_calls += 1
+        if self._search_calls == 1:
+            raise ShuiyuanApiError("Rate limited (429) - try later")
+        return {"topics": [{"id": 1, "title": "t1", "url": "https://forum/t/1"}]}
+
+    def readTopic(self, topic_id):
+        return {"post_stream": {"posts": [{"id": topic_id * 10, "post_number": 1, "username": "a", "raw": "evidence"}]}}
+
+    def postUrl(self, topic_id, post_number):
+        return f"https://forum/t/{topic_id}/{post_number}"
+
+
+class _FlakyReadClient(_Client):
+    def readTopic(self, topic_id):
+        if topic_id == 2:
+            raise ShuiyuanApiError("Request failed: boom")
+        return super().readTopic(topic_id)
+
+
 class ShuiyuanDeepSearchWorkflowTest(unittest.TestCase):
-    def test_bounded_deduplicated_evidence(self):
-        workflow = ShuiyuanDeepSearchWorkflow(_Client(), _LLM(), {
-            "max_queries": 3, "max_topics_per_query": 2, "max_topics": 2,
-            "max_rounds": 1, "max_workers": 2, "max_tool_calls": 8,
-        })
+    def _run(self, client, llm, config, input_data=None):
+        workflow = ShuiyuanDeepSearchWorkflow(client, llm, config)
         registry = WorkflowRegistry(); registry.register(workflow.spec())
-        result = WorkflowRunner(registry).run("shuiyuan_deepsearch", {"question": "test"})
+        events: list[dict] = []
+        result = WorkflowRunner(registry).run(
+            "shuiyuan_deepsearch", input_data or {"question": "test"}, event_sink=events.append,
+        )
+        return result, events
+
+    def test_bounded_deduplicated_evidence(self):
+        result, _ = self._run(_Client(), _LLM(), {
+            "max_queries": 3, "max_topics_per_query": 2, "max_topics": 2,
+            "max_rounds": 1, "max_workers": 2, "max_tool_calls": 8, "stagger_ms": 0,
+        })
         self.assertEqual(result["workflow_id"], "shuiyuan_deepsearch")
         self.assertLessEqual(len(result["topics"]), 2)
         self.assertEqual(len(result["evidence"]), 2)
         self.assertTrue(result["read_only"])
         self.assertTrue(all(post["post_id"] > 0 for item in result["evidence"] for post in item["posts"]))
         self.assertIn("https://forum/t/1", result["report"])
+
+    def test_agent_digests_feed_followup_round(self):
+        result, _ = self._run(_Client(), _DigestLLM(), {
+            "max_queries": 3, "max_topics_per_query": 2, "max_topics": 2,
+            "max_rounds": 2, "max_workers": 2, "max_tool_calls": 12, "stagger_ms": 0,
+        })
+        self.assertEqual(result["queries"], ["alpha", "beta", "gamma 新线索"])
+        self.assertEqual(len(result["agents"]), 3)
+        self.assertEqual(result["agents"][0]["summary"], "角度下的调研总结")
+        self.assertEqual(result["agents"][0]["findings"], ["发现一", "发现二"])
+        self.assertEqual(result["agents"][0]["followup_queries"], ["gamma 新线索"])
+        self.assertEqual(result["followup_queries"], ["gamma 新线索"])
+        self.assertEqual(len(result["evidence"]), 2)
+
+    def test_rate_limit_is_retried(self):
+        client = _RetryClient()
+        with patch.object(ShuiyuanDeepSearchWorkflow, "_sleep", return_value=None):
+            result, events = self._run(client, _LLM(), {
+                "max_queries": 1, "max_topics_per_query": 1, "max_topics": 1,
+                "max_rounds": 1, "max_workers": 1, "max_tool_calls": 4,
+                "stagger_ms": 0, "agents_per_round": 1,
+            })
+        self.assertEqual(client._search_calls, 2)
+        self.assertIn("https://forum/t/1", result["report"])
+        self.assertTrue(any(e.get("stage") == "retry" for e in events))
+
+    def test_plan_accepts_string_list_and_objects(self):
+        config = {"max_tool_calls": 8, "stagger_ms": 0}
+        workflow = ShuiyuanDeepSearchWorkflow(_Client(), _PlanLLM('{"queries":["x","y"]}'), config)
+        self.assertEqual(
+            workflow._plan("问题"),
+            [{"q": "x", "angle": "多角度"}, {"q": "y", "angle": "多角度"}],
+        )
+        workflow = ShuiyuanDeepSearchWorkflow(
+            _Client(), _PlanLLM('{"queries":[{"q":"x","angle":"同义词"}]}'), config,
+        )
+        self.assertEqual(workflow._plan("问题"), [{"q": "x", "angle": "同义词"}])
+        # A misbehaving planner falls back to the raw question.
+        workflow = ShuiyuanDeepSearchWorkflow(_Client(), _PlanLLM("not json"), config)
+        self.assertEqual(workflow._plan("问题"), [{"q": "问题", "angle": "原始话题"}])
+
+    def test_read_failure_is_best_effort(self):
+        result, events = self._run(_FlakyReadClient(), _LLM(), {
+            "max_queries": 1, "max_topics_per_query": 2, "max_topics": 2,
+            "max_rounds": 1, "max_workers": 1, "max_tool_calls": 4, "stagger_ms": 0,
+        }, input_data={"question": "test", "queries": ["q1"]})
+        self.assertEqual(len(result["evidence"]), 1)
+        self.assertEqual(result["evidence"][0]["topic_id"], 1)
+        self.assertTrue(any(e.get("stage") == "read-error" for e in events))
 
 
 if __name__ == "__main__":
