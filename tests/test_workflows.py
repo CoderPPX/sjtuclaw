@@ -16,7 +16,7 @@ from agent.integrations.IntegrationRegistry import IntegrationManifest, Integrat
 from agent.tools.ToolRegistry import ToolRegistry
 from agent.tools.WorkflowTools import RunWorkflowTool
 from agent.tools.ToolCall import ToolCall
-from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_WRITE, ToolDefinition
+from agent.tools.ToolDefinition import SAFETY_EXTERNAL_WRITE, SAFETY_READ_ONLY, ToolDefinition
 from agent.workflows.Workflow import WorkflowAborted, WorkflowContext, WorkflowSpec
 from agent.workflows.WorkflowRegistry import WorkflowRegistry
 from agent.workflows.WorkflowRunner import WorkflowRunner
@@ -60,7 +60,7 @@ class CapabilityPolicyTest(unittest.TestCase):
             capabilities={"shuiyuan.read"}, contexts={"session", "chat"},
         )
         write = ToolDefinition(
-            "reply_shuiyuan", safety_level=SAFETY_WRITE,
+            "reply_shuiyuan", safety_level=SAFETY_EXTERNAL_WRITE,
             capabilities={"shuiyuan.write"}, contexts={"session"},
         )
         policy = CapabilityPolicy("chat", frozenset({"shuiyuan.read"}))

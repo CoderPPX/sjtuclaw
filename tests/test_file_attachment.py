@@ -310,10 +310,16 @@ class ReadAttachmentToolTest(unittest.TestCase):
 class ApprovalSafetyLevelTest(unittest.TestCase):
     def test_approval_driven_by_safety_level(self):
         from agent.approval.ApprovalManager import ApprovalManager
-        from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_WRITE, SAFETY_SHELL
+        from agent.tools.ToolDefinition import (
+            SAFETY_EXTERNAL_WRITE,
+            SAFETY_READ_ONLY,
+            SAFETY_WORKSPACE_WRITE,
+            SAFETY_SHELL,
+        )
         am = ApprovalManager()
         self.assertFalse(am.requiresApproval(SAFETY_READ_ONLY))
-        self.assertTrue(am.requiresApproval(SAFETY_WRITE))
+        self.assertTrue(am.requiresApproval(SAFETY_WORKSPACE_WRITE))
+        self.assertTrue(am.requiresApproval(SAFETY_EXTERNAL_WRITE))
         self.assertTrue(am.requiresApproval(SAFETY_SHELL))
 
 

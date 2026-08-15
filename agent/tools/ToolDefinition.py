@@ -2,9 +2,18 @@ from typing import Any, Iterable
 
 
 # Safety levels (README §5.3). read_only tools execute without approval;
-# write/shell tools go through the ApprovalManager.
+# workspace_write / external_write / shell tools go through the ApprovalManager.
+#
+# The write tier is split by where the mutation lands, because the two kinds
+# need different permission semantics:
+#   - workspace_write: mutates the local session workspace (reversible, sandboxed).
+#   - external_write:  mutates an external system (forum, LMS...); often
+#     irreversible and visible to other people. Tools set require_confirm=True
+#     when the action is high-consequence (posting, submitting homework) so even
+#     permissive modes ("full") keep prompting instead of silently approving.
 SAFETY_READ_ONLY = "read_only"
-SAFETY_WRITE = "write"
+SAFETY_WORKSPACE_WRITE = "workspace_write"
+SAFETY_EXTERNAL_WRITE = "external_write"
 SAFETY_SHELL = "shell"
 
 
@@ -26,8 +35,10 @@ class ToolDefinition:
         contexts: Iterable[str] | None = None,
         side_effects: str = "none",
         integration: str = "",
+        require_confirm: bool = False,
     ) -> None:
         self._name = name
+        self._require_confirm = require_confirm
         self._description = description
         self._parameters = parameters or {
             "type": "object",
@@ -58,7 +69,12 @@ class ToolDefinition:
             elif inferred_integration == "mcp":
                 inferred_capabilities.add("mcp.call")
         if not inferred_contexts and inferred_integration:
-            inferred_contexts.update({"session", "chat"} if safety_level == SAFETY_READ_ONLY else {"session"})
+            # read_only and workspace-free external writes are fine in Chat;
+            # workspace writes / shell need a bound workspace, so session only.
+            if safety_level in (SAFETY_READ_ONLY, SAFETY_EXTERNAL_WRITE):
+                inferred_contexts.update({"session", "chat"})
+            else:
+                inferred_contexts.update({"session"})
         if inferred_side_effects == "none" and safety_level != SAFETY_READ_ONLY:
             inferred_side_effects = "external_write" if inferred_integration else safety_level
         self._capabilities = frozenset(inferred_capabilities)
@@ -77,6 +93,12 @@ class ToolDefinition:
     @property
     def parameters(self) -> dict[str, Any]:
         return self._parameters
+
+    @property
+    def requireConfirm(self) -> bool:
+        """High-consequence external write (posting, submitting homework) that
+        should keep prompting for confirmation even in permissive modes."""
+        return self._require_confirm
 
     @property
     def safetyLevel(self) -> str:

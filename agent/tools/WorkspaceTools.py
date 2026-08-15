@@ -376,7 +376,7 @@ class CreateFileTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="create_file",
-            safety_level="write",
+            safety_level="workspace_write",
             description="Create a new file in the session workspace. Fails if the file already exists; use overwrite_file to replace it.",
             parameters={
                 "type": "object",
@@ -425,7 +425,7 @@ class OverwriteFileTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="overwrite_file",
-            safety_level="write",
+            safety_level="workspace_write",
             description="Overwrite a file in the session workspace with new content, replacing it entirely.",
             parameters={
                 "type": "object",
@@ -478,7 +478,7 @@ class EditFileTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="edit_file",
-            safety_level="write",
+            safety_level="workspace_write",
             description="Edit part of an existing file by replacing old_string with new_string. old_string must be unique unless replace_all is true.",
             parameters={
                 "type": "object",
@@ -820,7 +820,7 @@ class CopyAttachmentTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="copy_attachment_to_workspace",
-            safety_level="write",
+            safety_level="workspace_write",
             description="Copy an attachment uploaded to the current session into the workspace at a given relative path.",
             parameters={
                 "type": "object",

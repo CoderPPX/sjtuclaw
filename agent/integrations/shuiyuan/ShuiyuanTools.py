@@ -14,7 +14,7 @@ from agent.integrations.shuiyuan.DiceCommand import DiceMatch, detectDice, rollD
 from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanApiError, ShuiyuanClient
 from agent.tools.Tool import Tool
 from agent.tools.ToolCall import ToolCall
-from agent.tools.ToolDefinition import SAFETY_READ_ONLY, SAFETY_WRITE, ToolDefinition
+from agent.tools.ToolDefinition import SAFETY_EXTERNAL_WRITE, SAFETY_READ_ONLY, ToolDefinition
 from agent.tools.ToolResult import ToolResult
 
 _MAX_RESULT_CHARS = 8000
@@ -466,7 +466,7 @@ class LikeShuiyuanPostTool(Tool):
                 "The tool checks the current state first and does nothing if the "
                 "authenticated user has already liked the post."
             ),
-            safety_level=SAFETY_WRITE,
+            safety_level=SAFETY_EXTERNAL_WRITE,
             parameters={
                 "type": "object",
                 "properties": {
@@ -536,7 +536,7 @@ class ReactShuiyuanPostTool(Tool):
                 "colon form :heart:. If the same reaction is already set, the "
                 "tool does nothing. Different reactions can coexist."
             ),
-            safety_level=SAFETY_WRITE,
+            safety_level=SAFETY_EXTERNAL_WRITE,
             parameters={
                 "type": "object",
                 "properties": {
@@ -607,7 +607,8 @@ class CreateShuiyuanTopicTool(Tool):
         return ToolDefinition(
             name="create_shuiyuan_topic",
             description="Create a new topic on the SJTU Shuiyuan forum. Title <= 48 chars. Markdown body.",
-            safety_level=SAFETY_WRITE,
+            safety_level=SAFETY_EXTERNAL_WRITE,
+            require_confirm=True,
             parameters={
                 "type": "object",
                 "properties": {
@@ -672,7 +673,8 @@ class ReplyShuiyuanTool(Tool):
                 "post number. When read_shuiyuan_topic returns dice_nums / dice_max, "
                 "pass them instead of raw – the tool rolls the dice and replies."
             ),
-            safety_level=SAFETY_WRITE,
+            safety_level=SAFETY_EXTERNAL_WRITE,
+            require_confirm=True,
             parameters={
                 "type": "object",
                 "properties": {

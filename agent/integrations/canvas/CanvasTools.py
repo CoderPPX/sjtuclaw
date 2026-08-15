@@ -20,7 +20,12 @@ from agent.integrations.canvas.CanvasClient import CanvasClient, CanvasError
 from agent.providers.LLMClient import LLMClient
 from agent.tools.Tool import Tool
 from agent.tools.ToolCall import ToolCall
-from agent.tools.ToolDefinition import ToolDefinition, SAFETY_READ_ONLY, SAFETY_WRITE
+from agent.tools.ToolDefinition import (
+    SAFETY_EXTERNAL_WRITE,
+    SAFETY_READ_ONLY,
+    SAFETY_WORKSPACE_WRITE,
+    ToolDefinition,
+)
 from agent.tools.ToolResult import ToolResult
 from agent.workspace.PathResolver import PathResolverError
 from agent.workspace.WorkspaceManager import WorkspaceManager
@@ -439,7 +444,7 @@ class DownloadFileTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="canvas_download_file",
-            safety_level=SAFETY_WRITE,
+            safety_level=SAFETY_WORKSPACE_WRITE,
             description="Download a Canvas file by file ID into the session workspace.",
             parameters={
                 "type": "object",
@@ -485,7 +490,11 @@ class UploadSubmissionFileTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="canvas_upload_submission_file",
-            safety_level=SAFETY_WRITE,
+            safety_level=SAFETY_EXTERNAL_WRITE,
+            require_confirm=True,
+            # Needs the workspace to read the source file, so not chat-usable
+            # despite being an external write.
+            contexts={"session"},
             description=(
                 "Upload a file from the session workspace to Canvas for a specific assignment. "
                 "Returns the Canvas file ID to pass into canvas_submit_assignment."
@@ -559,7 +568,8 @@ class SubmitAssignmentTool(Tool):
     def definition(self) -> ToolDefinition:
         return ToolDefinition(
             name="canvas_submit_assignment",
-            safety_level=SAFETY_WRITE,
+            safety_level=SAFETY_EXTERNAL_WRITE,
+            require_confirm=True,
             description=(
                 "Submit a Canvas assignment using online_text_entry, online_url, or online_upload. "
                 "For online_upload, first call canvas_upload_submission_file and pass its file ID."

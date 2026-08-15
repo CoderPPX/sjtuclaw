@@ -687,7 +687,9 @@ class ShuiyuanToolsTest(unittest.TestCase):
 
     def test_like_post_tool_write_safety(self) -> None:
         tool = LikeShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safetyLevel, "write")
+        self.assertEqual(tool.definition.safetyLevel, "external_write")
+        # liking is low-consequence: no mandatory confirmation
+        self.assertFalse(tool.definition.requireConfirm)
 
     def test_like_post_tool_approval_hint(self) -> None:
         tool = LikeShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
@@ -725,7 +727,8 @@ class ShuiyuanToolsTest(unittest.TestCase):
 
     def test_react_post_tool_write_safety(self) -> None:
         tool = ReactShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safetyLevel, "write")
+        self.assertEqual(tool.definition.safetyLevel, "external_write")
+        self.assertFalse(tool.definition.requireConfirm)
 
     def test_react_post_tool_approval_hint(self) -> None:
         tool = ReactShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
@@ -765,7 +768,9 @@ class ShuiyuanToolsTest(unittest.TestCase):
 
     def test_create_topic_tool_write_safety(self) -> None:
         tool = CreateShuiyuanTopicTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safetyLevel, "write")
+        self.assertEqual(tool.definition.safetyLevel, "external_write")
+        # publishing a topic is high-consequence: always confirm
+        self.assertTrue(tool.definition.requireConfirm)
 
     def test_create_topic_tool_error(self) -> None:
         mock_client = mock.Mock(spec=ShuiyuanClient)
@@ -815,7 +820,9 @@ class ShuiyuanToolsTest(unittest.TestCase):
 
     def test_reply_tool_write_safety(self) -> None:
         tool = ReplyShuiyuanTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safetyLevel, "write")
+        self.assertEqual(tool.definition.safetyLevel, "external_write")
+        # replying publishes visible content: always confirm
+        self.assertTrue(tool.definition.requireConfirm)
 
     def test_reply_tool_approval_hint_with_target(self) -> None:
         """approvalHint surfaces the code-resolved reply target to the user."""
