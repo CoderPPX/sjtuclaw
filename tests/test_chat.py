@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -131,6 +133,22 @@ class _StreamingToolLLM:
             yield StreamDelta(type="done", stop_reason="tool_use")
             return
         yield StreamDelta(type="text", text="done")
+        yield StreamDelta(type="done", stop_reason="end_turn")
+
+
+class _SlowStreamingLLM:
+    """Yields many text deltas slowly; proves abort cuts a stream short."""
+
+    def __init__(self, deltas: int = 50, delay: float = 0.02) -> None:
+        self.deltas = deltas
+        self.delay = delay
+        self.yielded = 0
+
+    def chatStream(self, messages, definitions):
+        for i in range(self.deltas):
+            time.sleep(self.delay)
+            self.yielded += 1
+            yield StreamDelta(type="text", text=str(i))
         yield StreamDelta(type="done", stop_reason="end_turn")
 
 
@@ -366,6 +384,37 @@ class ChatRuntimePolicyTest(unittest.TestCase):
         self.assertTrue(any(isinstance(e, ApprovalAutoApprovedEvent) for e in events))
         # A context-bound run must not mutate the singleton fallback mode.
         self.assertEqual(approval_manager.permissionMode, "ask")
+
+    def test_abort_interrupts_streaming_llm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = ChatManager(ChatStore(Path(tmp)))
+            chat = manager.new()
+            registry = ToolRegistry()
+            llm = _SlowStreamingLLM(deltas=50, delay=0.02)  # ~1s if fully consumed
+            runtime = self._runtime(manager, llm, registry)
+            holder: dict = {}
+
+            def run() -> None:
+                try:
+                    holder["text"] = runtime.runChatStream(chat.chatId, "hello", lambda ev: None)
+                except Exception as exc:  # noqa: BLE001
+                    holder["error"] = exc
+
+            thread = threading.Thread(target=run)
+            thread.start()
+            while llm.yielded < 1:
+                time.sleep(0.01)
+            runtime.abort(chat.chatId)
+            started = time.time()
+            thread.join(3)
+            elapsed = time.time() - started
+            self.assertFalse(thread.is_alive(), "run did not exit after streaming abort")
+            self.assertNotIn("error", holder)
+            self.assertEqual(holder["text"], "(aborted)")
+            # The abort must cut the in-flight stream short instead of draining
+            # all 50 deltas, so the session lock / isOwnerBusy clears promptly.
+            self.assertLess(llm.yielded, 50)
+            self.assertLess(elapsed, 1.0)
 
 
 class ChatGatewayTest(unittest.TestCase):

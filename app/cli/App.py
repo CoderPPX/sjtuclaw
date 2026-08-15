@@ -27,8 +27,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
 from agent.runtime.StreamEvents import (
-    ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AssistantDeltaEvent,
-    AssistantDoneEvent, StatusEvent, ToolCallEvent, ToolResultEvent,
+    ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AskUserRequiredEvent,
+    AssistantDeltaEvent, AssistantDoneEvent, StatusEvent, ToolCallEvent,
+    ToolResultEvent,
 )
 from app.cli.Widgets import (
     BottomArea, CommandPalette, ConversationLog, InputBar,
@@ -65,6 +66,15 @@ class StatusMsg(Message):
     def __init__(self, status: str) -> None:
         super().__init__()
         self.status = status
+
+
+class AskUserMsg(Message):
+    def __init__(self, ask_id: str, question: str, options: list[str], allow_chat: bool) -> None:
+        super().__init__()
+        self.ask_id = ask_id
+        self.question = question
+        self.options = options
+        self.allow_chat = allow_chat
 
 
 class ApprovalRequiredMsg(Message):
@@ -157,6 +167,72 @@ class ApprovalModal(ModalScreen):
 
     def _decide(self, approved: bool) -> None:
         self._on_decision(self._approval_id, approved, self._tool_name)
+        self.dismiss(None)
+
+
+class AskUserModal(ModalScreen):
+    """Blocking question prompt. The runStream worker is parked in
+    waitForAnswer while this is up; submitting an answer (option click or free
+    text) writes it to the AskManager (file store), which the worker's next
+    poll reads."""
+
+    BINDINGS = [
+        Binding("ctrl+c", "abort", "Abort"),
+        Binding("escape", "abort", "Abort"),
+    ]
+
+    def __init__(self, ask_id: str, question: str, options: list[str],
+                 allow_chat: bool, on_answer, on_abort) -> None:
+        super().__init__()
+        self._ask_id = ask_id
+        self._question = question
+        self._options = options
+        self._allow_chat = allow_chat
+        self._on_answer = on_answer
+        self._on_abort = on_abort
+
+    def compose(self) -> ComposeResult:
+        children = [
+            Static(
+                Text("CLARIFICATION  /  ACTION REQUIRED", style=f"{EMBER} bold"),
+                id="ask-eyebrow",
+            ),
+            Static(Text(self._question, style=f"{PAPER} bold"), id="ask-question"),
+        ]
+        for index, option in enumerate(self._options):
+            children.append(Button(f"{index + 1}. {option}", id=f"ask-option-{index}"))
+        actions = [Button("ABORT", id="ask-abort")]
+        if self._allow_chat:
+            children.append(Input(placeholder="Type your answer…", id="ask-input"))
+            actions.insert(0, Button("SEND", id="ask-send"))
+        children.append(Horizontal(*actions, id="ask-actions"))
+        yield Container(*children, id="ask-modal")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        if button_id.startswith("ask-option-"):
+            index = int(button_id.split("-")[-1])
+            if 0 <= index < len(self._options):
+                self._submit(self._options[index])
+        elif button_id == "ask-send":
+            self._submit(self.query_one("#ask-input", Input).value.strip())
+        elif button_id == "ask-abort":
+            self._abort()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._submit(event.value.strip())
+
+    def action_abort(self) -> None:
+        self._abort()
+
+    def _submit(self, answer: str) -> None:
+        if not answer:
+            return
+        self._on_answer(self._ask_id, answer)
+        self.dismiss(None)
+
+    def _abort(self) -> None:
+        self._on_abort()
         self.dismiss(None)
 
 
@@ -416,6 +492,7 @@ class SjtuclawApp(App):
         self.runtime = b["runtime"]
         self.session_manager = b["session_manager"]
         self.approval_manager = b["approval_manager"]
+        self.ask_manager = b.get("ask_manager")
         self.command_registry = b["command_registry"]
         self.intent_executor = b["intent_executor"]
         self.scheduler_manager = b.get("scheduler_manager")
@@ -556,6 +633,9 @@ class SjtuclawApp(App):
         elif isinstance(ev, ApprovalRequiredEvent):
             self.post_message(ApprovalRequiredMsg(
                 ev.approval_id, ev.tool_name, ev.arguments, ev.risk_hint))
+        elif isinstance(ev, AskUserRequiredEvent):
+            self.post_message(AskUserMsg(
+                ev.ask_id, ev.question, ev.options, ev.allow_chat))
         elif isinstance(ev, ApprovalAutoApprovedEvent):
             self.post_message(AutoApprovedMsg(ev.tool_name, ev.reason))
         elif isinstance(ev, AssistantDoneEvent):
@@ -590,6 +670,14 @@ class SjtuclawApp(App):
             self._resolveApproval, self._abortOrQuit,
         ))
 
+    def on_ask_user_msg(self, msg: AskUserMsg) -> None:
+        self._status = "ask"
+        self._refreshStatus()
+        self.push_screen(AskUserModal(
+            msg.ask_id, msg.question, msg.options, msg.allow_chat,
+            self._resolveAsk, self._abortOrQuit,
+        ))
+
     def _resolveApproval(self, approval_id: str, approved: bool, tool_name: str) -> None:
         if approved:
             self.approval_manager.approve(approval_id)
@@ -597,6 +685,16 @@ class SjtuclawApp(App):
         else:
             self.approval_manager.reject(approval_id, "rejected by user")
             self.conversation.add_system(f"✗ rejected {tool_name}")
+
+    def _resolveAsk(self, ask_id: str, answer: str) -> None:
+        if self.ask_manager is None:
+            return
+        try:
+            self.ask_manager.answer(ask_id, answer)
+        except ValueError as exc:
+            self.conversation.add_system(f"⚠ invalid answer: {exc}")
+            return
+        self.conversation.add_system(f"→ answered: {answer[:80]}")
 
     def on_chat_finished_msg(self, msg: ChatFinishedMsg) -> None:
         self._chat_running = False

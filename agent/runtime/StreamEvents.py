@@ -83,7 +83,25 @@ class ImageEvent:
     mime_type: str
 
 
+@dataclass
+class AskUserRequiredEvent:
+    """The agent asked the user a question and is waiting for an answer.
+
+    The frontend renders a question card (with optional multiple-choice
+    options and/or free text); the agent loop blocks until the user answers
+    via /asks/{id}/answer or the timeout expires. tool_call_id lets the
+    frontend clear the card when the matching tool_result finally arrives.
+    """
+
+    ask_id: str
+    tool_call_id: str
+    question: str
+    options: list[str]
+    allow_chat: bool
+
+
 RuntimeEvent = (
     AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent
     | StatusEvent | ApprovalRequiredEvent | ApprovalAutoApprovedEvent | ImageEvent
+    | AskUserRequiredEvent
 )

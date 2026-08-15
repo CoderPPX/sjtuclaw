@@ -1460,6 +1460,7 @@ function App() {
     currentKeyRef, streamAbortRef, setOwnerRun, clearOwnerRun,
   } = useConversationState(currentKey);
   const pendingApproval = currentRun?.pendingApproval || null;
+  const pendingAsk = currentRun?.pendingAsk || null;
   const loading = !!currentRun;
   const streaming = currentRun?.status === "streaming";
   // Textarea is UNCONTROLLED: React must not own its value, otherwise during
@@ -1472,6 +1473,7 @@ function App() {
   const [toast, setToast] = useState("");
   const [rejecting, setRejecting] = useState(false); // reject form expanded?
   const [rejectDraft, setRejectDraft] = useState(""); // user's reject reason
+  const [askDraft, setAskDraft] = useState(""); // free-text answer for the ask_user card
   const [permMode, setPermMode] = useState("ask"); // permission mode (Phase 2)
   const [modelCatalog, setModelCatalog] = useState(null);
   const [modelSelection, setModelSelection] = useState(null);
@@ -1845,7 +1847,7 @@ function App() {
   }, [flash, restorePermissionMode, currentId, mode]);
 
   const changeModelSelection = useCallback(async (nextSelection) => {
-    if (!nextSelection || loading || streaming || pendingApproval) return;
+    if (!nextSelection || loading || streaming || pendingApproval || pendingAsk) return;
     if (!currentId) {
       setModelSelection(nextSelection);
       return;
@@ -1899,6 +1901,26 @@ function App() {
         body: JSON.stringify(decision === "reject" ? {reason: (reason||"").trim() || "rejected by user"} : {}),
       });
     } catch(e) { flash("Couldn't submit the approval decision."); }
+  };
+
+  const resolveAsk = async (answer) => {
+    if (!pendingAsk) return;
+    const aid = pendingAsk.ask_id;
+    const key = currentKey;
+    // Optimistic clear BEFORE the fetch; the server-side waitForAnswer poll
+    // observes the answer and the run resumes, streaming the tool_result.
+    setRunsByOwner(prev => {
+      const run = prev[key];
+      if (!run || run.pendingAsk?.ask_id !== aid) return prev;
+      return {...prev, [key]: {...run, pendingAsk:null, status:"streaming"}};
+    });
+    setAskDraft("");
+    try {
+      await fetch(API+"/asks/"+aid+"/answer", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({answer}),
+      });
+    } catch(e) { flash("Couldn't submit the answer."); }
   };
 
   const loadSessions = useCallback(async () => {
@@ -2437,6 +2459,15 @@ function App() {
           if (isViewingRun()) dispatchMsg({type:"add-tool", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, arguments:ev.arguments});
         } else if (ev.type === "tool_result") {
           flushTextNow();
+          // The ask_user tool's answer (or expiry/abort) surfaces as its
+          // tool_result; clear the pending question card for that call.
+          setRunsByOwner(prev => {
+            const run = prev[runKey];
+            if (run && run.pendingAsk && run.pendingAsk.tool_call_id === ev.tool_call_id) {
+              return {...prev, [runKey]: {...run, pendingAsk:null, status:"streaming"}};
+            }
+            return prev;
+          });
           if (isViewingRun()) dispatchMsg({type:"add-result", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
         } else if (ev.type === "done") {
           flushTextNow();
@@ -2457,6 +2488,13 @@ function App() {
             mode:runMode,
             ownerId:runOwnerId,
             pendingApproval:{approval_id: ev.approval_id, tool_name: ev.tool_name, arguments: ev.arguments, risk_hint: ev.risk_hint || ""},
+          });
+        } else if (ev.type === "ask_user") {
+          setOwnerRun(runKey, {
+            status:"ask",
+            mode:runMode,
+            ownerId:runOwnerId,
+            pendingAsk:{ask_id: ev.ask_id, tool_call_id: ev.tool_call_id, question: ev.question, options: ev.options || [], allow_chat: ev.allow_chat !== false},
           });
         } else if (ev.type === "approval_auto_approved") {
           const label = ev.tool_name === "select_skill"
@@ -2715,12 +2753,12 @@ function App() {
               <div className="composer-trailing">
                 <ModelPicker catalog={modelCatalog} selection={modelSelection}
                   onChange={changeModelSelection}
-                  disabled={!modelCatalog||loading||streaming||!!pendingApproval}/>
-                <button className={"send-btn"+(loading||streaming||pendingApproval?" running":"")}
-                    onClick={loading||streaming||pendingApproval ? abortChat : submitInput}
-                    disabled={(loading||streaming||!!pendingApproval) ? false : (!hasText||!modelReady)}
-                    title={loading||streaming?"Click to abort…":pendingApproval?"Click to abort (waiting for approval)":"Send message"}>
-                  {loading||streaming||pendingApproval ? <Icon name="stop" size={16}/> : <Icon name="send" size={18}/>}
+                  disabled={!modelCatalog||loading||streaming||!!pendingApproval||!!pendingAsk}/>
+                <button className={"send-btn"+(loading||streaming||pendingApproval||pendingAsk?" running":"")}
+                    onClick={loading||streaming||pendingApproval||pendingAsk ? abortChat : submitInput}
+                    disabled={(loading||streaming||!!pendingApproval||!!pendingAsk) ? false : (!hasText||!modelReady)}
+                    title={loading||streaming?"Click to abort…":(pendingApproval||pendingAsk)?"Click to abort (waiting for your input)":"Send message"}>
+                  {loading||streaming||pendingApproval||pendingAsk ? <Icon name="stop" size={16}/> : <Icon name="send" size={18}/>}
                 </button>
               </div>
             </div>
@@ -2760,6 +2798,31 @@ function App() {
               <button className="ab-reject" onClick={()=>setRejecting(true)}>Reject</button>
             </div>
           )}
+        </div>
+      )}
+      {pendingAsk && (
+        <div className="ask-banner" role="dialog" aria-label="Question from the agent">
+          <div className="ab-text">
+            <div className="ab-head">
+              <span className="ab-tool">❓ The agent needs your input</span>
+            </div>
+            <div className="ask-question">{pendingAsk.question}</div>
+          </div>
+          <div className="ask-actions">
+            {(pendingAsk.options || []).map((opt, i) => (
+              <button key={i} className="ask-option" onClick={()=>resolveAsk(opt)}>{opt}</button>
+            ))}
+            {pendingAsk.allow_chat && (
+              <div className="ask-chat">
+                <input className="ask-input" placeholder="Type your answer…" value={askDraft}
+                  onChange={(e)=>setAskDraft(e.target.value)}
+                  onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); if(askDraft.trim()) resolveAsk(askDraft.trim());} }}
+                  autoFocus />
+                <button className="ask-send" disabled={!askDraft.trim()}
+                  onClick={()=>resolveAsk(askDraft.trim())}>Send</button>
+              </div>
+            )}
+          </div>
         </div>
       )}
       {showTasks && (

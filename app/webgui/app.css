@@ -3016,6 +3016,84 @@ button:active {
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 
+/* ── ask_user: the agent asked the user a question ─────────────────── */
+.ask-banner {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 108px;
+  width: min(720px, calc(100vw - 32px));
+  z-index: 30;
+  padding: 16px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--surface-raised);
+  box-shadow:
+    0 0 0 6px var(--shell),
+    inset 0 0 0 1px var(--accent),
+    var(--shadow-float);
+  animation: dialogIn 650ms var(--motion) both;
+}
+
+.ask-banner .ask-question {
+  margin: 8px 0 12px;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.ask-banner .ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ask-banner .ask-option {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--accent-ink);
+  background: var(--accent);
+  cursor: pointer;
+}
+
+.ask-banner .ask-chat {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 100%;
+  margin-top: 4px;
+}
+
+.ask-banner .ask-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--canvas-alt);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.ask-banner .ask-send {
+  min-height: 38px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--accent-ink);
+  background: var(--accent);
+  cursor: pointer;
+}
+
+.ask-banner .ask-send:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
 .toast {
   top: 22px;
   right: 22px;
