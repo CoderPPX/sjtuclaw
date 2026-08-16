@@ -1,7 +1,7 @@
 from agent.sessions.Session import Session
 from agent.sessions.SessionManager import SessionManager
 from agent.chats.ChatManager import ChatManager
-from agent.context.ContextBuilder import ContextBuilder
+from agent.context.ContextBuilder import VISION_CONSTRAINT, ContextBuilder
 from agent.context.CompactionManager import CompactionManager
 from agent.context.RuntimeConfig import RuntimeConfig
 from agent.providers.LLMClient import LLMClient, LLMError
@@ -16,13 +16,14 @@ from agent.approval.ApprovalManager import ApprovalManager
 from agent.approval.RiskHint import riskHint
 from agent.ask.AskManager import AskManager
 from agent.runtime.Messages import (
-    BaseMessage, UserMessage, AssistantMessage,
+    BaseMessage, UserMessage, AssistantMessage, SystemMessage,
     ToolCallMessage, ToolResultMessage,
 )
 from agent.runtime.ChatResponse import GeneratedImage
 from typing import Any, Callable
 import sys
 import threading
+from uuid import uuid4
 
 from agent.skills.SkillUsageTracker import SkillUsageRecord, SkillUsageTracker
 from agent.runtime.StreamEvents import (
@@ -465,9 +466,43 @@ class AgentRuntime:
         # sees them as native multimodal blocks (plan §4.3, §4.8). Non-image
         # attachments stay in the always-on manifest; only images bind here.
         image_ids = self._unboundImageAttachmentIds(session)
+        skip = (
+            image_ids
+            if image_ids and not self._visionSupportedFor(session)
+            else []
+        )
+        if skip:
+            # Non-vision model: do not add new images to the outgoing request.
+            # Historical images already bound to earlier turns stay bound and
+            # keep flowing (the provider may error on them; that is allowed).
+            # Report the skip to the model as a synthetic tool_result error so
+            # it is uniform with rejected image-adding tool calls.
+            image_ids = []
         session.conversation.addMessage(
             UserMessage(content=user_message, attachment_ids=image_ids)
         )
+        if skip:
+            notice = (
+                f"{len(skip)} 张图片附件因当前模型不支持视觉输入,"
+                f"未包含在本次请求中。如需查看图片,请切换到支持多模态的模型。"
+            )
+            # Synthesize a tool_use + tool_result pair so the model receives
+            # the error in the same tool-result form as a rejected tool call
+            # (adapters require tool_use/tool_result to be paired).
+            call_id = f"att-skip-{uuid4().hex[:12]}"
+            session.conversation.addMessage(ToolCallMessage(
+                content="",
+                tool_call_id=call_id,
+                tool_name="upload_attachment",
+                arguments={},
+            ))
+            session.conversation.addMessage(ToolResultMessage(
+                tool_call_id=call_id,
+                tool_name="upload_attachment",
+                content=notice,
+                result=notice,
+                is_error=True,
+            ))
 
     def _unboundImageAttachmentIds(self, session) -> list[str]:
         """Image attachment ids not yet bound to any UserMessage (plan §4.3).
@@ -487,6 +522,41 @@ class AgentRuntime:
             if att.mime_type.startswith("image/") and att.attachment_id not in bound:
                 ids.append(att.attachment_id)
         return ids
+
+    def _visionSupportedFor(self, session) -> bool:
+        """Whether the session's effective model declares vision support.
+
+        Resolved from the live model catalog — the same ``capabilities.vision``
+        flag the Settings dialog's Vision checkbox edits (app/webgui/app.jsx),
+        persisted via PUT /config/models. The selection here matches the one
+        _runLoop will activate (session.modelSelection, else catalog default),
+        so the gate agrees with the model that actually runs. No catalog
+        (legacy client path) or a resolve failure -> be permissive.
+        """
+        if self._model_catalog is None:
+            return True
+        selection = (
+            session.modelSelection
+            if session.modelSelection is not None
+            else self._model_catalog.defaultSelection
+        )
+        try:
+            return self._model_catalog.resolve(selection).config.capabilities.vision
+        except Exception:
+            return True
+
+    def _visionSupported(self) -> bool:
+        """Whether the currently-bound model (inside activate()) supports vision.
+
+        Mirrors the tools-capability gate; used mid-loop where the catalog's
+        ContextVar is bound to the running model.
+        """
+        if self._model_catalog is None:
+            return True
+        try:
+            return self._model_catalog.currentContext().config.capabilities.vision
+        except Exception:
+            return True
 
     def _callLLM(
         self,
@@ -700,6 +770,12 @@ class AgentRuntime:
             if callable(bound_tool_results):
                 final_messages = bound_tool_results(final_messages)
 
+            if not self._visionSupported():
+                # Non-vision models get a brief constraint at the very front of
+                # the system context, ahead of the user-editable system prompt.
+                # Handled in the agent layer (runtime), not in system_prompt.md.
+                final_messages.insert(0, SystemMessage(content=VISION_CONSTRAINT))
+
             try:
                 assistant_text, tool_calls, stop_reason, images = self._callLLM(
                     final_messages,
@@ -716,7 +792,19 @@ class AgentRuntime:
 
             # M3: persist model-generated images as session attachments + emit events.
             if images:
-                self._persistGeneratedImages(session_id, images, on_event)
+                if self._visionSupported():
+                    self._persistGeneratedImages(session_id, images, on_event)
+                else:
+                    # Non-vision model: drop generated images so it cannot add
+                    # new ones to the conversation. Feed the model an error
+                    # notice inside its own turn text — visible to the user and
+                    # to the model on the next round (no extra LLM call, and no
+                    # extra user message that could break Anthropic role
+                    # alternation).
+                    assistant_text += (
+                        f"\n\n[模型返回了 {len(images)} 张图片,但当前模型不支持图像输出,"
+                        f"已丢弃,不会保存到对话中。]"
+                    )
 
             # ── Checkpoint 2: after LLM returns (stream completed or aborted) ─
             if self._checkAbort(
@@ -1103,6 +1191,24 @@ class AgentRuntime:
             return self._executeAskUser(session_id, tc, on_event, abort_ev)
         am = self._approval_manager
         tool = self._tool_registry.get(tc.toolName)
+        if (
+            not self._visionSupported()
+            and tool is not None
+            and tool.definition.addsImages
+        ):
+            # Non-vision models must not add images into the conversation via
+            # tools (e.g. extract_shuiyuan_images). Reject before execution so
+            # no attachment is created; the error feeds back to the model on
+            # the next round.
+            return ToolResult(
+                tool_call_id=tc.toolCallId,
+                tool_name=tc.toolName,
+                result=(
+                    "当前模型不支持视觉输入,无法通过该工具把图片加入对话。"
+                    "如需添加图片,请切换到支持多模态的模型。"
+                ),
+                is_error=True,
+            )
         safety = tool.definition.safetyLevel if tool is not None else SAFETY_READ_ONLY
         if not am.requiresApproval(safety):
             return self._tool_executor.execute(tc)

@@ -107,44 +107,6 @@ Chrome 中还可以通过 `longtask` 或 Long Animation Frames 检测明显阻�
 
 ---
 
-## 3.2 Harness 目录
-
-建议：
-
-```text
-perf/
-├── fixtures/
-│   ├── plain-short.md
-│   ├── markdown-medium.md
-│   ├── markdown-large.md
-│   ├── code-heavy.md
-│   ├── math-heavy.md
-│   ├── mixed-heavy.md
-│   ├── malformed-stream.md
-│   └── conversation.json
-│
-├── stream/
-│   ├── 10-tps.json
-│   ├── 30-tps.json
-│   └── burst.json
-│
-├── browser/
-│   ├── perf-page.html
-│   └── perf-runtime.ts
-│
-├── runner/
-│   ├── playwright.ts
-│   ├── compare.ts
-│   └── report.ts
-│
-├── baseline/
-│   └── baseline.json
-│
-└── README.md
-```
-
----
-
 # 4. Benchmark Fixtures
 
 至少维护以下 workload。
@@ -1428,34 +1390,6 @@ build mode
 
 ---
 
-# 37. package.json Commands
-
-建议统一：
-
-```json
-{
-  "scripts": {
-    "perf": "playwright test perf",
-    "perf:baseline": "node perf/runner/baseline.js",
-    "perf:compare": "node perf/runner/compare.js",
-    "perf:report": "node perf/runner/report.js"
-  }
-}
-```
-
-日常流程：
-
-```bash
-pnpm perf:baseline
-
-# implement optimization
-
-pnpm perf
-pnpm perf:compare
-```
-
----
-
 # 38. 每个 Phase 的提交规范
 
 每个性能优化 PR 必须包含：
@@ -1505,7 +1439,6 @@ KEEP
 
 ```text
 Milestone 1
-├── 建 perf fixtures
 ├── 建 Playwright runner
 ├── instrument markdown-it
 ├── instrument KaTeX

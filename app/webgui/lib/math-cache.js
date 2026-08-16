@@ -139,28 +139,19 @@ export function neutralizeIncompleteMath(source, openIdx) {
 
 /**
  * Wrap markdown-it's math renderer rules with a bounded LRU cache. Cache key is
- * `d|latex` / `i|latex` (display/inline + content, spec §21). Wrapper hooks:
- * onKatex(latex, ms, displayMode), onMathCacheHit, onMathCacheMiss.
+ * `d|latex` / `i|latex` (display/inline + content, spec §21).
  * @param {import("markdown-it").MarkdownIt} md
- * @param {{onKatex?: Function, onMathCacheHit?: Function, onMathCacheMiss?: Function}} hooks
  * @param {{get: Function, set: Function}} cache
  */
-export function installMathRendererWrappers(md, hooks, cache) {
+export function installMathRendererWrappers(md, cache) {
   const origBlock = md.renderer.rules.math_block;
   const origInline = md.renderer.rules.math_inline;
   md.renderer.rules.math_block = function (tokens, idx, options, env, self) {
     const latex = tokens[idx].content;
     const key = "d|" + latex;
     const hit = cache.get(key);
-    if (hit !== undefined) {
-      if (hooks.onMathCacheHit) hooks.onMathCacheHit();
-      return hit;
-    }
-    const start = performance.now();
+    if (hit !== undefined) return hit;
     const html = origBlock.call(self, tokens, idx, options, env, self);
-    const ms = performance.now() - start;
-    if (hooks.onKatex) hooks.onKatex(latex, ms, true);
-    if (hooks.onMathCacheMiss) hooks.onMathCacheMiss();
     cache.set(key, html);
     return html;
   };
@@ -168,15 +159,8 @@ export function installMathRendererWrappers(md, hooks, cache) {
     const latex = tokens[idx].content;
     const key = "i|" + latex;
     const hit = cache.get(key);
-    if (hit !== undefined) {
-      if (hooks.onMathCacheHit) hooks.onMathCacheHit();
-      return hit;
-    }
-    const start = performance.now();
+    if (hit !== undefined) return hit;
     const html = origInline.call(self, tokens, idx, options, env, self);
-    const ms = performance.now() - start;
-    if (hooks.onKatex) hooks.onKatex(latex, ms, false);
-    if (hooks.onMathCacheMiss) hooks.onMathCacheMiss();
     cache.set(key, html);
     return html;
   };

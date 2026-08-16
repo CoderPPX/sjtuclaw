@@ -1989,241 +1989,6 @@ decoded" 并改指 `copy_attachment_to_workspace`+`read_file`；而 `ReadFileToo
 
 ---
 
-## Phase 0: Markdown Renderer Performance Harness（markdown.md §0-§10）
-
-### 改动
-- 新建 `perf/` 目录，按 `prompts/markdown.md` §3.2 布局：
-  - `fixtures/`：plain-short / markdown-medium(10KB) / markdown-large(50KB) /
-    code-heavy / math-heavy(70 公式) / mixed-heavy(真实 Agent 风格) / links-heavy /
-    malformed-stream，以及 `conversation.json`（240 条消息）。
-  - `stream/`：10-tps / 30-tps / burst 三种 token 节奏（chunk 刻意切分单词与公式）。
-  - `browser/`：`perf-page.html` + `perf-entry.js`（esbuild 打包 **真实**
-    `app/webgui/lib/markdown.js`，暴露 `window.perfHarness`）；`perf-bundle.js` 为
-    gitignored 生成物，由 `scripts/build-perf.sh` 构建，每次运行自动重建。
-  - `runner/`：`browser.mjs`（Playwright + 系统 Chrome，`file://` 驱动 + 冷/热
-    load 子进程拉起 webserver）、`compare.mjs`（§36 阈值 + §7 预算门控）、
-    `report.mjs`（§35 dashboard）。
-  - `baseline/baseline.json`（提交物）+ `README.md`。
-- `markdown.js`：新增 `perfHooks` / `setPerfHooks`（默认 null 零开销），在
-  render 调用点埋点，产出 render_count / parsed_chars / parse_amplification。
-- `app.jsx`：App 挂载 effect 增加 `performance.mark("app-mounted")`（一行）。
-- package.json：devDep 加 `playwright@^1.62.1`（用系统 Chrome，不下载浏览器）；
-  新增 `build:perf` / `perf` / `perf:baseline` / `perf:compare` / `perf:report`。
-- `.gitignore`：排除 `perf/browser/perf-bundle.js`、`perf/latest.json`。
-
-### 基线（2026-08-11，git 931d836）
-- COLD load：initial_js **721KB**、katex_css **360KB**、font 2、请求 52、
-  first_ui_render **290ms**；WARM：74ms。
-- stream：p95 0.6-0.9ms/flush，**parse_amplification ≈ 48.1x**（86 次 render /
-  累计 ~22KB 解析 / 465 输入字符）。
-- 单次渲染 p95：math-heavy **26.7ms**（超预算 10ms，KaTeX 主导）、markdown-large
-  13.5ms、code-heavy ~10ms、plain-short 0.2ms。
-- 正确性：8 fixtures final-HTML sha256 快照 + malformed-stream 中间态不抛且
-  final 一致。
-
-### 设计要点
-- 测真实渲染代码：perf-bundle 直接 import 生产模块，非拷贝非重实现。
-- 零生产开销埋点：perfHooks 回调默认 null，调用点仅一次 truthy 判断。
-- Playwright `executablePath` 指向 `/usr/bin/google-chrome`（PERF_CHROME 可覆盖），
-  不触发浏览器下载。
-- CPU/stream 基准走 `file://`，确定性、无需服务；load 指标走真实 SPA +
-  Resource Timing + `app-mounted` 标记。
-- 正确性只强制 **final** HTML 一致（§10），intermediate 状态允许随优化变化。
-
-### 注意事项
-- `perf:baseline` 与 `perf` 均含 `--load`（webserver 需能启动，失败则优雅跳过）。
-- `npm run check:webgui` 仍守 app.js 提交产物与源码同步（app.jsx 改了 mark，
-  已重建并提交）。
-
----
-
-## Phase 1: Bundle / Load Optimization + KaTeX 懒加载（markdown.md §11-§14）
-
-### 改动
-- **KaTeX JS code-split**：新建 `app/webgui/lib/katex-entry.js`（`export { katex as
-  markdownItKatex } from "@mdit/plugin-katex"`）+ `scripts/build-katex-chunk.sh`，
-  产出提交物 `app/webgui/katex-chunk.js`（ESM，271KB，自包含）。
-  `markdown.js` 移除静态 `@mdit/plugin-katex` import，改用**运行时派生的动态
-  import**（`/static/katex-chunk.js?v=<app.js 版本>`，esbuild IIFE 下保留运行时
-  import、不被打包/解析——已实证）。首帧含公式但 chunk 未就绪时按字面量渲染且
-  **不进缓存**，`whenMathReady` 回调触发 app.jsx 的 `mathTick` 状态一次性重渲染
-  已完成消息。
-- **KaTeX CSS 懒注入**：`index.html` 移除 eager `<link katex.css>`（360KB+字体
-  出首屏）；`markdown.js` 在首次检测到公式时 JS 注入带版本号的
-  `/static/katex.css?v=...`。
-- **Server.py**：`_assetVersion()` mtime 元组加入 `katex-chunk.js`（chunk 变更时
-  版本号随之 bump）。
-- **check-webgui-bundle.sh**：新增对 `katex-chunk.js` 的 cmp 守卫。
-- **Node/测试路径**：`activateMathWithModule(mod)` 让测试与 perf harness 直接注入
-  真实 `@mdit/plugin-katex`（浏览器 chunk URL 在 Node 不可解析）；`webgui_lib.test.mjs`
-  增加 `test.before` 激活钩子。
-- **§12 linkify 测量**：`markdown.js` 读可选的 `window.__MD_BENCH__.linkify`（默认
-  true，生产零影响）；`perf-page.html?linkify=0` + `npm run perf:linkify` 对比。
-
-### 收益（vs Phase 0 baseline）
-- **initial_js_bytes 721KB → 455KB（-37%）**
-- **initial_css_bytes 538KB → 178KB（-67%）**，katex_css_bytes = 0（无公式页面不拉取）
-- **first_ui_render_ms 290ms → 215ms（-26%）**
-- 请求数 52 → 11
-- compare 门控：0 FAIL / 0 WARN；8 fixtures 正确性哈希与 baseline 一致。
-
-### linkify 决策
-两轮 `perf:linkify` 结果矛盾（off: +13.6% 慢 / -21.0% 快），差异 ~1-2ms，属测量
-噪声（§36 明确警告 benchmark 噪声）。**保留 linkify:true**：无明确收益、功能上有
-价值（Agent 输出裸 URL 可点击）、markdown-it linkify 本身轻量。
-
-### 端到端验证（Playwright + 真实 webserver）
-- (a) 无公式页面：head 无 katex.css link、不请求 katex-chunk.js / katex.css。
-- (b) 懒路径：首帧字面量公式 → JS 注入 CSS → chunk 就绪后真实 KaTeX 渲染 →
-  HTTP 拉取 katex-chunk.js 成功。
-
-### 设计要点
-- 动态 import 用**运行时派生 URL**（从 app.js script src 解析版本号），既避免
-  esbuild 构建期解析报错，又天然带 cache-busting 版本。
-- 懒加载期间的降级渲染**不缓存**，避免已完成的降级 HTML 永久驻留缓存；
-  `mathTick` 一次性重渲染补上。
-- KaTeX chunk 是 `format=esm`，可从 IIFE app.js 动态 import。
-
----
-
-## Phase 2: Streaming Render Batching + Completed-Message Freeze（markdown.md §15-§18）
-
-### 改动
-- **app.jsx 渲染间隔节流**：dispatch 层 RAF 批处理本就存在（queueText/flushText）。
-  新增 `STREAM_RENDER_INTERVAL_MS = 32`：RAF 帧内若距离上次实际渲染不足
-  interval，则 coalesce 到下一帧（`scheduleFlush`），`lastFlushMs` 记录实际
-  渲染时刻。**terminal 事件（tool_call / tool_result / done / 循环后 / finally）
-  改用 `flushTextNow()` 即时渲染，绝不节流**。
-- **harness 扩展**：
-  - `perf-entry.js` 的 `runStream(chunks, {renderIntervalMs})` 模拟 UI 调度
-    （按模拟时钟 coalesce，`renderIntervalMs=0` 为逐 chunk 基线）。
-  - `npm run perf:batch`：sweep 0/16/32/50ms，输出各档 render_count /
-    parse_amplification / p95，按 burst 降幅 ≥50% 推荐默认值。
-  - **修复 burst fixture**：原 `burstSegments` 是 tps 值（10/4…）反而比 10-tps
-    慢，未代表真实 LLM 突发。改为高突发段（100 tps → 10ms/chunk）+ 500ms 停顿。
-- **compare.mjs 噪声地板**：baseline 与 latest 均 <1ms 时不做百分比门控
-  （§36 明确亚毫秒测量噪声主导；malformed-stream 0.1ms 摆动即 +50% 误报）。
-
-### 数据（npm run perf:batch，interval sweep）
-| interval | 10-tps | 30-tps | burst |
-| --- | --- | --- | --- |
-| 0 | rc 86 / 48.1x | rc 86 / 48.1x | rc 86 / 48.1x |
-| 16 | rc 86 | rc 86 | rc 44 / 24.3x |
-| **32** | rc 86 | rc 86 | **rc 23 / 12.8x（-73%）** |
-| 50 | rc 86 | rc 44 / 24.8x | rc 23 / 12.8x |
-
-- **默认 32ms**：burst render_count -73%、amplification 48x→13x（§18 成功标准
-  达成），+16ms 最坏延迟仍 ~30fps。
-- token 节奏流（10/30 tps）coalesce 少——符合预期，突发才是 CPU 大头。
-
-### §17 冻结审计
-`MemoizedStep = React.memo(Step)` + done 后服务器 `refreshMessages` 重载已完成
-消息；streaming 期间仅有 active 消息 re-render。Phase 1 的 `mathTick` 是完成
-消息唯一的一次性重渲染（KaTeX chunk 就绪）。**冻结已满足，无需改动**。
-
-### §40 停止条件（数据驱动）
-- stream p95 0.7ms（预算 16ms）；long tasks = 0。
-- 满足"stream p95 < 8ms 且 long tasks = 0" → **不进入 Phase 4（增量解析器）**。
-
-### 验证
-- check:webgui 同步；13 node 测试；Python 全绿；SPA 冒烟（挂载 + 无 console/page
-  错误）。
-- compare：0 FAIL / 0 WARN（含噪声地板修复）。
-
----
-
-## Phase 3: Only-Complete-Math Rendering + KaTeX LRU Cache（markdown.md §19-§22）
-
-### 改动
-- 新建 `app/webgui/lib/math-cache.js`：
-  - `scanMath(source)`：§19.1 源码级状态机（TEXT / INLINE_MATH / BLOCK_MATH /
-    CODE / INLINE_CODE），fence 与行内代码感知。返回 `hasMath`、
-    `incompleteBlock`（未闭合 `$$...$$` 至 EOF）、`blockOpenIdx`。
-  - `createKatexCache(limit=300)`：有界 LRU（get 触摸置 MRU、超限淘汰最旧）。
-  - `neutralizeIncompleteMath(source, openIdx)`：把未闭合 block 的起始 `$$`
-    转义为 `\$\$`，插件视为字面量、渲染原始 latex。
-  - `installMathRendererWrappers(md, hooks, cache)`：包装 `math_block` /
-    `math_inline`，缓存键 `d|latex` / `i|latex`（§21），命中返回缓存 HTML。
-- `markdown.js`：`scanMath` 替换正则检测（fence 感知）；**唯一产生 katex-error
-  的不完整情况是未闭合 `$$`**（已实证：未闭合 `$`/`\(`/`\[` 不产生 math token）
-  → 检测到 `incompleteBlock` 时先 `neutralizeIncompleteMath` 再渲染、计数
-  `onIncompleteMath`、**不缓存**；`installMathPlugin` 时创建 katex 缓存并安装
-  包装器；`clearMarkdownCaches` 同时清 katex 缓存。
-- `perfHooks`：新增 `onMathCacheHit` / `onMathCacheMiss`。
-- `perf-entry.js`：runStream 输出 `math_render_count`、`incomplete_math_render_count`、
-  `math_cache_hit_rate`、`katex_total_ms`、`katex_p95`。
-- `report.mjs`：dashboard 加 KaTeX 区块。
-- `compare.mjs`：噪声判定从"值 <1ms"改为"**绝对差 <1ms**"（覆盖 2.5ms 量级
-  fixture 的 ±30% run 摆动，如 mixed-heavy 3.3 vs 2.5 的 0.8ms 差）。
-- `browser.mjs`：`bundleStale` 纳入 `markdown.js`/`math-cache.js` 传递依赖
-  （否则改 renderer 不触发 perf-bundle 重建，造成陈旧测量）。
-- 修正 scanMath 内联代码判定：反引号**仅当同行有闭合反引号**才进入
-  INLINE_CODE——未闭合 `` ` `` 按字面量（markdown-it 同行为），否则会吞掉
-  后续 ``` 围栏导致围栏内 `$$` 误判（malformed-stream 实测触发）。
-
-### 数据（vs Phase 2）
-- **stream p95 0.7ms → 0.2ms**：流式回放中重复公式命中 KaTeX LRU，剩余几乎全为
-  markdown-it parse。
-- **incomplete_math_render_count = 7**（30-tps 回放中 7 次 flush 有未闭合 `$$`，
-  全部中性化、**未调用 KaTeX**、无 katey-error）。
-- **math_cache_hit_rate = 100%**（warm 稳态；观察指标，§22 不设硬目标）。
-- 单次渲染 math-heavy p95 ~27ms 不变（runSingle 每次清缓存测冷 KaTeX）。
-- 正确性：**8/8 fixtures final-HTML sha256 与 baseline 一致**（含 malformed-stream
-  流式中间态不抛且 final 一致）。
-
-### 验证
-- 16 node 测试（未完成公式断言按 §19.1 更新为"无 katey-error、原始 latex 可见"，
-  新增 incomplete 计数 / 缓存命中 / scanMath+LRU 三组测试）；Python 全绿；
-  check:webgui 同步；端到端懒加载验证通过（含包装器）。
-- compare：0 FAIL / 0 WARN。
-
-### 设计要点
-- **完整公式判定的权威依据**：源码级状态机（§19.1），不是 Plan 阶段的
-  "token 尾部 \n" 启发式（实测被流式末尾 \n 击穿）。
-- 中性化只转义未闭合 block 的**起始** `$$`，完整公式照常渲染；中性化结果
-  **不入缓存**（一旦 block 闭合，下次 flush 渲染真公式）。
-- 缓存包装器在 `.use()` 之后安装，继承插件宏/选项处理，不重实现 KaTeX。
-
----
-
-## 重新评估 Phase 4-6（2026-08-11，数据门控）
-
-按 `prompts/markdown.md` §40/§41 对 Phase 4-6 做**重新度量**，结论全部为
-**不实施**：
-
-### Phase 4（增量解析器）— 不实施
-- 依据：stream p95 **0.2ms**（§40 stop 阈值 8ms 远未触及）、markdown parse
-  只占 update 的极小部分、无 long task。§40 明确"不要立即实现 Incremental
-  Markdown Parser"。parse_amplification 数值仍高（48x/13x）但**绝对时间极小**，
-  优化收益趋近于零、正确性风险最大。
-
-### Phase 5（Web Worker）— 不实施
-- 依据：streaming 期间 **long tasks = 0**、无主线程阻塞。§30 要求"只有
-  Markdown parse 仍导致 Main Thread blocking 才考虑 Worker"。Worker 还会引入
-  postMessage / structured clone / 调度复杂度。
-
-### Phase 6（会话虚拟化）— 不实施
-- 依据（新测量 `npm run perf:conversation`，240/480/960 条消息真实 DOM）：
-  - **滚动帧率极佳**：scroll p95 **0.5ms / 0.1ms / 0.1ms**（预算 16ms）——DOM
-    /layout/paint 不是逐帧瓶颈；
-  - **随规模平缓**：240→960 消息滚动帧率不劣化（0.5→0.1ms），无 §32 所述
-    "100+ 消息后开始掉帧"；
-  - scroll long task **固定 1 个**（首次布局一次性成本，不随消息数增长）。
-- 附带观察：一次性渲染 240-960 条消息约 67-114ms（含 KaTeX），但属一次性
-  成本；真实 SPA 按需渲染 + 消息缓存 + 服务器端列表，不会整体急切渲染。
-
-### 结论
-当前瓶颈已不在 markdown 解析 / 主线程 / 长会话 DOM。Phase 4-6 均无数据支撑，
-维持"Phase 0-3 即当前最优状态"。harness（`--batch` / `--linkify` /
-`--conversation`）已就绪，未来任何一项重新成为瓶颈时可再度量决策。
-
-### 新增工具
-- `perf-entry.js` 新增 `runConversation(messages, {repeat})`：渲染→挂载→滚动
-  分阶段归属 long task，输出 scroll frame 分布 / init/scroll longtask / DOM 节点数。
-- `npm run perf:conversation`：§32 长会话 DOM 基准（240/480/960 条，随规模判定）。
-
----
-
 ## Shuiyuan DeepSearch Workflow 智能体中心化升级
 
 ### 目标
@@ -2416,3 +2181,127 @@ session-only,导致无需工作区的外部写也无法进 chat。
 - 新增测试:accept_edits 不自动批 external_write、full 模式对
   external_write+require_confirm 仍提示;shuiyuan 写工具 safety/requireConfirm
   断言。
+
+---
+
+## Vision 门控:禁止不支持 vision 的模型在对话中新增图片(fix/multimodal 分支)
+
+### 背景
+聊天路径此前没有任何 `capabilities.vision` 门控:默认模型
+`deepseek-v4-flash-260731` 声明 `vision: false`,但新上传的图片仍会被绑定、
+水合并进入发给它的 JSON message;模型返回的生成图片(M3)也被无条件持久化。
+
+### 需求(用户确认)
+1. 切换到不支持多模态的模型时,**已有(历史)图片保留**、允许 API 报错 —— 不剥离。
+2. **禁止不支持的模型新增图片**:输入侧新上传不进 JSON message;输出侧生成图片
+   不持久化、不加入对话。
+3. **给模型反馈错误**:错误说明写入对话文本(模型下一轮输入可见),不额外多调 LLM。
+4. 仅通过模型 settings 的 `capabilities.vision` 判断(与 webgui Settings 对话框
+   Vision 勾选同一来源,经 `PUT /config/models` 热重载)。
+
+### 实现(`agent/runtime/AgentRuntime.py`)
+- 新增 `_visionSupportedFor(session)`(绑定阶段):`session.modelSelection or
+  catalog.defaultSelection` → `catalog.resolve(selection).config.capabilities.vision`;
+  无 catalog 或 resolve 异常时返回 True(宽松)。
+- 新增 `_visionSupported()`(循环内):镜像 tools 门控,读 `currentContext()` 的
+  `capabilities.vision`。
+- 输入侧 `_appendUserMessage`:存在未绑定图片且模型不支持 vision 时,不绑定
+  (`image_ids = []` → 本轮不水合 → JSON message 无图片块),并在用户消息文本追加
+  提示 `[N 张图片附件因当前模型不支持视觉输入,未包含在本次请求中…]`。历史已绑定
+  图片不受影响;附件不删除,换回 vision 模型后自动补绑。
+- 输出侧 `_runLoopBound`(M3 持久化处):模型不支持 vision 时丢弃生成图片(不持久化、
+  不发 ImageEvent),并把提示追加进 assistant 轮次自身文本(`[模型返回了 N 张图片,
+  但当前模型不支持图像输出,已丢弃…]`)——不新增 user 消息,避免破坏 Anthropic
+  连续同角色消息约束。
+
+### 关键取舍
+- 不做 Adapter 层剥离:历史图片必须保留并发送(允许 provider 报错),剥离会违反需求 1。
+- 提示写入助手轮次文本而非独立消息:`AnthropicAdapter` 不合并连续 user 消息,独立
+  插入会在 tool_result 后产生连续 user 消息被 API 拒绝。
+
+### 验证
+- 新增 `tests/test_vision_gate.py`:输入门控(vision:false 不绑定+提示 / vision:true
+  正常绑定)、输出门控(vision:false 不持久化+提示 / vision:true 持久化无提示)、
+  历史图片保留(非 vision 模型仍收到已水合的历史图片块)、helper 边界(无 catalog /
+  resolve 异常 → True)。
+- 全量 pytest 610 passed(602 基线 + 8 新增)。
+- `graphify update .` 已刷新(5470 nodes)。
+
+---
+
+## 非 vision 模型:工具/上传都不得把图片加入对话,报错统一为 tool result(fix/multimodal 分支)
+
+### 背景
+上一轮输入/输出门控已就位,但仍有缺口:模型可**通过工具调用**把图片加入对话
+(全仓库唯一路径 `extract_shuiyuan_images`,read_only、session+chat);输入门控的
+"图片已跳过"提示是追加到用户消息文本,与工具拒绝路径不统一。
+
+### 需求(用户确认)
+1. 非 vision 模型下,**工具路径**添加图片必须被拒绝并返回 ToolResult 错误
+   (仅限非 vision;vision 模型保留提取图片能力)。
+2. 输入门控的**跳过提示统一为 tool result**:不再改写用户消息文本,而是注入合成
+   `tool_use + tool_result` 错误对,与工具拒绝路径统一。
+3. 继续只读 settings 的 `capabilities.vision`。
+
+### 实现
+- `agent/tools/ToolDefinition.py`:新增 `adds_images: bool = False` 构造参数 +
+  `addsImages` property(镜像 `require_confirm` 模式)。
+- `agent/integrations/shuiyuan/ExtractShuiyuanImagesTool.py`:`definition` 加
+  `adds_images=True`。
+- `agent/runtime/AgentRuntime.py`:
+  - `_executeWithApproval`(L1143):取到 tool 后、审批前,若
+    `not _visionSupported() and tool.definition.addsImages` → 返回 ToolResult 错误
+    ("当前模型不支持视觉输入,无法通过该工具把图片加入对话…")。执行前拒绝 → 不产生
+    任何 attachment;错误经循环下一轮喂回模型。
+  - `_appendUserMessage`:非 vision 下跳过图片时,不再改 `user_message` 文本,改为注入
+    合成对:`ToolCallMessage(tool_name="upload_attachment", 合成 call_id)` +
+    `ToolResultMessage(is_error=True, result="N 张图片附件因当前模型不支持视觉输入…")`。
+    wire 安全:user(正文)→ assistant(tool_use) → user(tool_result) 交替合法,
+    与真实工具调用同轮共存无冲突。新增 `from uuid import uuid4`。
+
+### 关键取舍
+- 合成 tool 对而非纯文本:模型以 tool result 形式收到错误,与工具拒绝路径统一;
+  Anthropic/OpenAI 都要求 tool_use/tool_result 配对,合成对满足。
+- 输出侧生成图片丢弃仍用 assistant 文本提示(那是模型输出而非用户上传,不在本次范围)。
+- HTTP 上传失败仍走 webgui flash,不写会话(不在本次范围)。
+
+### 验证
+- `tests/test_vision_gate.py` 扩至 14 个:adds_images 标记默认值 + extract_shuiyuan_images
+  为 True;工具拒绝(非 vision:isError、不执行、无附件)/ 放行(vision:执行+附件)/
+  无 catalog 宽松;输入跳过为合成 tool 对(用户文本不再改写、ToolCallMessage+
+  ToolResultMessage 匹配、isError);Anthropic wire 序列化(角色交替、tool_use/
+  tool_result 配对、错误文本在 result 中)。
+- 全量 pytest 616 passed(610 基线 + 6 新增)。
+- `graphify update .` 已刷新。
+
+---
+
+## 非 vision 模型的系统提示前置约束(fix/multimodal 分支)
+
+### 背景
+已实现图片不进入非 vision 模型的输入/输出/工具路径。本次补充:非 vision 模型应在
+系统提示**最前面**获得一条简短约束,明确告知"看不到图片、用户要求看/描述图片时要
+说明并建议切换多模态模型",避免模型谎称看到了图片。
+
+### 需求(用户确认)
+- 约束加在 system_prompt **最前面**。
+- **由 agent 层处理**,不写入 `config/system_prompt.md`(保持用户可编辑文件不被污染)。
+
+### 实现
+- `agent/context/ContextBuilder.py`:新增模块常量 `VISION_CONSTRAINT`(简短中文约束),
+  存放在 agent 层。`build()` 签名不变。
+- `agent/runtime/AgentRuntime.py`:`_runLoopBound` 在 `_callLLM` 前,若
+  `not self._visionSupported()` 则 `final_messages.insert(0, SystemMessage(VISION_CONSTRAINT))`。
+  - **不改成 build() 参数**:`build()` 被测试中的鸭子类型 mock 直接调用
+    (`build(context, include_skills=True)`),加参数会让 mock 抛 TypeError 导致
+    流式/挂起类测试卡死(实测 test_chat 的 abort 流式测试挂起)。运行期在消息列表
+    头部插入零侵入、且无共享可变状态(跨会话并发安全)。
+  - 插入点在 `boundToolResults` 之后、`_callLLM` 之前:主线与压缩重建路径都汇聚于此,
+    单点覆盖;`compactIfNeeded` 用到的早期消息列表不含约束(压缩无需感知)。
+
+### 验证
+- `tests/test_vision_gate.py`:`SystemPromptVisionConstraintTest` —— 非 vision 模型
+  run 后 mock LLM 收到的首个消息为 `VISION_CONSTRAINT` 的 SystemMessage;vision 模型
+  无该约束。
+- 全量 pytest 618 passed(616 基线 + 2 新增)。
+- `graphify update .` 已刷新。

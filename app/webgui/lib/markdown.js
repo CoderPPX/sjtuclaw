@@ -49,19 +49,11 @@ function highlightCode(sourceValue, languageValue) {
 // no-math users never fetch it. Until it loads, math delimiters render as
 // literal text; the next streaming flush or the whenMathReady re-render shows
 // the real math.
-// Optional benchmark override read once at module load: the perf harness sets
-// window.__MD_BENCH__.linkify before the bundle executes to measure §12 rule
-// trimming. Defaults to production behavior (linkify on).
-const benchOptions =
-  typeof window !== "undefined" && window.__MD_BENCH__ && typeof window.__MD_BENCH__.linkify === "boolean"
-    ? { linkify: window.__MD_BENCH__.linkify }
-    : {};
 const markdown = new MarkdownIt({
   html: false,
   breaks: true,
   linkify: true,
   highlight: highlightCode,
-  ...benchOptions,
 });
 
 const ASSISTANT_CACHE_LIMIT = 160;
@@ -77,14 +69,8 @@ function boundedSource(content, max) {
 }
 
 function renderWithCache(source, cache, limit) {
-  if (cache.has(source)) {
-    if (perfHooks.onCacheHit) perfHooks.onCacheHit();
-    return cache.get(source);
-  }
-  const start = performance.now();
+  if (cache.has(source)) return cache.get(source);
   const html = markdown.render(source);
-  const ms = performance.now() - start;
-  if (perfHooks.onMarkdownRender) perfHooks.onMarkdownRender(source.length, ms, "cache-miss");
   cache.set(source, html);
   if (cache.size > limit) cache.delete(cache.keys().next().value);
   return html;
@@ -104,19 +90,9 @@ export function renderAssistantMarkdown(content, { streaming = false } = {}) {
     // render the literals this frame. Never cached, so the whenMathReady
     // re-render (or the next streaming flush) shows real math.
     void activateMathPlugin();
-    const start = performance.now();
-    const html = markdown.render(source);
-    const ms = performance.now() - start;
-    if (perfHooks.onMarkdownRender) perfHooks.onMarkdownRender(source.length, ms, "cache-miss");
-    return html;
+    return markdown.render(source);
   }
-  if (streaming) {
-    const start = performance.now();
-    const html = markdown.render(source);
-    const ms = performance.now() - start;
-    if (perfHooks.onMarkdownRender) perfHooks.onMarkdownRender(source.length, ms, "stream");
-    return html;
-  }
+  if (streaming) return markdown.render(source);
   return renderWithCache(source, assistantCache, ASSISTANT_CACHE_LIMIT);
 }
 
@@ -183,12 +159,11 @@ function installMathPlugin(mod) {
     output: "htmlAndMathml",
   });
   // Phase 3: wrap the plugin's renderer rules with a bounded LRU cache
-  // (spec §21) and per-call hooks. Installed AFTER .use() so it wraps the
-  // plugin's own math_block/math_inline rules.
+  // (spec §21). Installed AFTER .use() so it wraps the plugin's own
+  // math_block/math_inline rules.
   katexCache = createKatexCache();
-  installMathRendererWrappers(markdown, perfHooks, katexCache);
+  installMathRendererWrappers(markdown, katexCache);
   mathReady = true;
-  if (perfHooks.onMathReady) perfHooks.onMathReady();
   for (const callback of mathReadyCallbacks) callback();
 }
 
@@ -215,8 +190,8 @@ export function activateMathPlugin() {
 
 /**
  * Install the KaTeX plugin from an already-imported module. Node/test path:
- * the browser chunk URL cannot resolve outside the bundle, so tests and the
- * perf harness pass the real @mdit/plugin-katex module directly.
+ * the browser chunk URL cannot resolve outside the bundle, so tests pass the
+ * real @mdit/plugin-katex module directly.
  * @param {{ markdownItKatex: object }} mod
  */
 export function activateMathWithModule(mod) {
@@ -234,43 +209,5 @@ export function activateMathWithModule(mod) {
  * @returns {string}
  */
 function renderNeutralized(source, scan) {
-  if (perfHooks.onIncompleteMath) perfHooks.onIncompleteMath(source);
-  const start = performance.now();
-  const html = markdown.render(neutralizeIncompleteMath(source, scan.blockOpenIdx));
-  const ms = performance.now() - start;
-  if (perfHooks.onMarkdownRender) perfHooks.onMarkdownRender(source.length, ms, "cache-miss");
-  return html;
-}
-
-// ── Performance instrumentation ─────────────────────────────────────
-// Null-by-default hooks let the perf harness (perf/browser/perf-entry.js)
-// measure render counts, parse amplification and KaTeX behavior without any
-// production cost: each call site is a single truthy check.
-/**
- * Perf hooks object. Callbacks default to null (no-op in production).
- * @typedef {object} PerfHooks
- * @property {((sourceLen: number, ms: number, mode: "stream"|"cache-miss") => void)|null} onMarkdownRender
- * @property {(() => void)|null} onCacheHit
- * @property {((latex: string, ms: number, displayMode: boolean) => void)|null} onKatex
- * @property {((latex: string) => void)|null} onIncompleteMath
- * @property {(() => void)|null} onMathReady
- * @property {(() => void)|null} onMathCacheHit
- * @property {(() => void)|null} onMathCacheMiss
- */
-export const perfHooks = {
-  onMarkdownRender: null,
-  onCacheHit: null,
-  onKatex: null,
-  onIncompleteMath: null,
-  onMathReady: null,
-  onMathCacheHit: null,
-  onMathCacheMiss: null,
-};
-
-/**
- * Install perf callbacks (overwrites only the provided keys).
- * @param {Partial<PerfHooks>} hooks
- */
-export function setPerfHooks(hooks) {
-  Object.assign(perfHooks, hooks);
+  return markdown.render(neutralizeIncompleteMath(source, scan.blockOpenIdx));
 }

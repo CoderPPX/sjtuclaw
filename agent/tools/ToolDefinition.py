@@ -36,9 +36,11 @@ class ToolDefinition:
         side_effects: str = "none",
         integration: str = "",
         require_confirm: bool = False,
+        adds_images: bool = False,
     ) -> None:
         self._name = name
         self._require_confirm = require_confirm
+        self._adds_images = adds_images
         self._description = description
         self._parameters = parameters or {
             "type": "object",
@@ -99,6 +101,13 @@ class ToolDefinition:
         """High-consequence external write (posting, submitting homework) that
         should keep prompting for confirmation even in permissive modes."""
         return self._require_confirm
+
+    @property
+    def addsImages(self) -> bool:
+        """This tool adds image attachments into the conversation when it runs
+        (e.g. extract_shuiyuan_images). The runtime rejects such tools for
+        models that do not declare vision support."""
+        return self._adds_images
 
     @property
     def safetyLevel(self) -> str:

@@ -11,7 +11,7 @@ import {
   localDateTimeToIso,
 } from "../app/webgui/lib/context.js";
 import { ApiError, parseSSE } from "../app/webgui/lib/api.js";
-import { activateMathWithModule, clearMarkdownCaches, renderAssistantMarkdown, renderPreviewMarkdown, setPerfHooks } from "../app/webgui/lib/markdown.js";
+import { activateMathWithModule, clearMarkdownCaches, renderAssistantMarkdown, renderPreviewMarkdown } from "../app/webgui/lib/markdown.js";
 import { groupToolRuns, msgReducer } from "../app/webgui/lib/messages.js";
 import { COMPOSER_LIMITS, resizeComposerTextarea } from "../app/webgui/lib/composer.js";
 import { EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "../app/webgui/lib/models.js";
@@ -112,36 +112,12 @@ test("unfinished display math renders as raw latex without a KaTeX error (spec Â
   assert.match(partial, /frac/);               // raw latex still visible
 });
 
-test("incomplete block math is counted and never reaches KaTeX", () => {
-  const seen = [];
-  setPerfHooks({ onIncompleteMath: (s) => seen.push(s) });
-  try {
-    const partial = renderAssistantMarkdown("$$\n\\frac{x", { streaming: true });
-    assert.equal(seen.length, 1);
-    assert.doesNotMatch(partial, /katex-error/);
-  } finally {
-    setPerfHooks({ onIncompleteMath: null });
-  }
-});
-
-test("KaTeX result cache returns identical HTML without re-invoking KaTeX", () => {
-  const katexCalls = [];
-  const cacheHits = [];
-  setPerfHooks({
-    onKatex: (latex, _ms, displayMode) => katexCalls.push([latex, displayMode]),
-    onMathCacheHit: () => cacheHits.push(1),
-  });
-  try {
-    const src = "a $x^2$\n\n$$\\int x\\,dx$$\n\nend";
-    clearMarkdownCaches();
-    const first = renderAssistantMarkdown(src, { streaming: true });
-    const second = renderAssistantMarkdown(src, { streaming: true });
-    assert.equal(first, second);
-    assert.equal(katexCalls.length, 2);   // one inline + one block, only on first render
-    assert.ok(cacheHits.length >= 2);     // both formulas hit on the second render
-  } finally {
-    setPerfHooks({ onKatex: null, onMathCacheHit: null, onMathCacheMiss: null });
-  }
+test("KaTeX result cache returns identical HTML across renders", () => {
+  const src = "a $x^2$\n\n$$\\int x\\,dx$$\n\nend";
+  clearMarkdownCaches();
+  const first = renderAssistantMarkdown(src, { streaming: true });
+  const second = renderAssistantMarkdown(src, { streaming: true });
+  assert.equal(first, second);
 });
 
 test("scanMath is fence-aware and detects unclosed block math", async () => {

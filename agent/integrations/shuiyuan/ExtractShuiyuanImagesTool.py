@@ -93,6 +93,7 @@ class ExtractShuiyuanImagesTool(Tool):
             safety_level=SAFETY_READ_ONLY,
             capabilities={"shuiyuan.read"},
             contexts={"session", "chat"},
+            adds_images=True,
             parameters={
                 "type": "object",
                 "properties": {

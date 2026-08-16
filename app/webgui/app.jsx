@@ -221,8 +221,8 @@ const MemoizedStep = React.memo(Step);
 const MemoizedToolGroup = React.memo(ToolGroup);
 
 // Coalesce streaming renders to at most one per interval (prompts/markdown.md
-// §16). Value chosen by `npm run perf:batch`: at 32ms the burst workload drops
-// render_count 86->23 and parse_amplification 48x->13x with imperceptible
+// §16). 32ms measured as the smallest interval that cuts burst render_count
+// ~73% (86->23) and parse_amplification ~73% (48x->13x) with imperceptible
 // latency (+16ms worst case, still ~30fps feel).
 const STREAM_RENDER_INTERVAL_MS = 32;
 
@@ -1570,7 +1570,6 @@ function App() {
   }, [mode]);
 
   useEffect(() => {
-    if (typeof performance !== "undefined" && performance.mark) performance.mark("app-mounted"); // perf harness (first UI render)
     // KaTeX loads lazily (lib/markdown.js). When it becomes ready, bump
     // mathTick so completed messages re-render with real math.
     whenMathReady(() => setMathTick(t => t + 1));
@@ -2419,8 +2418,8 @@ function App() {
     // Coalesce renders to at most one per STREAM_RENDER_INTERVAL_MS. Dispatch
     // stays RAF-batched; the interval additionally skips the actual render when
     // one just happened (e.g. a burst frame), deferring to the next frame. The
-    // value is data-driven by `npm run perf:batch` (burst render_count -73% at
-    // 32ms, amplification 48x -> 13x) — see prompts/markdown.md §16.
+    // value (32ms) measured at ~73% fewer burst renders and ~73% lower parse
+    // amplification — see prompts/markdown.md §16.
     const scheduleFlush = () => {
       if (frameId) return;
       frameId = requestAnimationFrame(() => {

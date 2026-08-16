@@ -24,6 +24,15 @@ if TYPE_CHECKING:
 SYSTEM_PROMPT_PATH = Path("config/system_prompt.md")
 SOUL_PATH = Path("config/soul.md")
 
+# Prepended (as a leading SystemMessage) to the very front of the context when
+# the active model does not declare vision support. Kept here in the agent
+# layer on purpose — this is runtime capability handling, not part of the
+# user-editable system_prompt.md.
+VISION_CONSTRAINT = (
+    "注意:当前模型不支持视觉输入,对话中的图片不会包含在请求中。"
+    "若用户要求你查看或描述图片,请说明你无法查看,并建议切换到支持多模态的模型。"
+)
+
 # Attachments whose content is inlined into the context (text-like, small).
 _TEXT_MIME = ("text/", "application/json", "application/xml", "application/javascript",
               "application/x-yaml", "application/x-sh")
