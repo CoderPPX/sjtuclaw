@@ -9,7 +9,10 @@ export function useConversationState(currentKey) {
   const [runsByOwner, setRunsByOwner] = useState({});
   const currentRun = runsByOwner[currentKey] || null;
   const currentKeyRef = useRef(currentKey);
-  const streamAbortRef = useRef(null);
+  // A browser can keep multiple owner streams alive while the user switches
+  // contexts. Controllers must therefore be keyed by owner, not by the most
+  // recently started request.
+  const streamAbortControllersRef = useRef(new Map());
 
   useEffect(() => {
     currentKeyRef.current = currentKey;
@@ -40,7 +43,7 @@ export function useConversationState(currentKey) {
     setRunsByOwner,
     currentRun,
     currentKeyRef,
-    streamAbortRef,
+    streamAbortControllersRef,
     setOwnerRun,
     clearOwnerRun,
   };

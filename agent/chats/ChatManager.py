@@ -5,17 +5,23 @@ import sys
 
 from agent.chats.Chat import Chat
 from agent.chats.ChatStore import ChatStore, ChatStoreError
+from agent.conversations.ConversationRepository import ConversationRepository
+from agent.conversations.HistoryCodec import historyToLegacyMessages
+from agent.context.Summary import Summary
+from agent.conversations.Conversation import ConversationRecord
+from agent.conversations.HistoryCodec import historyToLegacyMessages, legacyMessagesToHistory
 
 
 class ChatManager:
     """Creates and manages workspace-free Chat objects."""
 
-    def __init__(self, store: ChatStore | None = None, model_selection_factory=None) -> None:
+    def __init__(self, store: ChatStore | None = None, model_selection_factory=None, repository: ConversationRepository | None = None) -> None:
         self._store = store or ChatStore()
         self._chats: dict[str, Chat] = {}
         self._current_chat_id: str | None = None
         self._cleaners: list = []
         self._model_selection_factory = model_selection_factory
+        self._repository = repository
         self._loadExistingChats()
 
     def registerChatCleaner(self, cleaner) -> None:
@@ -31,6 +37,9 @@ class ChatManager:
                     f"Warning: Failed to load chat {chat_id[:8]}...: {error}",
                     file=sys.stderr,
                 )
+        if self._repository is not None:
+            for record in self._repository.listSync("chat"):
+                self._chats[record.owner_id] = self._chatFromRecord(record)
         if self._chats:
             self._current_chat_id = next(iter(self._chats))
 
@@ -44,7 +53,10 @@ class ChatManager:
         )
         self._chats[chat.chatId] = chat
         self._current_chat_id = chat.chatId
-        self._store.save(chat)
+        if self._repository is not None:
+            self._repository.createSync(self._recordFromChat(chat))
+        else:
+            self._store.save(chat)
         return chat
 
     def updateModelSelection(self, chat_id: str, selection) -> bool:
@@ -60,7 +72,14 @@ class ChatManager:
             candidate.title = title
         if model_selection is not None:
             candidate.modelSelection = model_selection
-        self._store.save(candidate)
+        if self._repository is not None:
+            updated = self._repository.updateSync(
+                self._recordFromChat(candidate),
+                chat.persistedRevision,
+            )
+            candidate.markPersistedRevision(updated.version)
+        else:
+            self._store.save(candidate)
         # Preserve object identity: an active runtime may already hold this
         # Chat even while a harmless title update is persisted.
         chat.__dict__.update(candidate.__dict__)
@@ -71,7 +90,27 @@ class ChatManager:
             try:
                 self._chats[chat_id] = self._store.load(chat_id)
             except ChatStoreError:
-                return None
+                if self._repository is None:
+                    return None
+                record = self._repository.getSync("chat", chat_id)
+                if record is None:
+                    return None
+                chat = Chat(
+                    chat_id=record.owner_id,
+                    title=record.title,
+                    compacted_up_to=record.compacted_up_to,
+                    approval_mode=record.approval_mode,
+                    model_selection=record.model_selection,
+                )
+                chat.conversation._messages = historyToLegacyMessages(record.history)  # noqa: SLF001
+                chat._created_at = record.created_at  # noqa: SLF001
+                chat._updated_at = record.updated_at  # noqa: SLF001
+                if record.summary:
+                    chat._summary = Summary(content=record.summary)  # noqa: SLF001
+                for attachment_id in record.presented_attachment_ids:
+                    chat.markAttachmentPresented(attachment_id)
+                chat.markPersistedRevision(record.version)
+                self._chats[chat_id] = chat
         return self._chats[chat_id]
 
     def switch(self, chat_id: str) -> Chat | None:
@@ -96,7 +135,7 @@ class ChatManager:
         ):
             return False
         chat.title = clean_title
-        self._store.save(chat)
+        self.save(chat_id)
         return True
 
     def renameChat(self, chat_id: str, new_name: str) -> bool:
@@ -106,7 +145,10 @@ class ChatManager:
         if chat_id not in self._chats:
             return False
         del self._chats[chat_id]
-        self._store.delete(chat_id)
+        if self._repository is not None:
+            self._repository.deleteSync("chat", chat_id)
+        else:
+            self._store.delete(chat_id)
         for cleaner in self._cleaners:
             try:
                 cleaner.deleteForSession(chat_id)
@@ -129,7 +171,12 @@ class ChatManager:
         if chat is None:
             return False
         try:
-            self._store.save(chat)
+            if self._repository is not None:
+                record = self._recordFromChat(chat)
+                updated = self._repository.updateSync(record, chat.persistedRevision)
+                chat.markPersistedRevision(updated.version)
+            else:
+                self._store.save(chat)
             return True
         except ChatStoreError:
             return False
@@ -138,8 +185,47 @@ class ChatManager:
         failed: list[str] = []
         for chat in self._chats.values():
             try:
-                self._store.save(chat)
+                self.save(chat.chatId)
             except ChatStoreError as error:
                 failed.append(f"{chat.chatId[:8]}...: {error}")
         if failed:
             print(f"Warning: Failed to save {len(failed)} chat(s)", file=sys.stderr)
+
+    @staticmethod
+    def _recordFromChat(chat: Chat) -> ConversationRecord:
+        return ConversationRecord(
+            owner_type="chat",
+            owner_id=chat.chatId,
+            title=chat.title,
+            approval_mode=chat.approvalMode,
+            model_selection=(
+                chat.modelSelection.model_dump(mode="json")
+                if chat.modelSelection is not None else None
+            ),
+            history=legacyMessagesToHistory(chat.conversation.getMessages()),
+            summary=chat.summary.content if chat.summary else "",
+            compacted_up_to=chat.compactedUpTo,
+            presented_attachment_ids=sorted(chat.presentedAttachmentIds),
+            created_at=chat.createdAt,
+            updated_at=chat.updatedAt,
+            version=chat.persistedRevision,
+        )
+
+    @staticmethod
+    def _chatFromRecord(record: ConversationRecord) -> Chat:
+        chat = Chat(
+            chat_id=record.owner_id,
+            title=record.title,
+            compacted_up_to=record.compacted_up_to,
+            approval_mode=record.approval_mode,
+            model_selection=record.model_selection,
+        )
+        chat.conversation._messages = historyToLegacyMessages(record.history)  # noqa: SLF001
+        chat._created_at = record.created_at  # noqa: SLF001
+        chat._updated_at = record.updated_at  # noqa: SLF001
+        if record.summary:
+            chat._summary = Summary(content=record.summary)  # noqa: SLF001
+        for attachment_id in record.presented_attachment_ids:
+            chat.markAttachmentPresented(attachment_id)
+        chat.markPersistedRevision(record.version)
+        return chat

@@ -3,8 +3,8 @@
     "filesystem": {
       "enabled": false,
       "transport": "stdio",
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/allow"],
+      "command": "python",
+      "args": ["mcp_server.py", "/path/to/allow"],
       "safety": "shell"
     },
     "example-http": {

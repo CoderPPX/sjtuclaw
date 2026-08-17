@@ -16,6 +16,7 @@ from agent.shell.ShellProfiles import (
     isShellAvailable,
     resolveShell,
 )
+from agent.shell.ShellManager import ShellManager, ShellState
 
 __all__ = [
     "CmdShellProfile",
@@ -29,4 +30,6 @@ __all__ = [
     "discoverShells",
     "isShellAvailable",
     "resolveShell",
+    "ShellManager",
+    "ShellState",
 ]

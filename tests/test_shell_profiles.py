@@ -36,7 +36,7 @@ from agent.shell import (  # noqa: E402
     resolveShell,
 )
 from agent.shell.ShellProfiles import _profileFor  # noqa: E402
-from agent.tools.WorkspaceTools import ShellManager  # noqa: E402
+from agent.shell.ShellManager import ShellManager  # noqa: E402
 
 
 class DiscoveryTests(unittest.TestCase):

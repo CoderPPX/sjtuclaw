@@ -1457,7 +1457,7 @@ function App() {
   const currentKey = ownerKey(mode, currentId);
   const {
     messages, dispatchMsg, runsByOwner, setRunsByOwner, currentRun,
-    currentKeyRef, streamAbortRef, setOwnerRun, clearOwnerRun,
+    currentKeyRef, streamAbortControllersRef, setOwnerRun, clearOwnerRun,
   } = useConversationState(currentKey);
   const pendingApproval = currentRun?.pendingApproval || null;
   const pendingAsk = currentRun?.pendingAsk || null;
@@ -2371,7 +2371,8 @@ function App() {
     if (!currentId || (!loading && !streaming && !pendingApproval)) return;
     // Stop updating the browser immediately; the backend abort request below
     // remains responsible for stopping the runtime itself.
-    if (streamAbortRef.current) streamAbortRef.current.abort();
+    const controller = streamAbortControllersRef.current.get(currentKey);
+    if (controller) controller.abort();
     try {
       await fetch(API+"/chat/abort", {
         method:"POST", headers:{"Content-Type":"application/json"},
@@ -2380,7 +2381,7 @@ function App() {
           : {session_id:currentId, context_type:"session"}),
       });
     } catch(e) { /* fire-and-forget; the stream will end on its own */ }
-  }, [currentId, loading, streaming, pendingApproval, mode]);
+  }, [currentId, currentKey, loading, streaming, pendingApproval, mode, streamAbortControllersRef]);
 
   /* ── Streaming send ────────────────────────────────────────────── */
   const send = async (text, skillName) => {
@@ -2411,7 +2412,7 @@ function App() {
     setStagedAttachments([]);
     setOwnerRun(runKey, {status:"streaming", mode:runMode, ownerId:runOwnerId, pendingApproval:null, startedAt:Date.now()});
     const controller = new AbortController();
-    streamAbortRef.current = controller;
+    streamAbortControllersRef.current.set(runKey, controller);
     let queuedText = "";
     let frameId = 0;
     let lastFlushMs = 0;
@@ -2525,7 +2526,9 @@ function App() {
     } finally {
       if (frameId) cancelAnimationFrame(frameId);
       flushTextNow();
-      if (streamAbortRef.current === controller) streamAbortRef.current = null;
+      if (streamAbortControllersRef.current.get(runKey) === controller) {
+        streamAbortControllersRef.current.delete(runKey);
+      }
       clearOwnerRun(runKey);
       if (isViewingRun()) {
         await refreshMessages(runOwnerId, runMode);

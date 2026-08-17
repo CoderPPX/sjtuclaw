@@ -63,7 +63,17 @@ class SessionStore:
         path = self._sessionPath(session.sessionId)
         try:
             with jsonFileLock(path):
+                current_revision = 0
+                if path.exists():
+                    current_revision = int(readJsonFile(path).get("revision", 0))
+                if current_revision != session.persistedRevision:
+                    raise SessionStoreError(
+                        f"Stale session revision for {session.sessionId}: "
+                        f"expected {session.persistedRevision}, current {current_revision}"
+                    )
+                data["revision"] = current_revision + 1
                 atomicWriteJson(path, data)
+                session.markPersistedRevision(current_revision + 1)
         except OSError as e:
             raise SessionStoreError(f"Failed to save session: {e}")
 
@@ -119,6 +129,7 @@ class SessionStore:
                 session._updated_at = datetime.fromisoformat(data["updated_at"])
             except (ValueError, TypeError):
                 pass
+        session.markPersistedRevision(int(data.get("revision", 0)))
 
         # Restore presented attachment ids (once-presented attachments)
         for aid in data.get("presented_attachment_ids", []):

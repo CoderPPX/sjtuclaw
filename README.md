@@ -1,6 +1,6 @@
 # SJTUClaw
 
-SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期记忆、上下文压缩、工具调用、工作区权限、附件、定时任务和 Skills 组织在同一套 Agent Runtime 中，并提供 CLI、Web Gateway、桌宠和飞书入口。
+SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期记忆、上下文压缩、工具调用、工作区权限、附件、定时任务和 Skills 组织在 PydanticAI backend 中，并提供 CLI、Web Gateway、桌宠和飞书入口。
 
 ## 功能概览
 
@@ -22,14 +22,12 @@ SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期�
 
 ## 快速部署
 
-以下步骤适用于 Linux/macOS；Windows PowerShell 将 `source .venv/bin/activate` 替换为 `.venv\Scripts\Activate.ps1`。
+以下步骤将依赖安装到当前 Python 的全局环境；本项目不创建或使用 virtualenv/venv。
 
 ```bash
 git clone <repo-url> sjtuclaw
 cd sjtuclaw
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+python3 -m pip install --break-system-packages -r requirements.txt
 ```
 
 复制并填写运行所需配置（至少包括模型、运行时、文档解析和提示词配置）：
@@ -68,6 +66,8 @@ python -m app.webserver --host 0.0.0.0 --port 8000
 
 ## 启动
 
+Backend 使用单进程 FastAPI + asyncio Agent runs；不要使用多个 Uvicorn worker。不同 Session/Chat 可以并发，同一 owner 串行，同一 Workspace 的 Session run 串行。
+
 CLI：
 
 ```bash
@@ -98,7 +98,7 @@ python -m app.shuiyuan
 
 ## 数据目录
 
-运行数据默认位于 `data/`，包括 sessions、chats、attachments、tasks、approvals、memory 和日志。它们均不应提交到 Git。删除 Session 会清理其附件、审批、Skill 记录和关联定时任务；删除 Chat 会清理其附件、审批和关联定时任务；取消任务则保留任务和执行历史，仅停止未来触发。
+运行数据默认位于 `data/`，包括 `sjtuclaw.db`（Session/Chat/history/run/interactions）、attachments、tasks、approvals、memory 和日志。它们均不应提交到 Git。旧的 `data/sessions/*.json` 与 `data/chats/*.json` 会作为只读来源迁移，不会被启动迁移删除。删除 Session 会清理其附件、审批、Skill 记录和关联定时任务；删除 Chat 会清理其附件、审批和关联定时任务；取消任务则保留任务和执行历史，仅停止未来触发。
 
 ## Web UI 使用
 
@@ -127,7 +127,7 @@ Chat 模式不提供工作区文件读写、shell 或 Skill；Chat 定时任务�
 
 ### 架构演进
 
-详细设计、迁移边界和未来 Integration 接入协议见 [`prompts/architecture.md`](prompts/architecture.md)。核心边界是：Integration 管理外部 API，Tool 声明 capability，Skill 描述方法和依赖，Workflow 管理多阶段任务，CLI/Web/飞书只消费 Runtime 结果。
+详细设计、迁移边界和未来 Integration 接入协议见 [`prompts/architecture.md`](prompts/architecture.md)。PydanticAI backend 的完整迁移执行规范见 [`prompts/pydantic-backend.md`](prompts/pydantic-backend.md)。核心边界是：PydanticAI 管理 Agent loop/provider/tool calling/stream/cancellation，Integration 管理外部 API，Tool 声明 capability，Skill 描述方法和依赖，Workflow 管理多阶段任务，CLI/Web/飞书只消费 Runtime 结果。
 
 DeepSearch 的代码硬约束和验证规则见 [`prompts/shuiyuan-deepsearch-hardening.md`](prompts/shuiyuan-deepsearch-hardening.md)。
 

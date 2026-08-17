@@ -17,7 +17,6 @@ import re
 from html import unescape
 from typing import Any
 
-from agent.providers.LLMClient import LLMClient
 from agent.runtime.Messages import SystemMessage, UserMessage
 
 
@@ -176,7 +175,7 @@ def _jsonFromText(text: str) -> Any:
 
 
 def classifyCanvasLinksWithLLM(
-    llm_client: LLMClient,
+    llm_client: Any,
     *,
     assignment: dict[str, Any],
     candidates: list[dict[str, Any]],

@@ -4,5 +4,11 @@
   "compaction_target_ratio": 0.8,
   "max_tool_result_context_tokens": 8192,
   "max_tool_calls_per_turn": 5,
+  "max_model_requests_per_run": 64,
+  "max_tool_calls_per_run": 64,
+  "max_total_tokens_per_run": 0,
+  "max_concurrent_runs": 16,
+  "model_request_timeout_seconds": 600,
+  "agent_run_timeout_seconds": 3600,
   "shell": "bash"
 }

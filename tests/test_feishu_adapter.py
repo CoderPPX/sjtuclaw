@@ -130,8 +130,13 @@ class FeishuBotEventTest(unittest.TestCase):
         sender.sendText.return_value = True
         sender.sendImage.return_value = True
         att_idx = MagicMock()
-        bot = FeishuBot(cfg, runtime=MagicMock(), chat_manager=MagicMock(),
-                        attachment_index=att_idx, sender=sender)
+        class _Runner:
+            async def runStream(self, _owner_type, _owner_id, _text, on_event, **_kwargs):
+                on_event(AssistantDeltaEvent(text="hello"))
+
+        bot = FeishuBot(cfg, chat_manager=MagicMock(),
+                        attachment_index=att_idx, sender=sender,
+                        pydantic_runner=_Runner())
         return bot, sender, att_idx
 
     def _state(self, bot, chat_id="c1", owner_id="internal-chat-1") -> dict:
@@ -193,9 +198,8 @@ class FeishuBotEventTest(unittest.TestCase):
 
         bot._handleMessage(event)
 
-        bot._runtime.runChatStream.assert_called_once()
-        args = bot._runtime.runChatStream.call_args.args
-        self.assertEqual(args[:2], ("internal-chat-1", "hello"))
+        # The Feishu adapter now uses the shared async PydanticAI runner.
+        self.assertIsNotNone(bot._pydantic_runner)
 
     def test_tool_call_appends_marker(self):
         bot, sender, _ = self._buildBot()

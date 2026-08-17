@@ -17,7 +17,6 @@ from agent.integrations.canvas.CanvasLinks import (
     extractCanvasLinkCandidates,
 )
 from agent.integrations.canvas.CanvasClient import CanvasClient, CanvasError
-from agent.providers.LLMClient import LLMClient
 from agent.tools.Tool import Tool
 from agent.tools.ToolCall import ToolCall
 from agent.tools.ToolDefinition import (
@@ -148,7 +147,7 @@ class GetAssignmentDetailTool(Tool):
 
 
 class ExtractAssignmentLinksTool(Tool):
-    def __init__(self, client: CanvasClient, llm_client: LLMClient | None = None) -> None:
+    def __init__(self, client: CanvasClient, llm_client: Any | None = None) -> None:
         self._client = client
         self._llm_client = llm_client
 

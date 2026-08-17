@@ -1,4 +1,4 @@
-"""Feishu bot: long-connection event listener -> AgentRuntime.runChatStream.
+"""Feishu bot: long-connection event listener -> PydanticAI Chat runner.
 
 Receives Feishu IM messages (text/image) over ``lark.ws.Client`` (no public IP
 needed), maps each conversation to a workspace-free SJTUClaw Chat, feeds the
@@ -10,6 +10,7 @@ multimodal path binds them to the user turn.
 from __future__ import annotations
 
 import json
+import asyncio
 import threading
 import time
 from typing import Any
@@ -18,7 +19,6 @@ import lark_oapi as lark
 from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 
 from agent.attachments.Attachment import SOURCE_WEB_UPLOAD
-from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.StreamEvents import (
     AssistantDeltaEvent,
     AssistantDoneEvent,
@@ -40,16 +40,17 @@ class FeishuBot:
     def __init__(
         self,
         config: FeishuConfig,
-        runtime: AgentRuntime,
         chat_manager: ChatManager,
         attachment_index: Any,
         sender: FeishuSender | None = None,
+        pydantic_runner=None,
+        runtime=None,
     ) -> None:
         self._config: FeishuConfig = config
-        self._runtime: AgentRuntime = runtime
         self._chat_manager: ChatManager = chat_manager
         self._attachment_index = attachment_index
         self._sender: FeishuSender = sender or FeishuSender(config.app_id, config.app_secret)
+        self._pydantic_runner = pydantic_runner
         self._chats = FeishuChatStore()
 
     def run(self) -> None:
@@ -107,7 +108,11 @@ class FeishuBot:
         def on_event(ev: Any) -> None:
             self._onEvent(ev, state)
 
-        self._runtime.runChatStream(chat_id, text, on_event)
+        if self._pydantic_runner is None:
+            raise RuntimeError("PydanticAI runner is required")
+        asyncio.run(self._pydantic_runner.runStream(
+            "chat", chat_id, text, on_event, allow_interactions=False,
+        ))
         self._flush(state, final=True)  # safety net if no AssistantDone fired
 
     def _extractInput(self, msg: Any, content: dict[str, Any], chat_id: str) -> str:

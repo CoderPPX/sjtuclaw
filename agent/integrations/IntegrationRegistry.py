@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
-from agent.tools.ToolRegistry import ToolRegistry
 
 
 @dataclass(frozen=True)
@@ -18,7 +17,7 @@ class IntegrationManifest:
 
     name: str
     capabilities: frozenset[str] = field(default_factory=frozenset)
-    register_tools: Callable[[ToolRegistry], str | None] | None = None
+    register_tools: Callable[[Any], str | None] | None = None
     enabled: Callable[[], bool] | None = None
 
 
@@ -47,7 +46,7 @@ class IntegrationRegistry:
     def listAll(self) -> list[IntegrationManifest]:
         return list(self._manifests.values())
 
-    def activate(self, name: str, tool_registry: ToolRegistry) -> str | None:
+    def activate(self, name: str, tool_registry: Any) -> str | None:
         manifest = self._manifests.get(name)
         if manifest is None:
             raise KeyError(f"Integration not registered: {name}")
@@ -59,7 +58,7 @@ class IntegrationRegistry:
         self._activated.add(name)
         return message
 
-    def activateAll(self, tool_registry: ToolRegistry) -> dict[str, str | None]:
+    def activateAll(self, tool_registry: Any) -> dict[str, str | None]:
         result: dict[str, str | None] = {}
         for manifest in self._manifests.values():
             result[manifest.name] = self.activate(manifest.name, tool_registry)

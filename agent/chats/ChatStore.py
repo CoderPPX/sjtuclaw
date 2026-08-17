@@ -55,7 +55,17 @@ class ChatStore:
         try:
             path = self._chatPath(chat.chatId)
             with jsonFileLock(path):
+                current_revision = 0
+                if path.exists():
+                    current_revision = int(readJsonFile(path).get("revision", 0))
+                if current_revision != chat.persistedRevision:
+                    raise ChatStoreError(
+                        f"Stale chat revision for {chat.chatId}: "
+                        f"expected {chat.persistedRevision}, current {current_revision}"
+                    )
+                data["revision"] = current_revision + 1
                 atomicWriteJson(path, data)
+                chat.markPersistedRevision(current_revision + 1)
         except OSError as error:
             raise ChatStoreError(f"Failed to save chat: {error}") from error
 
@@ -93,6 +103,7 @@ class ChatStore:
             chat._created_at = created_at
         if updated_at is not None:
             chat._updated_at = updated_at
+        chat.markPersistedRevision(int(data.get("revision", 0)))
         for attachment_id in data.get("presented_attachment_ids", []):
             chat.markAttachmentPresented(str(attachment_id))
         return chat

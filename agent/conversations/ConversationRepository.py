@@ -1,0 +1,571 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any, Iterable
+
+from agent.conversations.Conversation import ConversationRecord, ConversationType
+from agent.conversations.HistoryCodec import (
+    historyFromJson,
+    historyToJson,
+    legacyMessagesToHistory,
+)
+from agent.runtime.Messages import BaseMessage
+
+
+class ConversationRepositoryError(RuntimeError):
+    pass
+
+
+class ConversationNotFoundError(ConversationRepositoryError):
+    pass
+
+
+class ConversationConflictError(ConversationRepositoryError):
+    pass
+
+
+class ConversationRepository:
+    """Short-transaction SQLite repository for Session and Chat records."""
+
+    SCHEMA_VERSION = "1"
+
+    def __init__(self, path: Path | str = Path("data/sjtuclaw.db")) -> None:
+        self._path = Path(path)
+
+    def _connect(self) -> sqlite3.Connection:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(self._path), timeout=5.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA busy_timeout=5000")
+        return connection
+
+    async def initialize(self) -> None:
+        await asyncio.to_thread(self._initializeSync)
+
+    def initializeSync(self) -> None:
+        self._initializeSync()
+
+    def _initializeSync(self) -> None:
+        with self._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS schema_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS conversations (
+                    owner_type TEXT NOT NULL CHECK (owner_type IN ('session', 'chat')),
+                    owner_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    workspace_path TEXT,
+                    approval_mode TEXT NOT NULL,
+                    model_selection_json TEXT,
+                    history_json TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    compacted_up_to INTEGER NOT NULL DEFAULT 0,
+                    presented_attachment_ids_json TEXT NOT NULL,
+                    skill_usage_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (owner_type, owner_id),
+                    CHECK (
+                        (owner_type = 'session' AND workspace_path IS NOT NULL) OR
+                        (owner_type = 'chat' AND workspace_path IS NULL)
+                    )
+                );
+                CREATE TABLE IF NOT EXISTS runs (
+                    run_id TEXT PRIMARY KEY,
+                    owner_type TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    input_json TEXT NOT NULL,
+                    usage_json TEXT,
+                    error TEXT NOT NULL DEFAULT '',
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    FOREIGN KEY (owner_type, owner_id)
+                      REFERENCES conversations(owner_type, owner_id)
+                      ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS interactions (
+                    interaction_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('approval', 'ask_user')),
+                    status TEXT NOT NULL,
+                    tool_call_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    resolution_json TEXT,
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT,
+                    FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS runs_owner_idx
+                  ON runs(owner_type, owner_id, started_at);
+                CREATE INDEX IF NOT EXISTS interactions_run_idx
+                  ON interactions(run_id, status);
+                INSERT INTO schema_meta(key, value) VALUES ('version', '1')
+                  ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+                """
+            )
+
+    async def create(self, record: ConversationRecord) -> ConversationRecord:
+        await asyncio.to_thread(self._createSync, record)
+        return record
+
+    def createSync(self, record: ConversationRecord) -> ConversationRecord:
+        self._createSync(record)
+        return record
+
+    def _createSync(self, record: ConversationRecord) -> None:
+        with self._connect() as connection:
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO conversations(
+                      owner_type, owner_id, title, workspace_path,
+                      approval_mode, model_selection_json, history_json,
+                      summary, compacted_up_to, presented_attachment_ids_json,
+                      skill_usage_json, created_at, updated_at, version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    self._parameters(record),
+                )
+            except sqlite3.IntegrityError as error:
+                raise ConversationConflictError(
+                    f"Conversation already exists or violates schema: {error}"
+                ) from error
+
+    async def get(
+        self, owner_type: ConversationType, owner_id: str
+    ) -> ConversationRecord | None:
+        return await asyncio.to_thread(self._getSync, owner_type, owner_id)
+
+    def getSync(
+        self, owner_type: ConversationType, owner_id: str
+    ) -> ConversationRecord | None:
+        return self._getSync(owner_type, owner_id)
+
+    def _getSync(
+        self, owner_type: ConversationType, owner_id: str
+    ) -> ConversationRecord | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM conversations WHERE owner_type=? AND owner_id=?",
+                (owner_type, owner_id),
+            ).fetchone()
+        return self._recordFromRow(row) if row is not None else None
+
+    async def list(
+        self, owner_type: ConversationType | None = None
+    ) -> list[ConversationRecord]:
+        return await asyncio.to_thread(self._listSync, owner_type)
+
+    def listSync(
+        self, owner_type: ConversationType | None = None
+    ) -> list[ConversationRecord]:
+        return self._listSync(owner_type)
+
+    def _listSync(
+        self, owner_type: ConversationType | None
+    ) -> list[ConversationRecord]:
+        with self._connect() as connection:
+            if owner_type is None:
+                rows = connection.execute(
+                    "SELECT * FROM conversations ORDER BY created_at"
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM conversations WHERE owner_type=? ORDER BY created_at",
+                    (owner_type,),
+                ).fetchall()
+        return [self._recordFromRow(row) for row in rows]
+
+    async def update(
+        self,
+        record: ConversationRecord,
+        expected_version: int,
+    ) -> ConversationRecord:
+        next_record = record.model_copy(
+            update={
+                "version": expected_version + 1,
+                "updated_at": datetime.now(timezone.utc),
+            },
+            deep=True,
+        )
+        await asyncio.to_thread(self._updateSync, next_record, expected_version)
+        return next_record
+
+    def updateSync(
+        self,
+        record: ConversationRecord,
+        expected_version: int,
+    ) -> ConversationRecord:
+        next_record = record.model_copy(
+            update={
+                "version": expected_version + 1,
+                "updated_at": datetime.now(timezone.utc),
+            },
+            deep=True,
+        )
+        self._updateSync(next_record, expected_version)
+        return next_record
+
+    def _updateSync(
+        self, record: ConversationRecord, expected_version: int
+    ) -> None:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE conversations SET
+                  title=?, workspace_path=?, approval_mode=?,
+                  model_selection_json=?, history_json=?, summary=?,
+                  compacted_up_to=?, presented_attachment_ids_json=?,
+                  skill_usage_json=?, updated_at=?, version=?
+                WHERE owner_type=? AND owner_id=? AND version=?
+                """,
+                (
+                    record.title,
+                    record.workspace_path,
+                    record.approval_mode,
+                    self._modelJson(record.model_selection),
+                    historyToJson(record.history),
+                    record.summary,
+                    record.compacted_up_to,
+                    json.dumps(record.presented_attachment_ids, ensure_ascii=False),
+                    json.dumps(record.skill_usage, ensure_ascii=False),
+                    record.updated_at.isoformat(),
+                    record.version,
+                    record.owner_type,
+                    record.owner_id,
+                    expected_version,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ConversationConflictError(
+                    f"Stale conversation version for {record.owner_type}:{record.owner_id}"
+                )
+
+    async def delete(self, owner_type: ConversationType, owner_id: str) -> bool:
+        return await asyncio.to_thread(self._deleteSync, owner_type, owner_id)
+
+    def deleteSync(self, owner_type: ConversationType, owner_id: str) -> bool:
+        return self._deleteSync(owner_type, owner_id)
+
+    def _deleteSync(self, owner_type: ConversationType, owner_id: str) -> bool:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM conversations WHERE owner_type=? AND owner_id=?",
+                (owner_type, owner_id),
+            )
+            return cursor.rowcount == 1
+
+    async def startRun(
+        self,
+        run_id: str,
+        owner_type: ConversationType,
+        owner_id: str,
+        source: str,
+        input_data: dict[str, Any],
+    ) -> None:
+        await asyncio.to_thread(
+            self._startRunSync,
+            run_id,
+            owner_type,
+            owner_id,
+            source,
+            input_data,
+        )
+
+    def _startRunSync(
+        self,
+        run_id: str,
+        owner_type: ConversationType,
+        owner_id: str,
+        source: str,
+        input_data: dict[str, Any],
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO runs(
+                  run_id, owner_type, owner_id, source, status,
+                  input_json, started_at
+                ) VALUES (?, ?, ?, ?, 'running', ?, ?)
+                """,
+                (
+                    run_id,
+                    owner_type,
+                    owner_id,
+                    source,
+                    json.dumps(input_data, ensure_ascii=False),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    async def finishRun(
+        self,
+        run_id: str,
+        status: str,
+        *,
+        error: str = "",
+        usage: dict[str, Any] | None = None,
+    ) -> None:
+        await asyncio.to_thread(
+            self._finishRunSync, run_id, status, error, usage
+        )
+
+    def _finishRunSync(
+        self,
+        run_id: str,
+        status: str,
+        error: str,
+        usage: dict[str, Any] | None,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE runs SET status=?, error=?, usage_json=?, finished_at=?
+                WHERE run_id=?
+                """,
+                (
+                    status,
+                    error,
+                    json.dumps(usage, ensure_ascii=False) if usage is not None else None,
+                    datetime.now(timezone.utc).isoformat(),
+                    run_id,
+                ),
+            )
+
+    async def createInteraction(
+        self,
+        interaction_id: str,
+        run_id: str,
+        kind: str,
+        tool_call_id: str,
+        payload: dict[str, Any],
+    ) -> None:
+        await asyncio.to_thread(
+            self._createInteractionSync,
+            interaction_id,
+            run_id,
+            kind,
+            tool_call_id,
+            payload,
+        )
+
+    def _createInteractionSync(
+        self,
+        interaction_id: str,
+        run_id: str,
+        kind: str,
+        tool_call_id: str,
+        payload: dict[str, Any],
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO interactions(
+                  interaction_id, run_id, kind, status, tool_call_id,
+                  payload_json, created_at
+                ) VALUES (?, ?, ?, 'pending', ?, ?, ?)
+                """,
+                (
+                    interaction_id,
+                    run_id,
+                    kind,
+                    tool_call_id,
+                    json.dumps(payload, ensure_ascii=False),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    async def resolveInteraction(
+        self,
+        interaction_id: str,
+        status: str,
+        resolution: dict[str, Any] | None = None,
+    ) -> None:
+        await asyncio.to_thread(
+            self._resolveInteractionSync,
+            interaction_id,
+            status,
+            resolution,
+        )
+
+    def _resolveInteractionSync(
+        self,
+        interaction_id: str,
+        status: str,
+        resolution: dict[str, Any] | None,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE interactions SET status=?, resolution_json=?, resolved_at=?
+                WHERE interaction_id=?
+                """,
+                (
+                    status,
+                    json.dumps(resolution, ensure_ascii=False) if resolution is not None else None,
+                    datetime.now(timezone.utc).isoformat(),
+                    interaction_id,
+                ),
+            )
+
+    def abandonRunningSync(self) -> int:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE runs SET status='abandoned', finished_at=? WHERE status='running'",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+            connection.execute(
+                "UPDATE interactions SET status='abandoned', resolved_at=? WHERE status='pending'",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+            return cursor.rowcount
+
+    async def migrateLegacyFile(
+        self,
+        path: Path,
+        owner_type: ConversationType,
+    ) -> ConversationRecord | None:
+        """Import one old Session/Chat JSON without modifying the source file."""
+        return await asyncio.to_thread(
+            self._migrateLegacyFileSync, path, owner_type
+        )
+
+    def migrateLegacyTreeSync(
+        self,
+        sessions_root: Path | None = None,
+        chats_root: Path | None = None,
+    ) -> tuple[int, int]:
+        """Import existing JSON files without modifying or deleting them."""
+        self._initializeSync()
+        imported = 0
+        skipped = 0
+        roots = (
+            ("session", sessions_root),
+            ("chat", chats_root),
+        )
+        for owner_type, root in roots:
+            if root is None or not root.is_dir():
+                continue
+            for path in sorted(root.glob("*.json")):
+                try:
+                    owner_id = self._legacyOwnerId(path, owner_type)
+                    if self._getSync(owner_type, owner_id) is not None:
+                        skipped += 1
+                        continue
+                    record = self._migrateLegacyFileSync(path, owner_type)
+                    if record is None:
+                        skipped += 1
+                        continue
+                    self._createSync(record)
+                    imported += 1
+                except ConversationConflictError:
+                    skipped += 1
+                except ConversationRepositoryError:
+                    skipped += 1
+        return imported, skipped
+
+    @staticmethod
+    def _legacyOwnerId(path: Path, owner_type: ConversationType) -> str:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        key = "session_id" if owner_type == "session" else "chat_id"
+        return str(raw[key])
+
+    def _migrateLegacyFileSync(
+        self, path: Path, owner_type: ConversationType
+    ) -> ConversationRecord | None:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            old_messages = [BaseMessage.fromDict(item) for item in raw.get("messages", [])]
+            workspace = raw.get("workspace_path") if owner_type == "session" else None
+            if owner_type == "session" and not workspace:
+                return None
+            model_selection = raw.get("model_selection")
+            summary_data = raw.get("summary") or {}
+            created = self._parseDate(raw.get("created_at"))
+            updated = self._parseDate(raw.get("updated_at"))
+            return ConversationRecord(
+                owner_type=owner_type,
+                owner_id=str(raw["session_id"] if owner_type == "session" else raw["chat_id"]),
+                title=str(raw.get("title") or ("New Session" if owner_type == "session" else "New Chat")),
+                workspace_path=workspace,
+                approval_mode=str(raw.get("approval_mode", "ask")),
+                model_selection=model_selection,
+                history=legacyMessagesToHistory(old_messages),
+                summary=str(summary_data.get("content", "")),
+                compacted_up_to=int(raw.get("compacted_up_to", 0)),
+                presented_attachment_ids=[str(value) for value in raw.get("presented_attachment_ids", [])],
+                skill_usage=[value for value in raw.get("skill_usage", []) if isinstance(value, dict)],
+                created_at=created or datetime.now(timezone.utc),
+                updated_at=updated or datetime.now(timezone.utc),
+            )
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise ConversationRepositoryError(
+                f"Failed to migrate legacy conversation {path}: {error}"
+            ) from error
+
+    @staticmethod
+    def _parseDate(value: Any) -> datetime | None:
+        if not isinstance(value, str):
+            return None
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _modelJson(value: dict[str, Any] | None) -> str | None:
+        return json.dumps(value, ensure_ascii=False) if value is not None else None
+
+    @classmethod
+    def _parameters(cls, record: ConversationRecord) -> tuple[Any, ...]:
+        return (
+            record.owner_type,
+            record.owner_id,
+            record.title,
+            record.workspace_path,
+            record.approval_mode,
+            cls._modelJson(record.model_selection),
+            historyToJson(record.history),
+            record.summary,
+            record.compacted_up_to,
+            json.dumps(record.presented_attachment_ids, ensure_ascii=False),
+            json.dumps(record.skill_usage, ensure_ascii=False),
+            record.created_at.isoformat(),
+            record.updated_at.isoformat(),
+            record.version,
+        )
+
+    @classmethod
+    def _recordFromRow(cls, row: sqlite3.Row) -> ConversationRecord:
+        return ConversationRecord(
+            owner_type=row["owner_type"],
+            owner_id=row["owner_id"],
+            title=row["title"],
+            workspace_path=row["workspace_path"],
+            approval_mode=row["approval_mode"],
+            model_selection=(
+                json.loads(row["model_selection_json"])
+                if row["model_selection_json"]
+                else None
+            ),
+            history=historyFromJson(row["history_json"]),
+            summary=row["summary"],
+            compacted_up_to=row["compacted_up_to"],
+            presented_attachment_ids=json.loads(row["presented_attachment_ids_json"]),
+            skill_usage=json.loads(row["skill_usage_json"]),
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+            version=row["version"],
+        )

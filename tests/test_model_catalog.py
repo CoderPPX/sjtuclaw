@@ -2,15 +2,11 @@ from __future__ import annotations
 
 import json
 import threading
-from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
-from agent.providers.LLMClient import LLMClient, LLMError
-from agent.providers.ModelCatalog import CatalogLLMClient, ModelCatalog, ModelCatalogError
-from agent.providers.ModelConfig import LLMRequestOptions, ModelConfig, ReasoningConfig
+from agent.providers.ModelCatalog import ModelCatalog, ModelCatalogError
 
 
 def _config() -> dict:
@@ -55,11 +51,16 @@ class ModelCatalogTest(unittest.TestCase):
         self.assertEqual(context.config.model, "model-a")
         self.assertNotIn("api_key", json.dumps(catalog.catalogDict()))
 
+    def test_resolve_is_configuration_only_and_never_creates_custom_client(self) -> None:
+        temp, catalog = self._catalog(); self.addCleanup(temp.cleanup)
+        context = catalog.resolve()
+        self.assertFalse(hasattr(context, "client"))
+
     def test_effort_is_conversation_state_for_non_reasoning_model(self) -> None:
         temp, catalog = self._catalog(); self.addCleanup(temp.cleanup)
         context = catalog.resolve({"provider_id": "provider-b", "model_name": "model-b", "effort": "high"})
         self.assertEqual(context.selection.effort, "high")
-        self.assertEqual(context.client._reasoningParams(context.options), {})
+        self.assertEqual(context.config.reasoning.wire_format, "none")
 
     def test_legacy_models_are_grouped_by_connection(self) -> None:
         legacy = {"default": "one", "models": {
@@ -109,58 +110,6 @@ class ModelCatalogTest(unittest.TestCase):
         second = threading.Thread(target=worker, args=({"provider_id":"provider-b", "model_name":"model-b", "effort":"xhigh"},))
         first.start(); second.start(); first.join(3); second.join(3)
         self.assertCountEqual(seen, [("provider-a", "provider-a"), ("provider-b", "provider-b")])
-
-
-class CatalogLLMClientTest(unittest.TestCase):
-    @staticmethod
-    def _catalog(data: dict | None = None):
-        temp = TemporaryDirectory()
-        path = Path(temp.name) / "models.json"
-        path.write_text(json.dumps(data or _config()), encoding="utf-8")
-        return temp, ModelCatalog(path)
-
-    def test_chat_dict_delegates_to_request_local_client(self) -> None:
-        temp, catalog = self._catalog(); self.addCleanup(temp.cleanup)
-        recorded: list[list[dict]] = []
-
-        class _StubClient:
-            def chatDict(self, messages):
-                recorded.append(messages)
-                return "stub-answer"
-
-        facade = CatalogLLMClient(catalog)
-        messages = [{"role": "user", "content": "hi"}, {"role": "system", "content": "sys"}]
-        # Whatever the catalog resolves to, chatDict must forward verbatim to the
-        # request-local client behind currentContext and return its answer.
-        with patch.object(catalog, "currentContext", return_value=SimpleNamespace(client=_StubClient())):
-            answer = facade.chatDict(messages)
-
-        self.assertEqual(answer, "stub-answer")
-        self.assertEqual(recorded, [messages])
-
-
-class ReasoningPolicyTest(unittest.TestCase):
-    @staticmethod
-    def _client(provider_type: str, reasoning: ReasoningConfig) -> LLMClient:
-        client = object.__new__(LLMClient)
-        client._config = ModelConfig(type=provider_type, base_url="https://example.invalid", api_key="test", model="model", reasoning=reasoning)
-        return client
-
-    def test_openai_reasoning_effort_is_top_level(self) -> None:
-        client = self._client("openai", ReasoningConfig(wire_format="reasoning_effort"))
-        self.assertEqual(client._reasoningParams(LLMRequestOptions(effort="high")), {"reasoning_effort": "high"})
-
-    def test_nonstandard_formats_use_extra_body(self) -> None:
-        client = self._client("openai", ReasoningConfig(wire_format="openrouter_reasoning"))
-        self.assertEqual(client._reasoningParams(LLMRequestOptions(effort="low")), {"extra_body": {"reasoning": {"effort": "low"}}})
-
-    def test_anthropic_thinking_uses_budget(self) -> None:
-        client = self._client("anthropic", ReasoningConfig(wire_format="anthropic_thinking", budgets={"low":2048,"medium":8192,"high":16384,"xhigh":24576}))
-        self.assertEqual(client._reasoningParams(LLMRequestOptions(effort="low")), {"thinking": {"type": "enabled", "budget_tokens": 2048}})
-
-    def test_disabled_reasoning_ignores_conversation_effort(self) -> None:
-        client = self._client("openai", ReasoningConfig())
-        self.assertEqual(client._reasoningParams(LLMRequestOptions(effort="high")), {})
 
 
 if __name__ == "__main__":

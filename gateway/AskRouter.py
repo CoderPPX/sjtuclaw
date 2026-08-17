@@ -22,12 +22,25 @@ class AnswerPayload(BaseModel):
     answer: str
 
 
-def createAskRouter(ask_manager: AskManager) -> APIRouter:
+def createAskRouter(ask_manager: AskManager, interaction_broker=None) -> APIRouter:
     router = APIRouter(prefix="/asks", tags=["asks"])
 
     @router.get("")
     async def listAsks() -> list[dict[str, Any]]:
-        return [ask.toDict() for ask in ask_manager.listPending()]
+        result = [ask.toDict() for ask in ask_manager.listPending()]
+        if interaction_broker is not None:
+            for interaction in await interaction_broker.pending():
+                if interaction.kind == "ask_user":
+                    result.append({
+                        "ask_id": interaction.interaction_id,
+                        "session_id": interaction.run_id,
+                        "tool_call_id": interaction.tool_call_id,
+                        "question": interaction.payload.get("question", ""),
+                        "options": interaction.payload.get("options", []),
+                        "allow_chat": interaction.payload.get("allow_chat", True),
+                        "status": "pending",
+                    })
+        return result
 
     @router.get("/{ask_id}")
     async def getAsk(ask_id: str) -> dict[str, Any]:
@@ -43,6 +56,14 @@ def createAskRouter(ask_manager: AskManager) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         if ask is None:
+            if interaction_broker is not None and await interaction_broker.resolve(
+                ask_id, payload.answer
+            ):
+                return {
+                    "ask_id": ask_id,
+                    "status": "answered",
+                    "answer": payload.answer,
+                }
             raise HTTPException(status_code=404, detail="Ask not found")
         return ask.toDict()
 

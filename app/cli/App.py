@@ -2,7 +2,8 @@
 
 Architecture is Runtime-first: this app only renders Runtime state, forwards
 user input to Runtime APIs, and reacts to Runtime events. No business logic
-lives here. Chat runs via AgentRuntime.runStream in a worker thread; slash
+lives here. Chat runs via the async PydanticAI ConversationRunner in a worker
+thread; slash
 commands via the Runtime CommandRegistry; approvals via ApprovalManager
 (interactive=False, so approvals arrive as events the TUI renders).
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import asyncio
 from time import monotonic
 from typing import Any
 
@@ -489,7 +491,8 @@ class SjtuclawApp(App):
         self.workspace = workspace
         self.default_session_name = default_session_name
         b = runtime_bundle
-        self.runtime = b["runtime"]
+        self.pydantic_runner = b["pydantic_runner"]
+        self.interaction_broker = b.get("interaction_broker")
         self.session_manager = b["session_manager"]
         self.approval_manager = b["approval_manager"]
         self.ask_manager = b.get("ask_manager")
@@ -612,9 +615,10 @@ class SjtuclawApp(App):
     @work(thread=True, exclusive=True)
     def _runChat(self, message: str, skill_name: str | None = None) -> None:
         try:
-            self.runtime.runStream(
-                self.session_id, message, self._onEvent, skill_name=skill_name,
-            )
+            asyncio.run(self.pydantic_runner.runStream(
+                "session", self.session_id, message, self._onEvent,
+                skill_name=skill_name,
+            ))
         except Exception as e:
             self.post_message(ChatErrorMsg(detail=str(e)))
         finally:
@@ -679,7 +683,13 @@ class SjtuclawApp(App):
         ))
 
     def _resolveApproval(self, approval_id: str, approved: bool, tool_name: str) -> None:
-        if approved:
+        if self.interaction_broker is not None and self.interaction_broker.resolveFromThread(
+            approval_id, {"approved": approved}
+        ):
+            self.conversation.add_system(
+                f"{'✓ approved' if approved else '✗ rejected'} {tool_name}"
+            )
+        elif approved:
             self.approval_manager.approve(approval_id)
             self.conversation.add_system(f"✓ approved {tool_name}")
         else:
@@ -687,6 +697,11 @@ class SjtuclawApp(App):
             self.conversation.add_system(f"✗ rejected {tool_name}")
 
     def _resolveAsk(self, ask_id: str, answer: str) -> None:
+        if self.interaction_broker is not None and self.interaction_broker.resolveFromThread(
+            ask_id, answer
+        ):
+            self.conversation.add_system(f"→ answered: {answer[:80]}")
+            return
         if self.ask_manager is None:
             return
         try:
@@ -920,7 +935,7 @@ class SjtuclawApp(App):
 
         self._abort_requested = True
         self._last_ctrl_c_at = now
-        self.runtime.abort(self.session_id)
+        self.pydantic_runner.abort("session", self.session_id)
         self._status = "aborting"
         self._refreshStatus()
         self.conversation.add_system(

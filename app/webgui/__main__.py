@@ -5,7 +5,7 @@ the WebGUI in a PyQt6 QWebEngineView. Before starting, it checks whether
 port 8000 is already in use; if so, it warns the user via a Qt dialog and
 exits (so two desktop instances never fight over the same port).
 
-The desktop app reuses the same shared Runtime (AgentRuntime,
+The desktop app reuses the same shared Runtime (PydanticAI runner,
 SessionManager, tools, skills, scheduler, ...) as the WebServer - it
 implements no business logic of its own.
 """
@@ -59,7 +59,6 @@ from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QCloseEvent, QColor, QPalette
 
-from agent.runtime.AgentRuntime import AgentRuntime
 from agent.sessions.SessionManager import SessionManager
 
 HOST = "127.0.0.1"
@@ -97,10 +96,10 @@ def waitForServer(host: str, port: int, timeout: float = 10.0) -> bool:
     return False
 
 
-def serveWebServer(agent_runtime: AgentRuntime, session_manager: SessionManager) -> None:
+def serveWebServer(session_manager: SessionManager) -> None:
     """Build the shared WebServer app and run uvicorn (blocking; call in a thread)."""
     from app.webserver.Server import createWebServerApp
-    app = createWebServerApp(session_manager, agent_runtime, dev=False)
+    app = createWebServerApp(session_manager, None, dev=False)
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
 
 
@@ -157,7 +156,7 @@ def main() -> None:
 
     # 2. Build the shared Runtime. Config/init errors surface as a dialog
     #    instead of a raw traceback.
-    from app.runtime import buildRuntime, getRuntime, getSessionManager
+    from app.runtime import buildRuntime, getSessionManager
     try:
         buildRuntime()
     except Exception as exc:
@@ -168,13 +167,12 @@ def main() -> None:
         )
         sys.exit(1)
 
-    agent_runtime: AgentRuntime = getRuntime()
     session_manager: SessionManager = getSessionManager()
 
     # 3. Start the WebServer in a background daemon thread.
     server_thread: threading.Thread = threading.Thread(
         target=serveWebServer,
-        args=(agent_runtime, session_manager),
+        args=(session_manager,),
         daemon=True,
     )
     server_thread.start()

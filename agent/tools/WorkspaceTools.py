@@ -14,8 +14,10 @@ Implements the Step 8 tool set (README §8.1-§8.3):
 from __future__ import annotations
 
 import fnmatch
+import asyncio
 import os
 import re
+import signal
 import shutil
 import subprocess
 from datetime import datetime
@@ -705,6 +707,78 @@ class ShellManager:
         except OSError:
             new_cwd = state.cwd
         self._profile.finalizeEnv(state.env_file)
+        return stdout, stderr, exit_code, new_cwd, timed_out
+
+    async def runCommandAsync(
+        self, state: ShellState, command: str, timeout: int
+    ) -> tuple[str, str, int, Path, bool]:
+        """Cancellation-aware subprocess variant for the PydanticAI tools."""
+        shell_dir = state.env_file.parent
+        wrapper_path = shell_dir / f"wrapper{self._profile.wrapperSuffix}"
+        script = self._profile.buildWrapper(command, state.env_file, state.cwd_file)
+        await asyncio.to_thread(wrapper_path.write_text, script, encoding="utf-8")
+
+        argv = self._profile.invocation(wrapper_path)
+        kwargs = {
+            "cwd": str(state.cwd),
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+        }
+        if os.name != "nt":
+            kwargs["start_new_session"] = True
+        process = await asyncio.create_subprocess_exec(*argv, **kwargs)
+        timed_out = False
+
+        async def stop_process() -> None:
+            if process.returncode is not None:
+                return
+            try:
+                if os.name != "nt":
+                    os.killpg(process.pid, signal.SIGTERM)
+                else:
+                    process.terminate()
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                await asyncio.wait_for(process.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                try:
+                    if os.name != "nt":
+                        os.killpg(process.pid, signal.SIGKILL)
+                    else:
+                        process.kill()
+                except (ProcessLookupError, PermissionError):
+                    pass
+                await process.wait()
+
+        try:
+            raw_out, raw_err = await asyncio.wait_for(
+                process.communicate(), timeout=timeout
+            )
+            stdout = raw_out.decode("utf-8", "replace") if isinstance(raw_out, bytes) else (raw_out or "")
+            stderr = raw_err.decode("utf-8", "replace") if isinstance(raw_err, bytes) else (raw_err or "")
+            exit_code = process.returncode
+        except asyncio.TimeoutError:
+            timed_out = True
+            await stop_process()
+            stdout = ""
+            stderr = ""
+            exit_code = -1
+        except asyncio.CancelledError:
+            await stop_process()
+            raise
+
+        try:
+            new_cwd = Path(self._profile.parseCwd(
+                await asyncio.to_thread(
+                    state.cwd_file.read_text,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+            ))
+        except OSError:
+            new_cwd = state.cwd
+        await asyncio.to_thread(self._profile.finalizeEnv, state.env_file)
         return stdout, stderr, exit_code, new_cwd, timed_out
 
 

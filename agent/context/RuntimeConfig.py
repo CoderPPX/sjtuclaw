@@ -93,6 +93,43 @@ class RuntimeConfig:
                 )
         self._shell = shell
 
+        self._max_model_requests_per_run = self._positiveInt(
+            data.get("max_model_requests_per_run", 64),
+            "max_model_requests_per_run",
+        )
+        self._max_tool_calls_per_run = self._positiveInt(
+            data.get("max_tool_calls_per_run", 64),
+            "max_tool_calls_per_run",
+        )
+        self._max_total_tokens_per_run = self._nonNegativeInt(
+            data.get("max_total_tokens_per_run", 0),
+            "max_total_tokens_per_run",
+        )
+        self._max_concurrent_runs = self._positiveInt(
+            data.get("max_concurrent_runs", 16),
+            "max_concurrent_runs",
+        )
+        self._model_request_timeout_seconds = self._positiveInt(
+            data.get("model_request_timeout_seconds", 600),
+            "model_request_timeout_seconds",
+        )
+        self._agent_run_timeout_seconds = self._positiveInt(
+            data.get("agent_run_timeout_seconds", 3600),
+            "agent_run_timeout_seconds",
+        )
+
+    @staticmethod
+    def _positiveInt(value, name: str) -> int:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise RuntimeConfigError(f"'{name}' must be a positive integer")
+        return value
+
+    @staticmethod
+    def _nonNegativeInt(value, name: str) -> int:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise RuntimeConfigError(f"'{name}' must be a non-negative integer")
+        return value
+
     def reload(self) -> None:
         """Re-read config/runtime.json from disk (used by Settings)."""
         self.__init__()
@@ -131,3 +168,27 @@ class RuntimeConfig:
         When set, the named shell was verified installed at load time.
         """
         return self._shell
+
+    @property
+    def maxModelRequestsPerRun(self) -> int:
+        return self._max_model_requests_per_run
+
+    @property
+    def maxToolCallsPerRun(self) -> int:
+        return self._max_tool_calls_per_run
+
+    @property
+    def maxTotalTokensPerRun(self) -> int:
+        return self._max_total_tokens_per_run
+
+    @property
+    def maxConcurrentRuns(self) -> int:
+        return self._max_concurrent_runs
+
+    @property
+    def modelRequestTimeoutSeconds(self) -> int:
+        return self._model_request_timeout_seconds
+
+    @property
+    def agentRunTimeoutSeconds(self) -> int:
+        return self._agent_run_timeout_seconds

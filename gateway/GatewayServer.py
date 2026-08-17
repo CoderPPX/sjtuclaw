@@ -1,22 +1,20 @@
 """SJTUClaw Gateway Server — FastAPI-based HTTP entry point.
 
 All external access (CLI, GUI, Web) goes through this gateway.
-The gateway only calls AgentRuntime.run() — it never touches LLM,
-Memory, Tool, Compaction, or Context directly.
+The gateway only calls the PydanticAI ConversationRunner — it never touches
+provider, tool, compaction, or context internals directly.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import threading
-from typing import Any, Iterator
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.responses import StreamingResponse
 
-from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.StreamEvents import (
     ApprovalAutoApprovedEvent, ApprovalRequiredEvent, AskUserRequiredEvent,
     AssistantDeltaEvent, AssistantDoneEvent, ImageEvent, StatusEvent,
@@ -102,7 +100,7 @@ def _serializeEvent(ev: Any) -> dict[str, Any]:
 
 def createGatewayApp(
     session_manager: SessionManager,
-    agent_runtime: AgentRuntime,
+    agent_runtime: Any,
     attachment_store: AttachmentStore | None = None,
     attachment_index: AttachmentIndex | None = None,
     context_builder: Any = None,
@@ -122,6 +120,9 @@ def createGatewayApp(
     workflow_registry: WorkflowRegistry | None = None,
     workflow_run_store: RunStore | None = None,
     model_catalog: Any = None,
+    pydantic_runner: Any = None,
+    interaction_broker: Any = None,
+    conversation_repository: Any = None,
 ) -> FastAPI:
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
 
@@ -146,28 +147,50 @@ def createGatewayApp(
 
     @app.post("/chat/abort")
     async def abortChat(req: ChatAbortRequest) -> dict[str, Any]:
-        """Signal the agent loop for *session_id* to abort cooperatively.
-
-        Does NOT kill threads — it sets a threading.Event that the loop
-        checks at every safe point (before tool execution, between LLM
-        turns, during approval wait).  The streaming /chat/stream request
-        for this session will return shortly after, with any remaining
-        tool calls marked as aborted."""
-        agent_runtime.abort(req.ownerId)
+        """Cancel the active owner run through its PydanticAI token."""
+        if pydantic_runner is None:
+            raise HTTPException(status_code=503, detail="PydanticAI runner is not configured")
+        pydantic_runner.abort(req.context_type, req.ownerId)
         return {"ok": True}
 
     # Non-streaming chat (backward compatible)
     @app.post("/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:
         try:
-            if req.context_type == "chat":
-                if chat_manager is None:
-                    raise RuntimeError("Chat manager is not configured")
-                reply = agent_runtime.runChat(req.ownerId, req.message)
-            else:
-                reply = agent_runtime.run(
-                    req.ownerId, req.message, skill_name=req.skill
-                )
+            if pydantic_runner is None:
+                raise RuntimeError("PydanticAI runner is not configured")
+            reply = await pydantic_runner.runStream(
+                req.context_type,
+                req.ownerId,
+                req.message,
+                skill_name=req.skill,
+                allowed_tool_names=(
+                    None
+                    if req.context_type == "session"
+                    else frozenset({
+                        "read_attachment",
+                        "ask_user",
+                        "search_shuiyuan",
+                        "check_shuiyuan_replies",
+                        "read_shuiyuan_topic",
+                        "get_shuiyuan_user",
+                        "like_shuiyuan_post",
+                        "react_shuiyuan_post",
+                        "create_shuiyuan_topic",
+                        "reply_shuiyuan",
+                        "read_shuiyuan_posts",
+                        "canvas_list_courses",
+                        "canvas_list_assignments",
+                        "canvas_get_assignment_detail",
+                        "canvas_extract_assignment_links",
+                        "canvas_list_announcements",
+                        "canvas_list_quizzes",
+                        "canvas_get_todo",
+                        "canvas_list_files",
+                        "canvas_get_course_updates",
+                    })
+                ),
+            )
             return ChatResponse(
                 assistant_message=reply,
                 session_id=req.ownerId if req.context_type == "session" else "",
@@ -185,53 +208,78 @@ def createGatewayApp(
     # Streaming chat — SSE (Server-Sent Events) token-by-token
     @app.post("/chat/stream")
     async def chatStream(req: ChatRequest) -> StreamingResponse:
-        async def generate() -> Iterator[bytes]:
-            queue: asyncio.Queue = asyncio.Queue()
-            loop = asyncio.get_running_loop()
+        if pydantic_runner is None:
+            raise HTTPException(status_code=503, detail="PydanticAI runner is not configured")
 
-            def onEvent(ev: Any) -> None:
-                try:
-                    loop.call_soon_threadsafe(queue.put_nowait, ev)
-                except Exception:
-                    pass
-
-            def runInThread() -> None:
-                try:
-                    if req.context_type == "chat":
-                        if chat_manager is None:
-                            raise RuntimeError("Chat manager is not configured")
-                        agent_runtime.runChatStream(
-                            req.ownerId, req.message, onEvent
-                        )
-                    else:
-                        agent_runtime.runStream(
-                            req.ownerId,
-                            req.message,
-                            onEvent,
-                            skill_name=req.skill,
-                        )
-                except Exception as exc:
-                    loop.call_soon_threadsafe(
-                        queue.put_nowait, {"error": str(exc)}
+        async def generatePydantic():
+                queue: asyncio.Queue = asyncio.Queue()
+                task = asyncio.create_task(
+                    pydantic_runner.runStream(
+                        req.context_type,
+                        req.ownerId,
+                        req.message,
+                        queue.put_nowait,
+                        skill_name=req.skill,
+                        allowed_tool_names=(
+                            None
+                            if req.context_type == "session"
+                            else frozenset({
+                                "read_attachment",
+                                "ask_user",
+                                "search_shuiyuan",
+                                "check_shuiyuan_replies",
+                                "read_shuiyuan_topic",
+                                "get_shuiyuan_user",
+                                "like_shuiyuan_post",
+                                "react_shuiyuan_post",
+                                "create_shuiyuan_topic",
+                                "reply_shuiyuan",
+                                "read_shuiyuan_posts",
+                                "canvas_list_courses",
+                                "canvas_list_assignments",
+                                "canvas_get_assignment_detail",
+                                "canvas_extract_assignment_links",
+                                "canvas_list_announcements",
+                                "canvas_list_quizzes",
+                                "canvas_get_todo",
+                                "canvas_list_files",
+                                "canvas_get_course_updates",
+                            })
+                        ),
                     )
+                )
+
+                def finish(done_task: asyncio.Task) -> None:
+                    if not done_task.cancelled():
+                        error = done_task.exception()
+                        if error is not None:
+                            queue.put_nowait({"error": str(error)})
+                    queue.put_nowait(None)
+
+                task.add_done_callback(finish)
+                try:
+                    while True:
+                        event = await queue.get()
+                        if event is None:
+                            break
+                        if isinstance(event, dict) and "error" in event:
+                            payload = {"type": "error", "detail": event["error"]}
+                        else:
+                            payload = _serializeEvent(event)
+                        yield (
+                            f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        ).encode("utf-8")
+                    await task
+                except asyncio.CancelledError:
+                    if not task.done():
+                        pydantic_runner.abort(req.context_type, req.ownerId)
+                    raise
                 finally:
-                    loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel
-
-            thread = threading.Thread(target=runInThread, daemon=True)
-            thread.start()
-
-            while True:
-                ev = await queue.get()
-                if ev is None:
-                    break
-                if isinstance(ev, dict) and "error" in ev:
-                    yield f"data: {json.dumps({'type':'error','detail':ev['error']}, ensure_ascii=False)}\n\n".encode("utf-8")
-                else:
-                    payload = json.dumps(_serializeEvent(ev), ensure_ascii=False)
-                    yield f"data: {payload}\n\n".encode("utf-8")
+                    if not task.done():
+                        pydantic_runner.abort(req.context_type, req.ownerId)
 
         return StreamingResponse(
-            generate(),
+            generatePydantic(),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -242,10 +290,21 @@ def createGatewayApp(
 
     # Session routes
     app.include_router(createSessionRouter(
-        session_manager, workspace_manager, model_catalog, agent_runtime
+        session_manager,
+        workspace_manager,
+        model_catalog,
+        agent_runtime,
+        repository=conversation_repository,
+        pydantic_runner=pydantic_runner,
     ))
     if chat_manager is not None:
-        app.include_router(createChatRouter(chat_manager, model_catalog, agent_runtime))
+        app.include_router(createChatRouter(
+            chat_manager,
+            model_catalog,
+            agent_runtime,
+            repository=conversation_repository,
+            pydantic_runner=pydantic_runner,
+        ))
     if workflow_registry is not None and workflow_run_store is not None:
         app.include_router(createWorkflowRouter(workflow_registry, workflow_run_store))
 
@@ -269,12 +328,12 @@ def createGatewayApp(
     # Approval routes (list / approve / reject-with-reason / add rule)
     # + permissions routes (read/switch mode, inspect rules) - Phase 2.
     if approval_manager is not None:
-        app.include_router(createApprovalRouter(approval_manager))
+        app.include_router(createApprovalRouter(approval_manager, interaction_broker))
         app.include_router(createPermissionsRouter(approval_manager))
 
     # Ask routes (agent->user questions; the user answers via /asks/{id}/answer).
     if ask_manager is not None:
-        app.include_router(createAskRouter(ask_manager))
+        app.include_router(createAskRouter(ask_manager, interaction_broker))
 
     # Scheduler routes (create/list/cancel/trigger/runs) - README §7.5.
     if scheduler_manager is not None:

@@ -1,7 +1,7 @@
 """Pet orchestrator: pet window + chat bubble + tray + settings + runtime.
 
-Reuses the shared AgentRuntime. One workspace-free Chat is persisted in
-``data/pet_chat.json``. runChatStream runs on a QThread; streamed deltas are
+Reuses the shared PydanticAI Chat runner. One workspace-free Chat is persisted in
+``data/pet_chat.json``. The async runner runs on a QThread; streamed deltas are
 emitted to the chat bubble. Pet settings (data/pet_settings.json) drive
 always-on-top, start-in-tray, animation speed, and the pet's approval mode.
 """
@@ -9,6 +9,7 @@ always-on-top, start-in-tray, animation speed, and the pet's approval mode.
 from __future__ import annotations
 
 import json
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,6 @@ from PyQt6.QtCore import QObject, QThread, pyqtSignal
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QApplication
 
-from agent.runtime.AgentRuntime import AgentRuntime
 from agent.runtime.StreamEvents import AssistantDeltaEvent
 from agent.chats.ChatManager import ChatManager
 from app.runtime import getApprovalManager, reloadModels
@@ -36,11 +36,11 @@ class ChatWorker(QThread):
     finished_ok = pyqtSignal()
     failed = pyqtSignal(str)
 
-    def __init__(self, runtime: AgentRuntime, chat_id: str, text: str) -> None:
+    def __init__(self, chat_id: str, text: str, pydantic_runner) -> None:
         super().__init__()
-        self._runtime = runtime
         self._chat_id = chat_id
         self._text = text
+        self._pydantic_runner = pydantic_runner
 
     def run(self) -> None:
         try:
@@ -48,16 +48,18 @@ class ChatWorker(QThread):
                 if isinstance(ev, AssistantDeltaEvent) and ev.text:
                     self.delta.emit(ev.text)
 
-            self._runtime.runChatStream(self._chat_id, self._text, on_event)
+            asyncio.run(self._pydantic_runner.runStream(
+                "chat", self._chat_id, self._text, on_event,
+            ))
             self.finished_ok.emit()
         except Exception as e:  # surface to the UI
             self.failed.emit(str(e))
 
 
 class PetApp(QObject):
-    def __init__(self, runtime: AgentRuntime, chat_manager: ChatManager) -> None:
+    def __init__(self, chat_manager: ChatManager, pydantic_runner) -> None:
         super().__init__()
-        self._runtime = runtime
+        self._pydantic_runner = pydantic_runner
         self._chat_manager = chat_manager
         self._chat_id: str = self._ensureChat()
         self._settings: PetSettings = loadPetSettings()
@@ -158,7 +160,11 @@ class PetApp(QObject):
         if self._worker is not None and self._worker.isRunning():
             return
         self._window.setStatus("thinking")
-        self._worker = ChatWorker(self._runtime, self._chat_id, text)
+        self._worker = ChatWorker(
+            self._chat_id,
+            text,
+            self._pydantic_runner,
+        )
         self._worker.delta.connect(self._chat.appendDelta)
         self._worker.finished_ok.connect(self._onDone)
         self._worker.failed.connect(self._chat.appendError)

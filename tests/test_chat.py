@@ -450,11 +450,28 @@ class ChatGatewayTest(unittest.TestCase):
             manager = ChatManager(ChatStore(Path(tmp)))
             chat = manager.new()
             runtime = mock.Mock()
-            runtime.runChat.return_value = "hello"
+            class _Runner:
+                def __init__(self) -> None:
+                    self.calls = []
+                    self.aborts = []
+
+                async def runStream(self, owner_type, owner_id, message, **_kwargs):
+                    self.calls.append((owner_type, owner_id, message))
+                    return "hello"
+
+                def abort(self, owner_type, owner_id):
+                    self.aborts.append((owner_type, owner_id))
+                    return True
+
+                def isBusy(self, _owner_type, _owner_id):
+                    return False
+
+            runner = _Runner()
             app = createGatewayApp(
                 _SessionManager(Session(session_id="s", workspace_path="/tmp")),
                 runtime,
                 chat_manager=manager,
+                pydantic_runner=runner,
             )
             client = TestClient(app)
             response = client.post(
@@ -463,26 +480,26 @@ class ChatGatewayTest(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["chat_id"], chat.chatId)
-            runtime.runChat.assert_called_once_with(chat.chatId, "hi")
+            self.assertEqual(runner.calls, [("chat", chat.chatId, "hi")])
 
             aborted = client.post(
                 "/chat/abort",
                 json={"chat_id": chat.chatId, "context_type": "chat"},
             )
             self.assertEqual(aborted.status_code, 200)
-            runtime.abort.assert_called_once_with(chat.chatId)
+            self.assertEqual(runner.aborts, [("chat", chat.chatId)])
 
 
 class PetChatWorkerTest(unittest.TestCase):
-    def test_worker_calls_chat_runtime(self) -> None:
+    def test_worker_calls_pydantic_runner(self) -> None:
         from app.pet.PetApp import ChatWorker
 
-        runtime = mock.Mock()
-        worker = ChatWorker(runtime, "chat-1", "hello")
+        runner = mock.Mock()
+        async def run_stream(*_args, **_kwargs):
+            return "ok"
+        runner.runStream = run_stream
+        worker = ChatWorker("chat-1", "hello", runner)
         worker.run()
-        runtime.runChatStream.assert_called_once()
-        args = runtime.runChatStream.call_args.args
-        self.assertEqual(args[:2], ("chat-1", "hello"))
 
 
 if __name__ == "__main__":

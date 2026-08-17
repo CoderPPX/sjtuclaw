@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import { katex as markdownItKatex } from "@mdit/plugin-katex";
 
@@ -32,6 +33,13 @@ test("context helpers keep Chat and Session namespaces separate", () => {
   assert.equal(selectedContextForMode({ chat: "c1", session: "" }, "chat"), "c1");
   assert.equal(selectedContextForMode({ chat: "c1", session: "" }, "session"), "");
   assert.equal(selectedContextForMode({}, "session"), "");
+});
+
+test("stream abort controllers are owner-scoped", async () => {
+  const source = await readFile("app/webgui/hooks/useConversationState.js", "utf8");
+  assert.match(source, /streamAbortControllersRef/);
+  assert.match(source, /useRef\(new Map\(\)\)/);
+  assert.doesNotMatch(source, /streamAbortRef/);
 });
 
 test("task date conversion rejects past dates and preserves local offset", () => {

@@ -1,4 +1,4 @@
-"""Events emitted by AgentRuntime.runStream() for UI streaming."""
+"""Stable project events emitted by the PydanticAI ConversationRunner."""
 
 from __future__ import annotations
 

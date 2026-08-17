@@ -1,4 +1,5 @@
 import logging
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,7 +9,6 @@ from agent.scheduler.SchedulerTask import SchedulerTask
 from agent.scheduler.SchedulerStore import SchedulerStore
 from agent.scheduler.SchedulerRunStore import SchedulerRunStore
 from agent.scheduler.CronScheduler import CronScheduler
-from agent.runtime.AgentRuntime import AgentRuntime
 from agent.sessions.SessionManager import SessionManager
 
 
@@ -24,16 +24,20 @@ class SchedulerManager:
 
     def __init__(
         self,
-        agent_runtime: AgentRuntime,
+        agent_runtime,
         session_manager: SessionManager,
         chat_manager=None,
         tasks_dir: "Path | None" = None,
+        conversation_runner=None,
     ) -> None:
         self._store: SchedulerStore = SchedulerStore(root=tasks_dir)
         self._runs: SchedulerRunStore = SchedulerRunStore()
-        self._agent_runtime: AgentRuntime = agent_runtime
+        # Compatibility fallback for embedders that have not migrated yet.
+        # The application bootstrap always supplies conversation_runner.
+        self._agent_runtime = agent_runtime
         self._session_manager: SessionManager = session_manager
         self._chat_manager = chat_manager
+        self._conversation_runner = conversation_runner
 
         def on_trigger(task: SchedulerTask) -> None:
             self._handleTrigger(task)
@@ -71,23 +75,35 @@ class SchedulerManager:
                 if chat is None:
                     raise RuntimeError(f"chat {task.ownerId} not found")
                 logger.info(f"Running task: {task.name} in chat {task.ownerId[:8]}")
-                reply = self._agent_runtime.runChatUnattendedStream(
-                    task.ownerId,
-                    task.prompt,
-                    on_queued=markQueued,
-                    on_started=markRunning,
-                ) or ""
+                if self._conversation_runner is not None:
+                    reply = asyncio.run(self._conversation_runner.runStream(
+                        "chat", task.ownerId, task.prompt,
+                        allow_interactions=False,
+                    )) or ""
+                else:
+                    reply = self._agent_runtime.runChatUnattendedStream(
+                        task.ownerId,
+                        task.prompt,
+                        on_queued=markQueued,
+                        on_started=markRunning,
+                    ) or ""
             else:
                 session = self._session_manager.loadOrGet(task.sessionId)
                 if session is None:
                     raise RuntimeError(f"session {task.sessionId} not found")
                 logger.info(f"Running task: {task.name} in session {task.sessionId[:8]}")
-                reply = self._agent_runtime.runUnattendedStream(
-                    task.sessionId,
-                    task.prompt,
-                    on_queued=markQueued,
-                    on_started=markRunning,
-                ) or ""
+                if self._conversation_runner is not None:
+                    reply = asyncio.run(self._conversation_runner.runStream(
+                        "session", task.sessionId, task.prompt,
+                        allow_interactions=False,
+                    )) or ""
+                else:
+                    reply = self._agent_runtime.runUnattendedStream(
+                        task.sessionId,
+                        task.prompt,
+                        on_queued=markQueued,
+                        on_started=markRunning,
+                    ) or ""
             task.status = "completed"
             logger.info(f"Task {task.name} completed: {reply[:100]}")
         except Exception as e:

@@ -7,7 +7,6 @@ from agent.runtime.Messages import (
     ToolResultMessage,
     UserMessage,
 )
-from agent.tools.ToolDefinition import ToolDefinition
 
 
 class TokenEstimator:
@@ -22,7 +21,7 @@ class TokenEstimator:
     def estimate(
         self,
         messages: list[BaseMessage],
-        tool_definitions: list[ToolDefinition] | None = None,
+        tool_definitions: list[Any] | None = None,
     ) -> int:
         """Estimate the total token count for a list of messages.
 
@@ -102,7 +101,7 @@ class TokenEstimator:
     def estimateText(self, text: str) -> int:
         return max(1, (self._charWeight(text) + 3) // 4)
 
-    def _toolDefinitionUnits(self, definitions: list[ToolDefinition]) -> int:
+    def _toolDefinitionUnits(self, definitions: list[Any]) -> int:
         units = 0
         for definition in definitions:
             units += 16

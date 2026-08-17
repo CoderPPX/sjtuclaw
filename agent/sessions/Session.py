@@ -47,6 +47,7 @@ class Session:
         # Attachment ids already presented into the conversation (once each).
         # Persisted so compaction/restart never re-inlines an attachment.
         self._presented_attachment_ids: set[str] = set()
+        self._persisted_revision: int = 0
         # Transient (not persisted): the skill selected for the current turn.
         # Lives on the session (per-run), not on a shared singleton, so
         # concurrent runs don't race on skill context (audit R1).
@@ -134,6 +135,13 @@ class Session:
         """Record that an attachment's content has been presented into the
         conversation (so it is never re-inlined)."""
         self._presented_attachment_ids.add(attachment_id)
+
+    @property
+    def persistedRevision(self) -> int:
+        return self._persisted_revision
+
+    def markPersistedRevision(self, revision: int) -> None:
+        self._persisted_revision = max(0, int(revision))
 
     @property
     def selectedSkill(self) -> str | None:

@@ -11,7 +11,7 @@ from agent.approval.PermissionsConfig import (
     MODE_ASK, MODE_ACCEPT_EDITS, MODE_PLAN, MODE_FULL, VALID_MODES,
     PERMISSIONS_PATH, savePermissionsConfig,
 )
-from agent.tools.ToolDefinition import (
+from agent.approval.Safety import (
     SAFETY_EXTERNAL_WRITE,
     SAFETY_READ_ONLY,
     SAFETY_WORKSPACE_WRITE,
@@ -70,6 +70,16 @@ class ApprovalManager:
 
     def _denyRules(self) -> list[Rule]:
         return self._cfg.deny + self._session_deny
+
+    @property
+    def sessionAllowRules(self) -> list[Rule]:
+        """Live session rules for the async PydanticAI permission boundary."""
+        return self._session_allow
+
+    @property
+    def sessionDenyRules(self) -> list[Rule]:
+        """Live session rules for the async PydanticAI permission boundary."""
+        return self._session_deny
 
     def addAllowRule(self, tool: str, pattern: str, scope: str = SCOPE_PERSISTENT) -> Rule:
         return self._addRule(self._cfg.allow, self._session_allow, tool, pattern, scope)

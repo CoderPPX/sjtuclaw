@@ -17,7 +17,8 @@ if _PROJECT_ROOT not in sys.path:
 
 from app.runtime import (  # noqa: E402
     buildRuntime, getApprovalManager, getAttachmentIndex,
-    getRuntime, getChatManager,
+    getChatManager,
+    getPydanticRunner,
 )
 from app.feishu.FeishuBot import FeishuBot  # noqa: E402
 from app.feishu.FeishuConfig import loadFeishuConfig  # noqa: E402
@@ -40,7 +41,12 @@ def main(argv: list[str] | None = None) -> None:
     am.setPermissionMode("full")
 
     config = loadFeishuConfig()
-    bot = FeishuBot(config, getRuntime(), getChatManager(), getAttachmentIndex())
+    bot = FeishuBot(
+        config,
+        getChatManager(),
+        getAttachmentIndex(),
+        pydantic_runner=getPydanticRunner(),
+    )
     print(
         "SJTUClaw Feishu bot starting (long-connection; no public IP needed). "
         "Context: Chat (no workspace/file/shell tools). "

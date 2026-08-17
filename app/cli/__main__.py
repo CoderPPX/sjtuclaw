@@ -12,7 +12,8 @@ import os
 
 from app.runtime import (
     buildRuntime, getApprovalManager, getAskManager, getChatManager,
-    getCommandRegistry, getMemoryStore, getModelName, getRuntime,
+    getCommandRegistry, getMemoryStore, getModelName,
+    getPydanticRunner, getInteractionBroker,
     getSchedulerManager, getSessionManager, getSkillRegistry,
     getWorkspaceManager,
 )
@@ -24,7 +25,8 @@ def buildBundle() -> dict:
     sm = getSessionManager()
     am = getApprovalManager()
     return {
-        "runtime": getRuntime(),
+        "pydantic_runner": getPydanticRunner(),
+        "interaction_broker": getInteractionBroker(),
         "session_manager": sm,
         "approval_manager": am,
         "ask_manager": getAskManager(),

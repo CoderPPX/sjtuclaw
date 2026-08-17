@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import threading
@@ -36,36 +35,7 @@ class RunModelContext:
     selection: ModelSelection
     config: ModelConfig
     options: LLMRequestOptions
-    client: Any
     catalogVersion: int
-
-
-class ModelClientPool:
-    """Thread-safe cache of immutable clients keyed by resolved config."""
-
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self._clients: dict[str, Any] = {}
-
-    @staticmethod
-    def _fingerprint(config: ModelConfig) -> str:
-        raw = json.dumps(config.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-    def get(self, config: ModelConfig):
-        from agent.providers.LLMClient import LLMClient
-
-        key = self._fingerprint(config)
-        with self._lock:
-            client = self._clients.get(key)
-            if client is None:
-                client = LLMClient(config)
-                self._clients[key] = client
-            return client
-
-    def clear(self) -> None:
-        with self._lock:
-            self._clients.clear()
 
 
 class ModelCatalog:
@@ -74,7 +44,6 @@ class ModelCatalog:
     def __init__(self, path: Path | str = Path("config/models.json")) -> None:
         self._path = Path(path)
         self._lock = threading.RLock()
-        self._pool = ModelClientPool()
         self._active: ContextVar[RunModelContext | None] = ContextVar(
             "sjtuclaw_run_model_context", default=None
         )
@@ -142,7 +111,6 @@ class ModelCatalog:
             selection=selection,
             config=config,
             options=LLMRequestOptions(effort=selection.effort),
-            client=self._pool.get(config),
             catalogVersion=self.revision,
         )
 
@@ -174,7 +142,6 @@ class ModelCatalog:
             self._config = candidate
             self._legacyAliases = self._selectionAliases(raw)
             self._revision += 1
-        self._pool.clear()
         return candidate
 
     def replace(self, data: dict[str, Any], persist: bool = True) -> ModelCatalogConfig:
@@ -185,7 +152,6 @@ class ModelCatalog:
             self._config = candidate
             self._legacyAliases = self._selectionAliases(data)
             self._revision += 1
-        self._pool.clear()
         return candidate
 
     def _resolveConfig(
@@ -340,7 +306,6 @@ class ModelCatalog:
             },
             "providers": providers,
         }
-
     @classmethod
     def _migrateV2(cls, data: dict[str, Any]) -> dict[str, Any]:
         providers: dict[str, dict[str, Any]] = {}
@@ -396,43 +361,3 @@ class ModelCatalog:
             },
             "providers": providers,
         }
-
-
-class CatalogLLMClient:
-    """Compatibility facade that delegates to the request-local model client."""
-
-    def __init__(self, catalog: ModelCatalog) -> None:
-        self._catalog = catalog
-
-    def chat(self, messages, tool_definitions=None, options=None):
-        context = self._catalog.currentContext()
-        return context.client.chat(
-            messages, tool_definitions, options=options or context.options
-        )
-
-    def chatStream(self, messages, tool_definitions=None, options=None):
-        context = self._catalog.currentContext()
-        yield from context.client.chatStream(
-            messages, tool_definitions, options=options or context.options
-        )
-
-    def chatDict(self, messages: list[dict[str, Any]]) -> str:
-        """Legacy dict-message facade, mirroring LLMClient.chatDict.
-
-        Workflows and tools that predate the BaseMessage API call chatDict; the
-        request-local client behind the catalog already implements it.
-        """
-        context = self._catalog.currentContext()
-        return context.client.chatDict(messages)
-
-    def visionMarkdown(self, image, prompt, mime, max_tokens=None, options=None):
-        context = self._catalog.currentContext()
-        if not context.config.capabilities.vision:
-            raise ModelCatalogError(
-                f"Model '{context.selection.provider_id}/{context.selection.model_name}' "
-                "does not declare vision support"
-            )
-        return context.client.visionMarkdown(
-            image, prompt, mime, max_tokens=max_tokens,
-            options=options or context.options,
-        )

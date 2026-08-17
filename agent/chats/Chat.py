@@ -38,6 +38,7 @@ class Chat:
             from agent.providers.ModelConfig import selectionFrom
             self._model_selection = selectionFrom(model_selection)
         self._presented_attachment_ids: set[str] = set()
+        self._persisted_revision: int = 0
 
     @property
     def chatId(self) -> str:
@@ -114,6 +115,13 @@ class Chat:
 
     def markAttachmentPresented(self, attachment_id: str) -> None:
         self._presented_attachment_ids.add(attachment_id)
+
+    @property
+    def persistedRevision(self) -> int:
+        return self._persisted_revision
+
+    def markPersistedRevision(self, revision: int) -> None:
+        self._persisted_revision = max(0, int(revision))
 
     @property
     def selectedSkill(self) -> None:

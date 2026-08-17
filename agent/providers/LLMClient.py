@@ -30,6 +30,7 @@ from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
 from agent.runtime.ChatResponse import ChatResponse, StreamDelta
 from agent.runtime.Messages import BaseMessage
 from agent.tools.ToolDefinition import ToolDefinition
+from agent.providers.Errors import LLMError
 
 # Env-var prefixes the SDKs consult for credentials/base_url. We strip these
 # during client construction so models.json is the sole source of truth.
@@ -47,11 +48,6 @@ def _isolateSdkEnv() -> Iterator[None]:
         yield
     finally:
         os.environ.update(saved)
-
-
-class LLMError(Exception):
-    """Raised when an LLM API call fails."""
-    pass
 
 
 class LLMClient:

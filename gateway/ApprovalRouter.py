@@ -34,17 +34,44 @@ class ModePayload(BaseModel):
     mode: str          # ask / accept_edits / plan / full
 
 
-def createApprovalRouter(approval_manager: ApprovalManager) -> APIRouter:
+def createApprovalRouter(
+    approval_manager: ApprovalManager,
+    interaction_broker=None,
+) -> APIRouter:
     router = APIRouter(prefix="/approvals", tags=["approvals"])
 
     @router.get("")
     async def listApprovals() -> list[dict[str, Any]]:
-        return [a.toDict() for a in approval_manager.listAll()]
+        result = [a.toDict() for a in approval_manager.listAll()]
+        if interaction_broker is not None:
+            for interaction in await interaction_broker.pending():
+                if interaction.kind == "approval":
+                    result.append({
+                        "approval_id": interaction.interaction_id,
+                        "session_id": interaction.run_id,
+                        "tool_call_id": interaction.tool_call_id,
+                        "tool_name": interaction.payload.get("tool_name", ""),
+                        "arguments": interaction.payload.get("arguments", {}),
+                        "status": "pending",
+                        "reason": "",
+                        "resolved_by": "",
+                    })
+        return result
 
     @router.get("/{approval_id}")
     async def getApproval(approval_id: str) -> dict[str, Any]:
         a = approval_manager.get(approval_id)
         if a is None:
+            if interaction_broker is not None:
+                for interaction in await interaction_broker.pending():
+                    if interaction.interaction_id == approval_id and interaction.kind == "approval":
+                        return {
+                            "approval_id": approval_id,
+                            "tool_call_id": interaction.tool_call_id,
+                            "tool_name": interaction.payload.get("tool_name", ""),
+                            "arguments": interaction.payload.get("arguments", {}),
+                            "status": "pending",
+                        }
             raise HTTPException(status_code=404, detail="Approval not found")
         return a.toDict()
 
@@ -52,6 +79,10 @@ def createApprovalRouter(approval_manager: ApprovalManager) -> APIRouter:
     async def approve(approval_id: str) -> dict[str, Any]:
         a = approval_manager.approve(approval_id)
         if a is None:
+            if interaction_broker is not None and await interaction_broker.resolve(
+                approval_id, {"approved": True}
+            ):
+                return {"approval_id": approval_id, "status": "approved"}
             raise HTTPException(status_code=404, detail="Approval not found")
         return a.toDict()
 
@@ -59,6 +90,15 @@ def createApprovalRouter(approval_manager: ApprovalManager) -> APIRouter:
     async def reject(approval_id: str, payload: RejectPayload) -> dict[str, Any]:
         a = approval_manager.reject(approval_id, payload.reason)
         if a is None:
+            if interaction_broker is not None and await interaction_broker.resolve(
+                approval_id,
+                {"approved": False, "reason": payload.reason},
+            ):
+                return {
+                    "approval_id": approval_id,
+                    "status": "rejected",
+                    "reason": payload.reason,
+                }
             raise HTTPException(status_code=404, detail="Approval not found")
         return a.toDict()
 

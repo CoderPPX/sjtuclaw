@@ -6,10 +6,7 @@ vision-capable backend. The LLM implementation calls LLMClient.visionMarkdown.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
-
-if TYPE_CHECKING:
-    from agent.providers.LLMClient import LLMClient
+from typing import Protocol, Any
 
 
 class MultimodalDocumentBackend(Protocol):
@@ -23,10 +20,10 @@ class LLMMultimodalDocumentBackend:
 
     def __init__(
         self,
-        client: "LLMClient",
+        client: Any,
         max_tokens: int | None = None,
     ) -> None:
-        self._client: "LLMClient" = client
+        self._client: Any = client
         self._max_tokens: int | None = max_tokens
 
     def convertPage(self, image: bytes, page: int, source: str) -> str:

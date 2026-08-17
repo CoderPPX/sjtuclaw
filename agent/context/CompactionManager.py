@@ -7,9 +7,8 @@ from agent.context.Summarizer import Summarizer
 from agent.context.Summary import Summary
 from agent.context.TokenEstimator import TokenEstimator
 from agent.context.TurnWindow import conversationTurnSpans
-from agent.providers.LLMClient import LLMError
+from agent.providers.Errors import LLMError
 from agent.runtime.Messages import BaseMessage, SystemMessage
-from agent.tools.ToolDefinition import ToolDefinition
 
 
 class CompactionManager:
@@ -36,7 +35,7 @@ class CompactionManager:
         self,
         session: Any,
         context_messages: list[BaseMessage],
-        tool_definitions: list[ToolDefinition] | None = None,
+        tool_definitions: list[Any] | None = None,
     ) -> dict:
         """Compact oldest whole turns until the request approaches its target."""
         threshold = self._runtime_config.contextCompactionThreshold
@@ -79,7 +78,7 @@ class CompactionManager:
         self,
         session: Any,
         context_messages: list[BaseMessage] | None = None,
-        tool_definitions: list[ToolDefinition] | None = None,
+        tool_definitions: list[Any] | None = None,
     ) -> dict:
         """Force a useful manual compaction while preserving the newest turn.
 

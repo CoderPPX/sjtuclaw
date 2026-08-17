@@ -4,18 +4,24 @@ from pathlib import Path
 
 from agent.sessions.Session import Session
 from agent.sessions.SessionStore import SessionStore, SessionStoreError
+from agent.conversations.ConversationRepository import ConversationRepository
+from agent.conversations.HistoryCodec import historyToLegacyMessages
+from agent.context.Summary import Summary
+from agent.conversations.Conversation import ConversationRecord
+from agent.conversations.HistoryCodec import historyToLegacyMessages, legacyMessagesToHistory
 
 
 class SessionManager:
     """Manages creation, switching, and lifecycle of sessions."""
 
-    def __init__(self, store: SessionStore | None = None, model_selection_factory=None) -> None:
+    def __init__(self, store: SessionStore | None = None, model_selection_factory=None, repository: ConversationRepository | None = None) -> None:
         self._store = store or SessionStore()
         self._sessions: dict[str, Session] = {}
         self._current_session_id: str | None = None
         # Session-scoped stores whose data must be cascaded on delete.
         self._cleaners: list = []
         self._model_selection_factory = model_selection_factory
+        self._repository = repository
         self._loadExistingSessions()
 
     def registerSessionCleaner(self, cleaner) -> None:
@@ -39,6 +45,11 @@ class SessionManager:
                 print(f"Warning: Skipping session {sid[:8]}... (no bound workspace)", file=sys.stderr)
                 continue
             self._sessions[sid] = session
+        if self._repository is not None:
+            for record in self._repository.listSync("session"):
+                # SQLite is the primary source after migration; legacy JSON is
+                # retained only as a recovery source for owners not imported.
+                self._sessions[record.owner_id] = self._sessionFromRecord(record)
         if self._sessions:
             self._current_session_id = next(iter(self._sessions))
         else:
@@ -56,6 +67,7 @@ class SessionManager:
         root = Path(workspace_path).expanduser()
         if not root.is_dir():
             raise ValueError(f"Workspace does not exist or is not a directory: {workspace_path}")
+        root = root.resolve()
         selection = model_selection
         if selection is None and self._model_selection_factory is not None:
             selection = self._model_selection_factory()
@@ -64,7 +76,10 @@ class SessionManager:
         )
         self._sessions[session.sessionId] = session
         self._current_session_id = session.sessionId
-        self._store.save(session)  # SessionStoreError propagates (no silent drop)
+        if self._repository is not None:
+            self._repository.createSync(self._recordFromSession(session))
+        else:
+            self._store.save(session)  # SessionStoreError propagates (no silent drop)
         return session
 
     def updateModelSelection(self, session_id: str, selection) -> bool:
@@ -80,7 +95,14 @@ class SessionManager:
             candidate.title = title
         if model_selection is not None:
             candidate.modelSelection = model_selection
-        self._store.save(candidate)
+        if self._repository is not None:
+            updated = self._repository.updateSync(
+                self._recordFromSession(candidate),
+                session.persistedRevision,
+            )
+            candidate.markPersistedRevision(updated.version)
+        else:
+            self._store.save(candidate)
         # Preserve object identity for runtime/scheduler holders.
         session.__dict__.update(candidate.__dict__)
         return session
@@ -108,7 +130,28 @@ class SessionManager:
             try:
                 self._sessions[session_id] = self._store.load(session_id)
             except SessionStoreError:
-                return None
+                if self._repository is None:
+                    return None
+                record = self._repository.getSync("session", session_id)
+                if record is None:
+                    return None
+                session = Session(
+                    session_id=record.owner_id,
+                    title=record.title,
+                    workspace_path=record.workspace_path or "",
+                    compacted_up_to=record.compacted_up_to,
+                    approval_mode=record.approval_mode,
+                    model_selection=record.model_selection,
+                )
+                session.conversation._messages = historyToLegacyMessages(record.history)  # noqa: SLF001
+                session._created_at = record.created_at  # noqa: SLF001
+                session._updated_at = record.updated_at  # noqa: SLF001
+                if record.summary:
+                    session._summary = Summary(content=record.summary)  # noqa: SLF001
+                for attachment_id in record.presented_attachment_ids:
+                    session.markAttachmentPresented(attachment_id)
+                session.markPersistedRevision(record.version)
+                self._sessions[session_id] = session
         return self._sessions[session_id]
 
     def list(self) -> list[Session]:
@@ -126,7 +169,7 @@ class SessionManager:
                 return False  # duplicate name — caller should report it
         session.title = title
         session.touch()
-        self._store.save(session)  # SessionStoreError propagates (no silent drop)
+        self.save(session_id)
         return True
 
     def renameSession(self, session_id: str, new_name: str) -> bool:
@@ -138,7 +181,10 @@ class SessionManager:
         if session_id not in self._sessions:
             return False
         del self._sessions[session_id]
-        self._store.delete(session_id)
+        if self._repository is not None:
+            self._repository.deleteSync("session", session_id)
+        else:
+            self._store.delete(session_id)
         # Cascade: remove this session's data from every session-scoped store
         # (attachments, shells, approvals, skill-usage, scheduler tasks).
         for cleaner in self._cleaners:
@@ -168,7 +214,12 @@ class SessionManager:
         if session is None:
             return False
         try:
-            self._store.save(session)
+            if self._repository is not None:
+                record = self._recordFromSession(session)
+                updated = self._repository.updateSync(record, session.persistedRevision)
+                session.markPersistedRevision(updated.version)
+            else:
+                self._store.save(session)
             return True
         except SessionStoreError:
             return False
@@ -178,8 +229,52 @@ class SessionManager:
         failed: list[str] = []
         for session in self._sessions.values():
             try:
-                self._store.save(session)
+                self.save(session.sessionId)
             except SessionStoreError as e:
                 failed.append(f"{session.sessionId[:8]}...: {e}")
         if failed:
             print(f"Warning: Failed to save {len(failed)} session(s)", file=sys.stderr)
+
+    @staticmethod
+    def _recordFromSession(session: Session) -> ConversationRecord:
+        return ConversationRecord(
+            owner_type="session",
+            owner_id=session.sessionId,
+            title=session.title,
+            workspace_path=session.workspacePath,
+            approval_mode=session.approvalMode,
+            model_selection=(
+                session.modelSelection.model_dump(mode="json")
+                if session.modelSelection is not None else None
+            ),
+            history=legacyMessagesToHistory(session.conversation.getMessages()),
+            summary=session.summary.content if session.summary else "",
+            compacted_up_to=session.compactedUpTo,
+            presented_attachment_ids=sorted(session.presentedAttachmentIds),
+            skill_usage=list(session.skillUsageRecords),
+            created_at=session.createdAt,
+            updated_at=session.updatedAt,
+            version=session.persistedRevision,
+        )
+
+    @staticmethod
+    def _sessionFromRecord(record: ConversationRecord) -> Session:
+        session = Session(
+            session_id=record.owner_id,
+            title=record.title,
+            workspace_path=record.workspace_path or "",
+            compacted_up_to=record.compacted_up_to,
+            approval_mode=record.approval_mode,
+            model_selection=record.model_selection,
+        )
+        session.conversation._messages = historyToLegacyMessages(record.history)  # noqa: SLF001
+        session._created_at = record.created_at  # noqa: SLF001
+        session._updated_at = record.updated_at  # noqa: SLF001
+        if record.summary:
+            session._summary = Summary(content=record.summary)  # noqa: SLF001
+        for attachment_id in record.presented_attachment_ids:
+            session.markAttachmentPresented(attachment_id)
+        for usage in record.skill_usage:
+            session.addSkillUsageRecord(usage)
+        session.markPersistedRevision(record.version)
+        return session

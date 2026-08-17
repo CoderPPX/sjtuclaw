@@ -10,7 +10,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanClient, ShuiyuanApiError
-from agent.providers.LLMClient import LLMClient
 from agent.workflows.Workflow import (
     WorkflowAborted,
     WorkflowBudgetExceeded,
@@ -93,7 +92,7 @@ class ShuiyuanDeepSearchWorkflow:
     """
 
     WORKFLOW_ID = "shuiyuan_deepsearch"
-    def __init__(self, client: ShuiyuanClient, llm_client: LLMClient, config: dict[str, int] | None = None) -> None:
+    def __init__(self, client: ShuiyuanClient, llm_client: Any, config: dict[str, int] | None = None) -> None:
         self._client = client
         self._llm = llm_client
         self._policy = DeepSearchPolicy.fromConfig(config)

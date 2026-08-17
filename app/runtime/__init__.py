@@ -1,13 +1,13 @@
 """Runtime bridge - singleton runtime accessible from all entry points.
 
-Owns the process-wide singletons (AgentRuntime, managers, stores) and the
-tool registry. Entry points (webserver, future UIs) call buildRuntime() once
-then use the getters.
+Owns the process-wide singletons (PydanticAI runner, managers, stores) and the
+tool registry. Entry points call buildRuntime() once and then use the getters.
 """
 
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 from agent.documents.DocumentConfig import loadDocumentConfig
 from agent.documents.DocumentParser import DocumentParser
@@ -15,7 +15,8 @@ from agent.documents.DocumentPreviewService import DocumentPreviewService
 from agent.documents.MultimodalDocumentBackend import LLMMultimodalDocumentBackend
 from pathlib import Path
 from agent.providers.ModelLoader import loadModelCatalog
-from agent.providers.ModelCatalog import CatalogLLMClient, ModelCatalog
+from agent.providers.ModelCatalog import ModelCatalog
+from agent.providers.PydanticCatalogClient import PydanticCatalogClient
 from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
 from agent.sessions.SessionManager import SessionManager
 from agent.chats.ChatManager import ChatManager
@@ -25,52 +26,13 @@ from agent.context.TokenEstimator import TokenEstimator
 from agent.context.Summarizer import Summarizer
 from agent.context.CompactionManager import CompactionManager
 from agent.memory.MemoryStore import MemoryStore
-from agent.tools.ToolRegistry import ToolRegistry
-from agent.tools.ToolExecutor import ToolExecutor
-from agent.tools.Tool import Tool
-from agent.tools.ToolDefinition import ToolDefinition
-from agent.tools.ToolCall import ToolCall
-from agent.tools.ToolResult import ToolResult
-from agent.tools.WorkspaceTools import (
-    CopyAttachmentTool,
-    CreateFileTool,
-    CurrentTimeTool,
-    DownloadTool,
-    EditFileTool,
-    GetWorkspaceTool,
-    ListDirTool,
-    NewShellTool,
-    OverwriteFileTool,
-    ReadAttachmentTool,
-    ReadFileTool,
-    RunCommandTool,
-    SearchFileTool,
-    ShellManager,
-)
-from agent.tools.SkillTools import SelectSkillTool
-from agent.tools.SkillResourceTools import ReadSkillResourceTool, RunSkillScriptTool
+from agent.shell.ShellManager import ShellManager
 from agent.integrations.shuiyuan.ShuiyuanConfig import loadShuiyuanConfig
 from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanClient
-from agent.integrations.mcp import loadMCPConfig, MCPClient, MCPToolAdapter
+from agent.integrations.mcp import loadMCPConfig
 from agent.integrations.canvas import (
     CanvasClient, loadCanvasConfig,
-    ListCoursesTool, ListAssignmentsTool, GetAssignmentDetailTool,
-    ExtractAssignmentLinksTool, ListAnnouncementsTool, ListQuizzesTool,
-    GetTodoTool, ListFilesTool, GetCourseUpdatesTool, DownloadFileTool,
-    UploadSubmissionFileTool, SubmitAssignmentTool,
 )
-from agent.integrations.shuiyuan.ShuiyuanTools import (
-    CheckShuiyuanRepliesTool,
-    CreateShuiyuanTopicTool,
-    GetShuiyuanUserTool,
-    LikeShuiyuanPostTool,
-    ReactShuiyuanPostTool,
-    ReadShuiyuanPostsTool,
-    ReadShuiyuanTopicTool,
-    ReplyShuiyuanTool,
-    SearchShuiyuanTool,
-)
-from agent.integrations.shuiyuan.ExtractShuiyuanImagesTool import ExtractShuiyuanImagesTool
 from agent.integrations.IntegrationRegistry import IntegrationManifest, IntegrationRegistry
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
@@ -88,29 +50,24 @@ from app.runtime.commands.SkillCommands import buildSkillCommands
 from app.runtime.commands.ExitCommands import buildExitCommand
 from app.runtime.commands.FileCommands import buildFileCommands
 from app.runtime.commands.ApprovalCommands import buildApprovalCommands
-from agent.runtime.AgentRuntime import AgentRuntime
+try:
+    from agent.runtime.ConversationRunner import PydanticConversationRunner
+except ImportError:  # legacy test environments may not have the new extra yet
+    PydanticConversationRunner = None  # type: ignore[assignment,misc]
+from agent.runtime.RunRegistry import RunRegistry
+from agent.conversations.ConversationRepository import ConversationRepository
+from agent.approval.InteractionBroker import InteractionBroker
+from agent.approval.PermissionPolicy import PermissionPolicy
 from agent.scheduler.SchedulerManager import SchedulerManager
-from agent.tools.WorkflowTools import RunWorkflowTool
-from agent.tools.AskUserTool import AskUserTool
 from agent.workflows.WorkflowRegistry import WorkflowRegistry
 from agent.workflows.ShuiyuanDeepSearchWorkflow import ShuiyuanDeepSearchWorkflow
 from agent.workflows.WorkflowConfig import loadWorkflowConfig
 from agent.workflows.RunStore import RunStore
-
-
-# ── Echo tool ──────────────────────────────────────────────────────────────
-class EchoTool(Tool):
-    @property
-    def definition(self) -> ToolDefinition:
-        return ToolDefinition(
-            name="echo", description="Echo back the input text",
-            parameters={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
-    def execute(self, tc: ToolCall) -> ToolResult:
-        return ToolResult(tool_call_id=tc.toolCallId, tool_name="echo", result=tc.arguments.get("text", ""))
+from agent.integrations.mcp.PydanticMCP import buildPydanticMcpToolsets
+from agent.skills.SkillUsageTracker import SkillUsageTracker
 
 
 # ── Global singletons ──────────────────────────────────────────────────────
-_runtime: AgentRuntime | None = None
 _session_manager: SessionManager | None = None
 _chat_manager: ChatManager | None = None
 _memory_store: MemoryStore | None = None
@@ -125,7 +82,6 @@ _approval_manager: ApprovalManager | None = None
 _scheduler_manager: SchedulerManager | None = None
 _context_builder: ContextBuilder | None = None
 _runtime_config: RuntimeConfig | None = None
-_tool_registry: ToolRegistry | None = None
 _command_registry: CommandRegistry | None = None
 _model_name: str = ""
 _model_catalog: ModelCatalog | None = None
@@ -133,10 +89,24 @@ _integration_registry: IntegrationRegistry | None = None
 _workflow_registry: WorkflowRegistry | None = None
 _workflow_run_store: RunStore | None = None
 _ask_manager: AskManager | None = None
+_interaction_broker: InteractionBroker | None = None
+_pydantic_runner: PydanticConversationRunner | None = None
+_conversation_repository: ConversationRepository | None = None
+_usage_tracker: SkillUsageTracker | None = None
 
 
 def buildRuntime(interactive: bool = False) -> None:
     """Initialize the Runtime with HTTPX-compatible proxy settings."""
+    import os
+    worker_count = os.environ.get("WEB_CONCURRENCY", "1")
+    try:
+        if int(worker_count) > 1:
+            raise RuntimeError(
+                "SJTUClaw PydanticAI backend requires one process/worker; "
+                "owner locks and interaction futures are process-local"
+            )
+    except ValueError as error:
+        raise RuntimeError("WEB_CONCURRENCY must be an integer") from error
     with compatibleProxyEnvironment():
         _buildRuntime(interactive)
 
@@ -149,13 +119,14 @@ def _buildRuntime(interactive: bool = False) -> None:
     default (False) is web/Gateway mode, where approvals block on the
     /approvals API (README §8.5).
     """
-    global _runtime, _session_manager, _chat_manager, _memory_store, _skill_registry
+    global _session_manager, _chat_manager, _memory_store, _skill_registry
     global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry, _preview_service
     global _approval_manager, _scheduler_manager, _ask_manager
-    global _tool_registry, _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
-    global _integration_registry, _workflow_registry, _workflow_run_store
+    global _interaction_broker, _pydantic_runner, _conversation_repository
+    global _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
+    global _integration_registry, _workflow_registry, _workflow_run_store, _usage_tracker
 
-    if _runtime is not None:
+    if _pydantic_runner is not None:
         return
 
     _model_catalog = loadModelCatalog()
@@ -163,14 +134,14 @@ def _buildRuntime(interactive: bool = False) -> None:
     config = default_context.config
     _model_name = f"{default_context.selection.provider_id}:{config.model}"
     doc_config = loadDocumentConfig()
-    client = CatalogLLMClient(_model_catalog)
+    auxiliary_client = PydanticCatalogClient(_model_catalog)
     rc = RuntimeConfig()
     cb = ContextBuilder(rc)
     cb.setImageConfig(doc_config.image)
     _runtime_config = rc
     _context_builder = cb
     te = TokenEstimator()
-    summarizer = Summarizer(client)
+    summarizer = Summarizer(auxiliary_client)
     cm = CompactionManager(summarizer, te, rc)
 
     _workspace_manager = WorkspaceManager()
@@ -178,7 +149,7 @@ def _buildRuntime(interactive: bool = False) -> None:
     _attachment_store = AttachmentStore()
     _attachment_index = AttachmentIndex(_attachment_store)
     _multimodal_backend = LLMMultimodalDocumentBackend(
-        client, max_tokens=doc_config.vision.max_tokens,
+        auxiliary_client, max_tokens=doc_config.vision.max_tokens,
     )
     _document_parser = DocumentParser(doc_config.parse, _multimodal_backend)
     _preview_service = DocumentPreviewService(
@@ -186,7 +157,8 @@ def _buildRuntime(interactive: bool = False) -> None:
         Path(doc_config.preview.cache_dir), doc_config.preview.max_workers,
     )
     _download_registry = DownloadRegistry()
-    _approval_manager = ApprovalManager(permissions_config=loadPermissionsConfig())
+    _permissions_config = loadPermissionsConfig()
+    _approval_manager = ApprovalManager(permissions_config=_permissions_config)
     # interactive=True (CLI): approvals prompt inline via input().
     # interactive=False (web/Gateway): approvals block on the /approvals API.
     _approval_manager.interactive = interactive
@@ -195,97 +167,46 @@ def _buildRuntime(interactive: bool = False) -> None:
     # web/Gateway leaves the ask pending and blocks on the /asks API.
     _ask_manager.interactive = interactive
 
-    _tool_registry = ToolRegistry()
     _integration_registry = IntegrationRegistry()
     _workflow_registry = WorkflowRegistry()
     _workflow_run_store = RunStore()
-    _tool_registry.register(EchoTool())
-    _tool_registry.register(GetWorkspaceTool(_workspace_manager))
-    _tool_registry.register(CurrentTimeTool())
-    _tool_registry.register(ListDirTool(_workspace_manager))
-    _tool_registry.register(ReadFileTool(_workspace_manager, _document_parser))
-    _tool_registry.register(CreateFileTool(_workspace_manager))
-    _tool_registry.register(OverwriteFileTool(_workspace_manager))
-    _tool_registry.register(EditFileTool(_workspace_manager))
-    _tool_registry.register(SearchFileTool(_workspace_manager))
-    _tool_registry.register(NewShellTool(_workspace_manager, _shell_manager))
-    _tool_registry.register(RunCommandTool(_workspace_manager, _shell_manager))
-    _tool_registry.register(CopyAttachmentTool(_workspace_manager, _attachment_index))
-    _tool_registry.register(ReadAttachmentTool(_attachment_index, _document_parser))
-    _tool_registry.register(DownloadTool(_workspace_manager, _download_registry))
-
     _skill_registry = SkillRegistry()
     cb.setSkillRegistry(_skill_registry)
-    _tool_registry.register(SelectSkillTool(_skill_registry))
-    _tool_registry.register(ReadSkillResourceTool(_skill_registry))
-    _tool_registry.register(RunSkillScriptTool(_skill_registry))
-    _tool_registry.register(RunWorkflowTool(_workflow_registry, _workflow_run_store))
-    _tool_registry.register(AskUserTool(_ask_manager))
 
     # Shuiyuan (Discourse) integration.  The manifest keeps the client/config
     # closure local while making activation discoverable to future integrations.
     _shuiyuan_config = loadShuiyuanConfig()
     _shuiyuan_client = ShuiyuanClient(_shuiyuan_config) if _shuiyuan_config.hasApiKey else None
-    def _registerShuiyuan(registry: ToolRegistry) -> str:
+    def _registerShuiyuan(_toolsets: Any) -> str:
         assert _shuiyuan_client is not None
-        for tool_cls in (
-            SearchShuiyuanTool, CheckShuiyuanRepliesTool, ReadShuiyuanTopicTool,
-            GetShuiyuanUserTool, LikeShuiyuanPostTool, ReactShuiyuanPostTool,
-            CreateShuiyuanTopicTool, ReplyShuiyuanTool, ReadShuiyuanPostsTool,
-        ):
-            registry.register(tool_cls(_shuiyuan_client))
-        registry.register(ExtractShuiyuanImagesTool(_shuiyuan_client, _attachment_index))
         assert _workflow_registry is not None
         _workflow_registry.register(ShuiyuanDeepSearchWorkflow(
-            _shuiyuan_client, client, loadWorkflowConfig()
+            _shuiyuan_client, auxiliary_client, loadWorkflowConfig()
         ).spec())
-        return "Shuiyuan tools and shuiyuan_deepsearch workflow registered"
+        return "Shuiyuan typed tools and shuiyuan_deepsearch workflow ready"
     _integration_registry.register(IntegrationManifest(
         name="shuiyuan",
         capabilities=frozenset({"shuiyuan.read", "shuiyuan.write"}),
         enabled=lambda: _shuiyuan_client is not None,
         register_tools=_registerShuiyuan,
     ))
-    # MCP (Model Context Protocol) tools - register if config/mcp.json has any
-    # enabled server. Each discovered remote tool becomes a Tool via
-    # MCPToolAdapter; safety defaults to shell (external commands are untrusted)
-    # so calls go through the ApprovalManager unless a server overrides it.
+    # MCP toolsets are owned by PydanticAI. Connections are lazy and are
+    # attached to each new runner rather than discovered through the legacy
+    # PydanticAI owns MCP toolsets and their lazy connections.
     _mcp_servers = loadMCPConfig()
-    _mcp_client = MCPClient(_mcp_servers) if _mcp_servers else None
-    def _registerMcp(registry: ToolRegistry) -> str:
-        assert _mcp_client is not None
-        try:
-            _mcp_tools = _mcp_client.discoverTools()
-        except Exception as exc:
-            _mcp_tools = []
-            print(f"[runtime] MCP discovery failed: {exc}", file=sys.stderr)
-        for _mcp_info in _mcp_tools:
-            registry.register(MCPToolAdapter(_mcp_client, _mcp_info))
-        return f"MCP: {len(_mcp_tools)} tool(s) from {len(_mcp_servers)} server(s)"
-    _integration_registry.register(IntegrationManifest(
-        name="mcp",
-        capabilities=frozenset({"mcp.call"}),
-        enabled=lambda: _mcp_client is not None,
-        register_tools=_registerMcp,
-    ))
+    _pydantic_mcp_toolsets = buildPydanticMcpToolsets(_mcp_servers)
 
     # Canvas LMS tools - register if config/canvas.json has a token. Read-only
     # tools list/fetch academic data and may be exposed in Chat; write tools
     # either land files in the session workspace or submit to Canvas, so they
-    # remain Session-only through AgentRuntime's Chat allow-list.
+    # remain Session-only through the runner's owner-context allow-list.
     _canvas_config = loadCanvasConfig()
     _canvas_client = CanvasClient(_canvas_config.base_url, _canvas_config.token) if _canvas_config.hasToken else None
-    def _registerCanvas(registry: ToolRegistry) -> str:
+    def _registerCanvas(_toolsets: Any) -> str:
         assert _canvas_client is not None
-        for _CT in (ListCoursesTool, ListAssignmentsTool, GetAssignmentDetailTool,
-                    ListAnnouncementsTool, ListQuizzesTool, GetTodoTool, ListFilesTool,
-                    GetCourseUpdatesTool):
-            registry.register(_CT(_canvas_client))
-        registry.register(ExtractAssignmentLinksTool(_canvas_client, client))
-        registry.register(DownloadFileTool(_canvas_client, _workspace_manager))
-        registry.register(UploadSubmissionFileTool(_canvas_client, _workspace_manager))
-        registry.register(SubmitAssignmentTool(_canvas_client))
-        return f"Canvas tools registered (upload_strategy={CanvasClient.UPLOAD_STRATEGY})"
+        # Canvas functions are registered as typed PydanticAI tools below;
+        # this manifest remains only as an activation/status surface.
+        return f"Canvas typed tools ready (upload_strategy={CanvasClient.UPLOAD_STRATEGY})"
     _integration_registry.register(IntegrationManifest(
         name="canvas",
         capabilities=frozenset({"canvas.read", "canvas.write"}),
@@ -293,7 +214,7 @@ def _buildRuntime(interactive: bool = False) -> None:
         register_tools=_registerCanvas,
     ))
 
-    activation = _integration_registry.activateAll(_tool_registry)
+    activation = _integration_registry.activateAll(None)
     if _shuiyuan_client is None:
         print("[runtime] Shuiyuan API key not configured; run 'python -m app.shuiyuan' to set up.")
     if _canvas_client is None:
@@ -305,28 +226,65 @@ def _buildRuntime(interactive: bool = False) -> None:
         if _message:
             print(f"[runtime] {_message}", file=sys.stderr)
 
-    executor = ToolExecutor(_tool_registry)
+    _conversation_repository = ConversationRepository()
+    _conversation_repository.initializeSync()
+    _conversation_repository.abandonRunningSync()
+    _conversation_repository.migrateLegacyTreeSync(
+        Path("data/sessions"),
+        Path("data/chats"),
+    )
+
     _session_manager = SessionManager(
-        model_selection_factory=lambda: _model_catalog.defaultSelection
+        model_selection_factory=lambda: _model_catalog.defaultSelection,
+        repository=_conversation_repository,
     )
     _chat_manager = ChatManager(
-        model_selection_factory=lambda: _model_catalog.defaultSelection
+        model_selection_factory=lambda: _model_catalog.defaultSelection,
+        repository=_conversation_repository,
     )
     _memory_store = MemoryStore()
 
-    _runtime = AgentRuntime(
-        session_manager=_session_manager, llm_client=client,
-        context_builder=cb, compaction_manager=cm,
-        tool_registry=_tool_registry, tool_executor=executor,
-        runtime_config=rc, approval_manager=_approval_manager,
-        ask_manager=_ask_manager,
-        workspace_manager=_workspace_manager,
+    if PydanticConversationRunner is None:
+        raise RuntimeError(
+            "pydantic-ai-slim is required to build the PydanticAI backend"
+        )
+    _interaction_broker = InteractionBroker()
+    _pydantic_runner = PydanticConversationRunner(
+        session_manager=_session_manager,
         chat_manager=_chat_manager,
+        context_builder=cb,
         model_catalog=_model_catalog,
+        run_registry=RunRegistry(rc.maxConcurrentRuns),
+        permission_policy=PermissionPolicy(
+            _permissions_config,
+            session_allow=_approval_manager.sessionAllowRules,
+            session_deny=_approval_manager.sessionDenyRules,
+        ),
+        interaction_broker=_interaction_broker,
+        repository=_conversation_repository,
+        workspace_manager=_workspace_manager,
+        shell_manager=_shell_manager,
+        attachment_service=_attachment_index,
+        document_parser=_document_parser,
+        download_registry=_download_registry,
+        mcp_toolsets=_pydantic_mcp_toolsets,
+        skill_registry=_skill_registry,
+        workflow_registry=_workflow_registry,
+        workflow_run_store=_workflow_run_store,
+        canvas_client=_canvas_client,
+        auxiliary_llm=auxiliary_client,
+        shuiyuan_client=_shuiyuan_client,
+        runtime_config=rc,
     )
-    _runtime.setSkillRegistry(_skill_registry)
 
-    _scheduler_manager = SchedulerManager(_runtime, _session_manager, chat_manager=_chat_manager)
+    _usage_tracker = SkillUsageTracker()
+
+    _scheduler_manager = SchedulerManager(
+        None,
+        _session_manager,
+        chat_manager=_chat_manager,
+        conversation_runner=_pydantic_runner,
+    )
     _scheduler_manager.start()
     # Cascade session-scoped data on session delete (attachments, shells,
     # approvals, skill-usage, scheduler tasks) - README §2.5 lifecycle.
@@ -334,7 +292,7 @@ def _buildRuntime(interactive: bool = False) -> None:
     _session_manager.registerSessionCleaner(_shell_manager)
     _session_manager.registerSessionCleaner(_approval_manager)
     _session_manager.registerSessionCleaner(_ask_manager)
-    _session_manager.registerSessionCleaner(_runtime.usageTracker())
+    _session_manager.registerSessionCleaner(_usage_tracker)
     _session_manager.registerSessionCleaner(_scheduler_manager)
     # Chat has no workspace, shell, or skill state. Attachments, approvals, and
     # Chat-owned scheduled tasks are the owner-scoped stores it can create.
@@ -367,9 +325,9 @@ def _buildRuntime(interactive: bool = False) -> None:
         _session_manager,
         cm,
         chat_manager=_chat_manager,
-        agent_runtime=_runtime,
+        conversation_runner=_pydantic_runner,
     ))
-    _command_registry.registerAll(buildSkillCommands(_skill_registry, _runtime.usageTracker()))
+    _command_registry.registerAll(buildSkillCommands(_skill_registry, _usage_tracker))
     _command_registry.registerAll(buildExitCommand())
     _command_registry.registerAll(buildFileCommands(file_reader, _attachment_index, file_path_completer))
     _command_registry.registerAll(buildApprovalCommands())
@@ -382,10 +340,6 @@ def _buildRuntime(interactive: bool = False) -> None:
         if cmd.name in _HIDDEN_COMMANDS:
             cmd.hidden = True
 
-
-def getRuntime() -> AgentRuntime:
-    assert _runtime is not None
-    return _runtime
 
 def getSessionManager() -> SessionManager:
     assert _session_manager is not None
@@ -435,6 +389,18 @@ def getAskManager() -> AskManager:
     assert _ask_manager is not None
     return _ask_manager
 
+def getInteractionBroker() -> InteractionBroker:
+    assert _interaction_broker is not None
+    return _interaction_broker
+
+def getPydanticRunner() -> PydanticConversationRunner:
+    assert _pydantic_runner is not None
+    return _pydantic_runner
+
+def getConversationRepository() -> ConversationRepository:
+    assert _conversation_repository is not None
+    return _conversation_repository
+
 def getSchedulerManager() -> SchedulerManager:
     assert _scheduler_manager is not None
     return _scheduler_manager
@@ -457,7 +423,7 @@ def reloadModels() -> str:
     Returns the new model display name (or empty string on failure).
     """
     global _model_name
-    if _runtime is None or _model_catalog is None:
+    if _model_catalog is None:
         return ""
     try:
         _model_catalog.reload()
@@ -483,10 +449,6 @@ def reloadShell() -> str:
     except Exception:
         return getShellManager().configuredShell()
 
-def getToolRegistry() -> ToolRegistry:
-    assert _tool_registry is not None
-    return _tool_registry
-
 def getIntegrationRegistry() -> IntegrationRegistry:
     assert _integration_registry is not None
     return _integration_registry
@@ -508,13 +470,12 @@ def getRuntimeConfig() -> RuntimeConfig:
     return _runtime_config
 
 
-def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime):
+def buildGatewayApp(session_manager: SessionManager, agent_runtime=None):
     """Build the Gateway FastAPI app wired with all Runtime singletons.
 
     Single source of dependency-wiring for both entry points (webserver,
-    desktop). Fails loudly if the runtime isn't built - never constructs
-    fallback instances that would split state ownership from the bridge
-    singletons.
+    desktop). ``agent_runtime`` is retained only as a compatibility argument;
+    chat execution is owned by the PydanticAI runner.
     """
     from gateway.GatewayServer import createGatewayApp
     from app.runtime.commands.IntentExecutor import IntentExecutor
@@ -538,4 +499,7 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime: AgentRuntime
         chat_manager=getChatManager(),
         workflow_registry=getWorkflowRegistry(),
         workflow_run_store=getWorkflowRunStore(),
+        pydantic_runner=getPydanticRunner(),
+        interaction_broker=getInteractionBroker(),
+        conversation_repository=getConversationRepository(),
     )

@@ -7,9 +7,8 @@
 
 list/show/usage execute directly in the Runtime and return a result.
 ``/skill <name> <task>`` emits a SkillRunIntent; the frontend fulfills it via
-the existing ``/chat/stream`` flow with the ``skill`` field set (AgentRuntime
-already supports an explicit skill_name). Explicit-skill usage is recorded by
-AgentRuntime (source="explicit").
+the existing ``/chat/stream`` flow with the ``skill`` field set. Explicit-skill
+usage is recorded by the runner/session policy.
 """
 
 from __future__ import annotations

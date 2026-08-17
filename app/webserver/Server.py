@@ -30,7 +30,6 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.webgui.UiConfig import UiConfigError, loadUiConfig
-from agent.runtime.AgentRuntime import AgentRuntime
 from agent.sessions.SessionManager import SessionManager
 
 # The WebGUI lives in app/webgui/ (single-file React SPA today).
@@ -124,14 +123,15 @@ def _renderIndex(entry: str) -> str:
 
 def createWebServerApp(
     session_manager: SessionManager,
-    agent_runtime: AgentRuntime,
+    agent_runtime=None,
     dev: bool = False,
 ) -> FastAPI:
     """Build a FastAPI app that combines Gateway routes + WebGUI static serving.
 
     Args:
         session_manager: Runtime SessionManager (shared with Gateway).
-        agent_runtime: Runtime AgentRuntime (shared with Gateway).
+        agent_runtime: Deprecated compatibility runtime; chat execution is
+            provided by the PydanticAI runner owned by the Gateway.
         dev: Development mode - disable static caching, verbose.
     """
     # Reuse the Gateway app - single source of wiring lives in app.runtime

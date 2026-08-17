@@ -1,8 +1,14 @@
-from agent.providers.LLMClient import LLMClient, LLMError
+from typing import Protocol
+
+from agent.providers.Errors import LLMError
 from agent.runtime.Messages import (
     BaseMessage, SystemMessage, UserMessage, AssistantMessage,
     ToolCallMessage, ToolResultMessage,
 )
+
+
+class AuxiliaryLLMClient(Protocol):
+    def chatStream(self, messages): ...
 
 
 SUMMARIZE_PROMPT = """请你对以下对话历史进行摘要总结。
@@ -19,7 +25,7 @@ SUMMARIZE_PROMPT = """请你对以下对话历史进行摘要总结。
 class Summarizer:
     """Generates and updates conversation summaries using an LLM."""
 
-    def __init__(self, llm_client: LLMClient) -> None:
+    def __init__(self, llm_client: AuxiliaryLLMClient) -> None:
         self._llm_client = llm_client
 
     def summarize(self, current_summary: str, old_turns: list[BaseMessage]) -> str:
