@@ -80,6 +80,12 @@ class ConversationRepository:
                         (owner_type = 'chat' AND workspace_path IS NULL)
                     )
                 );
+                CREATE TABLE IF NOT EXISTS conversation_tombstones (
+                    owner_type TEXT NOT NULL CHECK (owner_type IN ('session', 'chat')),
+                    owner_id TEXT NOT NULL,
+                    deleted_at TEXT NOT NULL,
+                    PRIMARY KEY (owner_type, owner_id)
+                );
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY,
                     owner_type TEXT NOT NULL,
@@ -127,6 +133,10 @@ class ConversationRepository:
     def _createSync(self, record: ConversationRecord) -> None:
         with self._connect() as connection:
             try:
+                connection.execute(
+                    "DELETE FROM conversation_tombstones WHERE owner_type=? AND owner_id=?",
+                    (record.owner_type, record.owner_id),
+                )
                 connection.execute(
                     """
                     INSERT INTO conversations(
@@ -265,7 +275,26 @@ class ConversationRepository:
                 "DELETE FROM conversations WHERE owner_type=? AND owner_id=?",
                 (owner_type, owner_id),
             )
+            if cursor.rowcount == 1:
+                connection.execute(
+                    """
+                    INSERT INTO conversation_tombstones(owner_type, owner_id, deleted_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(owner_type, owner_id) DO UPDATE SET deleted_at=excluded.deleted_at
+                    """,
+                    (owner_type, owner_id, datetime.now(timezone.utc).isoformat()),
+                )
             return cursor.rowcount == 1
+
+    def isTombstonedSync(
+        self, owner_type: ConversationType, owner_id: str
+    ) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM conversation_tombstones WHERE owner_type=? AND owner_id=?",
+                (owner_type, owner_id),
+            ).fetchone()
+        return row is not None
 
     async def startRun(
         self,
@@ -461,6 +490,9 @@ class ConversationRepository:
             for path in sorted(root.glob("*.json")):
                 try:
                     owner_id = self._legacyOwnerId(path, owner_type)
+                    if self.isTombstonedSync(owner_type, owner_id):
+                        skipped += 1
+                        continue
                     if self._getSync(owner_type, owner_id) is not None:
                         skipped += 1
                         continue

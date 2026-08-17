@@ -1,14 +1,16 @@
-import { useEffect, useReducer, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { msgReducer } from "../lib/messages.js";
 
 // Owns conversation-local state without deciding how the composer or SSE
 // transport is rendered. Keeping this boundary separate prevents a context
 // switch from recreating the message reducer or abort controller.
 export function useConversationState(currentKey) {
-  const [messages, dispatchMsg] = useReducer(msgReducer, []);
+  const [messagesByOwner, setMessagesByOwner] = useState({});
   const [runsByOwner, setRunsByOwner] = useState({});
-  const currentRun = runsByOwner[currentKey] || null;
   const currentKeyRef = useRef(currentKey);
+  const runsByOwnerRef = useRef(runsByOwner);
+  const messages = messagesByOwner[currentKey] || [];
+  const currentRun = runsByOwner[currentKey] || null;
   // A browser can keep multiple owner streams alive while the user switches
   // contexts. Controllers must therefore be keyed by owner, not by the most
   // recently started request.
@@ -17,6 +19,24 @@ export function useConversationState(currentKey) {
   useEffect(() => {
     currentKeyRef.current = currentKey;
   }, [currentKey]);
+
+  useEffect(() => {
+    runsByOwnerRef.current = runsByOwner;
+  }, [runsByOwner]);
+
+  const dispatchOwnerMsg = useCallback((key, action) => {
+    if (!key) return;
+    setMessagesByOwner(previous => {
+      const before = previous[key] || [];
+      const after = msgReducer(before, action);
+      if (after === before) return previous;
+      return {...previous, [key]: after};
+    });
+  }, []);
+
+  const dispatchMsg = useCallback((action) => {
+    dispatchOwnerMsg(currentKeyRef.current || currentKey, action);
+  }, [currentKey, dispatchOwnerMsg]);
 
   const setOwnerRun = useCallback((key, patch) => {
     if (!key) return;
@@ -38,8 +58,11 @@ export function useConversationState(currentKey) {
 
   return {
     messages,
+    messagesByOwner,
     dispatchMsg,
+    dispatchOwnerMsg,
     runsByOwner,
+    runsByOwnerRef,
     setRunsByOwner,
     currentRun,
     currentKeyRef,

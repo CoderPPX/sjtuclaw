@@ -29,7 +29,12 @@ if PYDANTIC_AI_AVAILABLE:
     from agent.runtime.ConversationRunner import (  # noqa: E402
         PydanticConversationRunner,
     )
-from agent.runtime.Messages import AssistantMessage, SystemMessage  # noqa: E402
+from agent.runtime.Messages import (  # noqa: E402
+    AssistantMessage,
+    SystemMessage,
+    ToolCallMessage,
+    UserMessage,
+)
 from agent.runtime.StreamEvents import (  # noqa: E402
     AssistantDeltaEvent,
     ApprovalRequiredEvent,
@@ -165,9 +170,14 @@ class PydanticConversationRunnerTest(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.01)
             self.assertTrue(any(isinstance(event, ApprovalRequiredEvent) for event in events))
-            self.assertTrue(runner.abort("chat", chat.chatId))
+            self.assertTrue(await runner.abortAndWait("chat", chat.chatId))
             self.assertEqual(await asyncio.wait_for(task, timeout=2), "(aborted)")
             self.assertEqual(await broker.pending(), [])
+            loaded = manager.loadOrGet(chat.chatId)
+            assert loaded is not None
+            messages = loaded.conversation.getMessages()
+            self.assertTrue(any(isinstance(message, UserMessage) for message in messages))
+            self.assertTrue(any(isinstance(message, ToolCallMessage) for message in messages))
 
     async def test_typed_workspace_write_uses_deferred_approval(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

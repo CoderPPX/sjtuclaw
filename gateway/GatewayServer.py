@@ -8,6 +8,7 @@ provider, tool, compaction, or context internals directly.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from typing import Any
 
@@ -124,7 +125,22 @@ def createGatewayApp(
     interaction_broker: Any = None,
     conversation_repository: Any = None,
 ) -> FastAPI:
-    app = FastAPI(title="SJTUClaw Gateway", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # APScheduler fires from worker threads, but PydanticAI runs must use
+        # the same loop as FastAPI so RunRegistry locks and InteractionBroker
+        # futures are never shared across event loops.
+        binder = getattr(scheduler_manager, "bindEventLoop", None)
+        if callable(binder):
+            binder(asyncio.get_running_loop())
+        try:
+            yield
+        finally:
+            unbinder = getattr(scheduler_manager, "unbindEventLoop", None)
+            if callable(unbinder):
+                unbinder(asyncio.get_running_loop())
+
+    app = FastAPI(title="SJTUClaw Gateway", version="0.1.0", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,
@@ -150,8 +166,12 @@ def createGatewayApp(
         """Cancel the active owner run through its PydanticAI token."""
         if pydantic_runner is None:
             raise HTTPException(status_code=503, detail="PydanticAI runner is not configured")
-        pydantic_runner.abort(req.context_type, req.ownerId)
-        return {"ok": True}
+        abort_and_wait = getattr(pydantic_runner, "abortAndWait", None)
+        if callable(abort_and_wait):
+            ok = await abort_and_wait(req.context_type, req.ownerId)
+        else:
+            ok = pydantic_runner.abort(req.context_type, req.ownerId)
+        return {"ok": bool(ok)}
 
     # Non-streaming chat (backward compatible)
     @app.post("/chat", response_model=ChatResponse)

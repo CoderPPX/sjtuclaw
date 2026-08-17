@@ -18,7 +18,7 @@ if _PROJECT_ROOT not in sys.path:
 from app.runtime import (  # noqa: E402
     buildRuntime, getApprovalManager, getAttachmentIndex,
     getChatManager,
-    getPydanticRunner,
+    getPydanticRunner, getSchedulerManager,
 )
 from app.feishu.FeishuBot import FeishuBot  # noqa: E402
 from app.feishu.FeishuConfig import loadFeishuConfig  # noqa: E402
@@ -33,6 +33,8 @@ def main(argv: list[str] | None = None) -> None:
     parseArgs(argv if argv is not None else sys.argv[1:])
 
     buildRuntime(interactive=False)
+    scheduler_manager = getSchedulerManager()
+    scheduler_manager.startStandaloneLoop()
 
     # Chat still filters workspace/file/shell/skill tools. Full mode applies to
     # allowed write tools such as Shuiyuan actions.
@@ -46,6 +48,7 @@ def main(argv: list[str] | None = None) -> None:
         getChatManager(),
         getAttachmentIndex(),
         pydantic_runner=getPydanticRunner(),
+        scheduler_manager=scheduler_manager,
     )
     print(
         "SJTUClaw Feishu bot starting (long-connection; no public IP needed). "

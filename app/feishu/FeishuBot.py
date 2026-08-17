@@ -44,6 +44,7 @@ class FeishuBot:
         attachment_index: Any,
         sender: FeishuSender | None = None,
         pydantic_runner=None,
+        scheduler_manager=None,
         runtime=None,
     ) -> None:
         self._config: FeishuConfig = config
@@ -51,6 +52,7 @@ class FeishuBot:
         self._attachment_index = attachment_index
         self._sender: FeishuSender = sender or FeishuSender(config.app_id, config.app_secret)
         self._pydantic_runner = pydantic_runner
+        self._scheduler_manager = scheduler_manager
         self._chats = FeishuChatStore()
 
     def run(self) -> None:
@@ -110,9 +112,15 @@ class FeishuBot:
 
         if self._pydantic_runner is None:
             raise RuntimeError("PydanticAI runner is required")
-        asyncio.run(self._pydantic_runner.runStream(
-            "chat", chat_id, text, on_event, allow_interactions=False,
-        ))
+        async def run() -> None:
+            await self._pydantic_runner.runStream(
+                "chat", chat_id, text, on_event, allow_interactions=False,
+            )
+
+        if self._scheduler_manager is not None:
+            self._scheduler_manager.submitCoroutine(run()).result()
+        else:
+            asyncio.run(run())
         self._flush(state, final=True)  # safety net if no AssistantDone fired
 
     def _extractInput(self, msg: Any, content: dict[str, Any], chat_id: str) -> str:

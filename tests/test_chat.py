@@ -463,6 +463,10 @@ class ChatGatewayTest(unittest.TestCase):
                     self.aborts.append((owner_type, owner_id))
                     return True
 
+                async def abortAndWait(self, owner_type, owner_id):
+                    self.aborts.append((owner_type, owner_id))
+                    return True
+
                 def isBusy(self, _owner_type, _owner_id):
                     return False
 

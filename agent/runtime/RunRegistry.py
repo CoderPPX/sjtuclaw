@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
@@ -30,6 +30,7 @@ class ActiveRun:
     on_cancel: Any = None
     loop: asyncio.AbstractEventLoop | None = None
     status: str = "running"
+    completion_event: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class RunLease:
@@ -77,6 +78,7 @@ class RunLease:
 
     def unregister(self) -> None:
         if self.active is not None:
+            self.active.completion_event.set()
             self._registry._unregister(self.active)
             self.active = None
 
@@ -219,3 +221,21 @@ class RunRegistry:
 
     def activeRuns(self) -> list[ActiveRun]:
         return list(self._active_by_run.values())
+
+    async def waitForOwner(
+        self,
+        owner: OwnerKey,
+        timeout: float = 10.0,
+    ) -> bool:
+        """Wait until an active owner run has released its persistence lease."""
+        active = self.getOwner(owner)
+        if active is None:
+            return True
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(active.completion_event.wait()),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            return False
+        return True

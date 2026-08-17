@@ -207,6 +207,8 @@ def createChatRouter(
                 raise HTTPException(status_code=409, detail="Cannot delete a running Chat")
             if not await repository.delete("chat", chat_id):
                 raise HTTPException(status_code=404, detail="Chat not found")
+            if chat_manager is not None:
+                chat_manager.deleteLegacy(chat_id)
             return {"ok": True}
         if agent_runtime is not None and agent_runtime.isOwnerBusy(chat_id):
             raise HTTPException(status_code=409, detail="Cannot delete a running Chat")

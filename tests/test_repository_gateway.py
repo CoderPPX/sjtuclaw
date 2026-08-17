@@ -17,9 +17,12 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from agent.chats.ChatManager import ChatManager  # noqa: E402
 from agent.chats.ChatStore import ChatStore  # noqa: E402
+from agent.chats.Chat import Chat  # noqa: E402
+from agent.conversations.Conversation import ConversationRecord  # noqa: E402
 from agent.conversations.ConversationRepository import ConversationRepository  # noqa: E402
 from agent.runtime.StreamEvents import AssistantDeltaEvent, AssistantDoneEvent  # noqa: E402
 from agent.sessions.SessionManager import SessionManager  # noqa: E402
+from agent.sessions.Session import Session  # noqa: E402
 from agent.sessions.SessionStore import SessionStore  # noqa: E402
 from agent.workspace.WorkspaceManager import WorkspaceManager  # noqa: E402
 from gateway.GatewayServer import createGatewayApp  # noqa: E402
@@ -94,6 +97,81 @@ class RepositoryGatewayTest(unittest.TestCase):
             chat_id = created_chat.json()["chat_id"]
             self.assertEqual(client.get(f"/chats/{chat_id}").status_code, 200)
             self.assertEqual(client.delete(f"/chats/{chat_id}").status_code, 200)
+
+    def test_repository_delete_does_not_resurrect_legacy_conversations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy_sessions = root / "legacy-sessions"
+            legacy_chats = root / "legacy-chats"
+            session_store = SessionStore(legacy_sessions)
+            chat_store = ChatStore(legacy_chats)
+            session_id = "legacy-session"
+            chat_id = "legacy-chat"
+            session_store.save(Session(
+                session_id=session_id,
+                title="legacy session",
+                workspace_path=tmp,
+            ))
+            chat_store.save(Chat(chat_id=chat_id, title="legacy chat"))
+
+            repository = ConversationRepository(root / "sjtuclaw.db")
+            repository.initializeSync()
+            repository.createSync(ConversationRecord(
+                owner_type="session",
+                owner_id=session_id,
+                title="legacy session",
+                workspace_path=tmp,
+            ))
+            repository.createSync(ConversationRecord(
+                owner_type="chat",
+                owner_id=chat_id,
+                title="legacy chat",
+            ))
+            session_manager = SessionManager(session_store, repository=repository)
+            chat_manager = ChatManager(chat_store, repository=repository)
+            from fastapi import FastAPI
+            app = FastAPI()
+            app.include_router(createSessionRouter(
+                session_manager, repository=repository,
+            ))
+            app.include_router(createChatRouter(
+                chat_manager, repository=repository,
+            ))
+            client = TestClient(app)
+
+            self.assertEqual(client.delete(f"/sessions/{session_id}").status_code, 200)
+            self.assertEqual(client.delete(f"/chats/{chat_id}").status_code, 200)
+            self.assertFalse((legacy_sessions / f"{session_id}.json").exists())
+            self.assertFalse((legacy_chats / f"{chat_id}.json").exists())
+
+            restarted = ConversationRepository(root / "sjtuclaw.db")
+            restarted.initializeSync()
+            imported, skipped = restarted.migrateLegacyTreeSync(
+                legacy_sessions, legacy_chats,
+            )
+            self.assertEqual(imported, 0)
+            self.assertEqual(restarted.getSync("session", session_id), None)
+            self.assertEqual(restarted.getSync("chat", chat_id), None)
+
+    def test_repository_tombstone_blocks_legacy_reimport_if_cleanup_is_interrupted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy_chats = root / "legacy-chats"
+            store = ChatStore(legacy_chats)
+            chat_id = "interrupted-delete"
+            store.save(Chat(chat_id=chat_id, title="old"))
+            repository = ConversationRepository(root / "sjtuclaw.db")
+            repository.initializeSync()
+            repository.createSync(ConversationRecord(
+                owner_type="chat", owner_id=chat_id, title="old",
+            ))
+            self.assertTrue(repository.deleteSync("chat", chat_id))
+
+            restarted = ConversationRepository(root / "sjtuclaw.db")
+            restarted.initializeSync()
+            imported, _ = restarted.migrateLegacyTreeSync(None, legacy_chats)
+            self.assertEqual(imported, 0)
+            self.assertIsNone(restarted.getSync("chat", chat_id))
 
     def test_gateway_uses_async_pydantic_runner_when_wired(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

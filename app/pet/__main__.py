@@ -17,7 +17,7 @@ if _PROJECT_ROOT not in sys.path:
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from app.runtime import (  # noqa: E402
-    buildRuntime, getChatManager, getPydanticRunner,
+    buildRuntime, getChatManager, getPydanticRunner, getSchedulerManager,
 )
 from app.pet.Theme import appFont, globalQss, setTheme  # noqa: E402
 from app.pet.PetConfig import loadPetSettings  # noqa: E402
@@ -25,6 +25,8 @@ from app.pet.PetConfig import loadPetSettings  # noqa: E402
 
 def main() -> int:
     buildRuntime(interactive=False)
+    scheduler_manager = getSchedulerManager()
+    scheduler_manager.startStandaloneLoop()
     # Apply the configured theme BEFORE importing PetApp/ChatBubble: those
     # modules bind Theme's colour constants at import time, so the palette must
     # be selected first. Theme changes apply on next launch. Default is light.
@@ -35,7 +37,7 @@ def main() -> int:
     app.setApplicationName("SJTUClaw Pet")
     app.setFont(appFont())
     app.setStyleSheet(globalQss())
-    PetApp(getChatManager(), getPydanticRunner())
+    PetApp(getChatManager(), getPydanticRunner(), scheduler_manager)
     print("SJTUClaw 桌宠已启动。单击角色打开聊天，右键或托盘菜单可设置/退出。", file=sys.stderr)
     return app.exec()
 

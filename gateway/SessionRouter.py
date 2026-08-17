@@ -192,6 +192,7 @@ def createSessionRouter(
                 raise HTTPException(status_code=409, detail="Cannot delete a running Session")
             if not await repository.delete("session", session_id):
                 raise HTTPException(status_code=404, detail="Session not found")
+            session_manager.deleteLegacy(session_id)
             return {"ok": True}
         if agent_runtime is not None and agent_runtime.isOwnerBusy(session_id):
             raise HTTPException(status_code=409, detail="Cannot delete a running Session")

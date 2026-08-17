@@ -523,6 +523,8 @@ class SjtuclawApp(App):
         yield BottomArea()
 
     def on_mount(self) -> None:
+        if self.scheduler_manager is not None:
+            self.scheduler_manager.bindEventLoop(asyncio.get_running_loop())
         if self.session_id:
             session = self.session_manager.loadOrGet(self.session_id)
             if session is not None:
@@ -615,10 +617,16 @@ class SjtuclawApp(App):
     @work(thread=True, exclusive=True)
     def _runChat(self, message: str, skill_name: str | None = None) -> None:
         try:
-            asyncio.run(self.pydantic_runner.runStream(
-                "session", self.session_id, message, self._onEvent,
-                skill_name=skill_name,
-            ))
+            async def run() -> None:
+                await self.pydantic_runner.runStream(
+                    "session", self.session_id, message, self._onEvent,
+                    skill_name=skill_name,
+                )
+
+            if self.scheduler_manager is not None:
+                self.scheduler_manager.submitCoroutine(run()).result()
+            else:
+                asyncio.run(run())
         except Exception as e:
             self.post_message(ChatErrorMsg(detail=str(e)))
         finally:

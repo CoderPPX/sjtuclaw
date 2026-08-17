@@ -73,7 +73,7 @@ function StepFrame({ kind, copyText, children, streaming=false }) {
   );
 }
 
-function ToolDisclosure({ kind, toolName, text, isError=false }) {
+function ToolDisclosure({ kind, toolName, text, isError=false, open=false }) {
   const value = asCopyText(text);
   const isCall = kind === "call";
   const long = isLongToolText(value, isCall ? 140 : 300, isCall ? 4 : 7);
@@ -85,7 +85,7 @@ function ToolDisclosure({ kind, toolName, text, isError=false }) {
   const lines = value.split("\n").length;
   const summary = value.split("\n").find(line => line.trim()) || "No content";
   return (
-    <details className={"tool-disclosure "+(isCall?"call":"result")+(isError?" error":"")}>
+    <details open={open} className={"tool-disclosure "+(isCall?"call":"result")+(isError?" error":"")}>
       <summary>
         <span className="tool-disclosure-kind">{isCall ? "USE" : isError ? "TOOL ERROR" : "OBSERVATION"}</span>
         {toolName && <span className="tool-disclosure-name">{toolName}</span>}
@@ -98,13 +98,13 @@ function ToolDisclosure({ kind, toolName, text, isError=false }) {
   );
 }
 
-function ToolGroup({ group }) {
+function ToolGroup({ group, live=false }) {
   const steps = group.steps || [];
   const errors = steps.filter(step => step.result && step.result.is_error).length;
   const stepCount = steps.length;
   return (
     <StepFrame kind="tool_group" copyText={toolGroupCopyText(group)}>
-      <details className={"tool-chain"+(errors?" error":"")}>
+      <details open={live} className={"tool-chain"+(errors?" error":"")}>
         <summary>
           <span className="tool-chain-called">Called {stepCount} {stepCount===1?"tool":"tools"}</span>
           <span className="tool-chain-arrow">⌄</span>
@@ -125,8 +125,8 @@ function ToolGroup({ group }) {
                     {result && <small>{result.is_error ? "failed" : "returned"}</small>}
                     {!result && <small>pending</small>}
                   </div>
-                  {call && <ToolDisclosure kind="call" toolName={toolName} text={args}/>}
-                  <ToolDisclosure kind="result" toolName={toolName} text={output} isError={!!(result && result.is_error)}/>
+                  {call && <ToolDisclosure kind="call" toolName={toolName} text={args} open={live}/>}
+                  <ToolDisclosure kind="result" toolName={toolName} text={output} isError={!!(result && result.is_error)} open={live}/>
                 </div>
               </div>
             );
@@ -158,7 +158,7 @@ function ConversationAttachment({ att, meta, ownerId, ownerType, onPreview }) {
 }
 
 /* ── Step component ──────────────────────────────────────────────── */
-function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
+function Step({ msg, streaming, live=false, ownerId, ownerType, onPreviewImage }) {
   const t = msg.type;
   if (t === "user") return <StepFrame kind="user" copyText={msg.content}><div className="user-prompt">{msg.content}</div></StepFrame>;
   if (t === "assistant") return (
@@ -169,11 +169,11 @@ function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
     </StepFrame>);
   if (t === "tool_call") {
     const args = asCopyText(msg.arguments||{});
-    return <StepFrame kind="tool_call" copyText={args}><ToolDisclosure kind="call" toolName={msg.tool_name} text={args}/></StepFrame>;
+    return <StepFrame kind="tool_call" copyText={args}><ToolDisclosure kind="call" toolName={msg.tool_name} text={args} open={live}/></StepFrame>;
   }
   if (t === "tool_result") {
     const result = asCopyText(msg.result);
-    return <StepFrame kind="tool_result" copyText={result}><ToolDisclosure kind="result" toolName={msg.tool_name} text={result} isError={msg.is_error}/></StepFrame>;
+    return <StepFrame kind="tool_result" copyText={result}><ToolDisclosure kind="result" toolName={msg.tool_name} text={result} isError={msg.is_error} open={live}/></StepFrame>;
   }
   if (t === "image") {
     const att = {attachment_id:msg.attachment_id, filename:msg.filename||"generated", mime_type:msg.mime_type||"image/png"};
@@ -215,7 +215,16 @@ function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
   return null;
 }
 
-function Pending() { return (<div className="step step-pending"><div className="gutter"><span className="node"></span></div><div className="step-body"><div className="pending">working<span className="dots"><span>.</span><span>.</span><span>.</span></span></div></div></div>); }
+function StreamingCursor() {
+  return (
+    <div className="step step-assistant step-streaming">
+      <div className="gutter"><span className="node"></span></div>
+      <div className="step-body">
+        <div className="paper"><div className="paper-body"><span className="streaming-cursor"></span></div></div>
+      </div>
+    </div>
+  );
+}
 
 const MemoizedStep = React.memo(Step);
 const MemoizedToolGroup = React.memo(ToolGroup);
@@ -1456,13 +1465,15 @@ function App() {
   const currentId = currentByMode[mode] || "";
   const currentKey = ownerKey(mode, currentId);
   const {
-    messages, dispatchMsg, runsByOwner, setRunsByOwner, currentRun,
-    currentKeyRef, streamAbortControllersRef, setOwnerRun, clearOwnerRun,
+    messages, dispatchMsg, dispatchOwnerMsg, runsByOwner, runsByOwnerRef,
+    setRunsByOwner, currentRun, currentKeyRef, streamAbortControllersRef,
+    setOwnerRun, clearOwnerRun,
   } = useConversationState(currentKey);
   const pendingApproval = currentRun?.pendingApproval || null;
   const pendingAsk = currentRun?.pendingAsk || null;
   const loading = !!currentRun;
   const streaming = currentRun?.status === "streaming";
+  const cursorActive = loading && !pendingApproval && !pendingAsk && currentRun?.status !== "finishing";
   // Textarea is UNCONTROLLED: React must not own its value, otherwise during
   // IME composition a streaming/upload re-render triggers updateWrapper to
   // reset node.value back to stale state, killing the fcitx5 candidate.
@@ -1500,7 +1511,10 @@ function App() {
   const composingRef = useRef(false);
   const composerResizeFrameRef = useRef(0);
   const composerResizeRequestRef = useRef(null);
-  const refreshAbortRef = useRef(null);
+  const refreshAbortRef = useRef(new Map());
+  const contextSwitchSeqRef = useRef(0);
+  const modelRequestSeqRef = useRef(0);
+  const permissionRequestSeqRef = useRef(0);
   const creatingChatRef = useRef(false);
   const creatingChatPromiseRef = useRef(null);
   const menuRef = useRef(null);
@@ -1509,6 +1523,7 @@ function App() {
   const taskRefreshPendingRef = useRef(false);
   const uiRevisionRef = useRef(Number(UI_CONFIG && UI_CONFIG.revision) || 0);
   const uiSaveChainRef = useRef(Promise.resolve());
+  const sendInFlightRef = useRef(new Set());
   const [cmd, setCmd] = useState({open:false, items:[], replaceFrom:0, selected:0});
   const [wsInit, setWsInit] = useState(null); // {path, name} prefill for the WorkspaceDialog
   const cmdTimer = useRef(null);
@@ -1826,6 +1841,8 @@ function App() {
   }, [api, taskRuns, flash]);
 
   const changeMode = useCallback(async (permMode) => {
+    const requestSeq = ++permissionRequestSeqRef.current;
+    const requestKey = currentKeyRef.current;
     setPermMode(permMode);
     try {
       // Dispatch /approval <mode> so the backend command path is the single
@@ -1837,11 +1854,15 @@ function App() {
       const outcome = await r.json();
       if (outcome.kind === "error") {
         flash(outcome.message || "Couldn't switch mode.");
-        restorePermissionMode();
+        if (requestSeq === permissionRequestSeqRef.current && currentKeyRef.current === requestKey) {
+          restorePermissionMode();
+        }
       }
     } catch(e) {
       flash("Couldn't switch permission mode.");
-      restorePermissionMode();
+      if (requestSeq === permissionRequestSeqRef.current && currentKeyRef.current === requestKey) {
+        restorePermissionMode();
+      }
     }
   }, [flash, restorePermissionMode, currentId, mode]);
 
@@ -1852,6 +1873,8 @@ function App() {
       return;
     }
     const previous = modelSelection;
+    const requestSeq = ++modelRequestSeqRef.current;
+    const requestKey = ownerKey(mode, currentId);
     setModelSelection(nextSelection);
     const base = mode === "chat" ? "/chats/" : "/sessions/";
     try {
@@ -1859,11 +1882,17 @@ function App() {
         method:"PATCH", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({model_selection:nextSelection}),
       });
-      setModelSelection(item.model_selection || nextSelection);
-      if (mode === "chat") setChats(items=>items.map(value=>value.chat_id===currentId?{...value,...item}:value));
-      else setSessions(items=>items.map(value=>value.session_id===currentId?{...value,...item}:value));
+      if (requestSeq === modelRequestSeqRef.current && currentKeyRef.current === requestKey) {
+        setModelSelection(item.model_selection || nextSelection);
+      }
+      if (requestSeq === modelRequestSeqRef.current) {
+        if (mode === "chat") setChats(items=>items.map(value=>value.chat_id===currentId?{...value,...item}:value));
+        else setSessions(items=>items.map(value=>value.session_id===currentId?{...value,...item}:value));
+      }
     } catch (error) {
-      setModelSelection(previous);
+      if (requestSeq === modelRequestSeqRef.current && currentKeyRef.current === requestKey) {
+        setModelSelection(previous);
+      }
       flash(error?.status===409 ? "Wait for this run to finish before switching models." : "Couldn't switch models.");
     }
   }, [api, currentId, flash, loading, mode, modelSelection, pendingApproval, streaming]);
@@ -1932,20 +1961,27 @@ function App() {
 
   const refreshMessages = useCallback(async (id, targetMode=mode) => {
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
-    if (refreshAbortRef.current) refreshAbortRef.current.abort();
+    const targetKey = ownerKey(targetMode, id);
+    const previousController = refreshAbortRef.current.get(targetKey);
+    if (previousController) previousController.abort();
     const controller = new AbortController();
-    refreshAbortRef.current = controller;
+    refreshAbortRef.current.set(targetKey, controller);
     try {
       const item=await api(base+id, {signal:controller.signal});
-      if (currentKeyRef.current === ownerKey(targetMode, id)) {
-        dispatchMsg({type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
+      // A running owner has an optimistic, event-backed local buffer. The
+      // server history is intentionally one turn behind until the runner
+      // persists its final result, so never replace an active buffer with it.
+      if (!runsByOwnerRef.current[targetKey]) {
+        dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
       }
     } catch(e) {
       // Refresh is best effort; stale and aborted requests stay quiet.
     } finally {
-      if (refreshAbortRef.current === controller) refreshAbortRef.current = null;
+      if (refreshAbortRef.current.get(targetKey) === controller) {
+        refreshAbortRef.current.delete(targetKey);
+      }
     }
-  }, [api, mode]);
+  }, [api, dispatchOwnerMsg, mode, runsByOwnerRef]);
 
   useEffect(() => {
     if (!currentId) {
@@ -2032,14 +2068,17 @@ function App() {
     await switchContext(s.session_id, "session");
   };
 
-  const switchContext = async (id, targetMode=mode) => {
+  const switchContext = async (id, targetMode=mode, requestSeq=++contextSwitchSeqRef.current) => {
     setCtxMenu(null);
+    modelRequestSeqRef.current += 1;
+    permissionRequestSeqRef.current += 1;
     if (id === currentByMode[targetMode] && targetMode === mode) return;
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     // Defer setCurrentId until the session validates; a 404 (typo / stale id)
     // must leave the UI on the previous session, not a phantom one.
     try {
       const item = await api(base+id);
+      if (requestSeq !== contextSwitchSeqRef.current) return;
       setPreviewAtt(null);
       setStagedAttachments([]);
       setComposerValue("");
@@ -2050,13 +2089,19 @@ function App() {
       setModelSelection(effectiveSelection(modelCatalog, item.model_selection));
       setRejecting(false);
       setRejectDraft("");
-      dispatchMsg({type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
-      await loadAttachments(id, targetMode);
+      const targetKey = ownerKey(targetMode, id);
+      if (!runsByOwner[targetKey]) {
+        dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
+      }
+      await loadAttachments(id, targetMode, requestSeq);
     } catch(e) { flash(`Couldn't load this ${targetMode}.`); }
   };
 
   const changeContextMode = async (targetMode) => {
     if (targetMode === mode) return;
+    const requestSeq = ++contextSwitchSeqRef.current;
+    modelRequestSeqRef.current += 1;
+    permissionRequestSeqRef.current += 1;
     setShowTasks(false);
     setPreviewAtt(null);
     setAttachments([]);
@@ -2065,8 +2110,9 @@ function App() {
     setComposerValue("");
     setCmd({open:false, items:[], replaceFrom:0, selected:0});
     const id = selectedContextForMode(currentByMode, targetMode);
-    if (id) await switchContext(id, targetMode);
+    if (id) await switchContext(id, targetMode, requestSeq);
     else {
+      if (requestSeq !== contextSwitchSeqRef.current) return;
       currentKeyRef.current = "";
       setPermMode("ask");
       setModelSelection(effectiveSelection(modelCatalog, null));
@@ -2089,6 +2135,9 @@ function App() {
   const deleteContext = async (ownerId, targetMode=mode, ev) => {
     ev && ev.stopPropagation();
     setCtxMenu(null);
+    contextSwitchSeqRef.current += 1;
+    modelRequestSeqRef.current += 1;
+    permissionRequestSeqRef.current += 1;
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     try {
       await api(base+ownerId, { method:"DELETE" });
@@ -2269,8 +2318,15 @@ function App() {
     else send(v);
   };
 
-  const loadAttachments = async (id, targetMode=mode) => {
-    try { const d=await api("/attachments?"+ownerQuery(targetMode, id)); if (Array.isArray(d)) setAttachments(d); } catch(e) { setAttachments([]); }
+  const loadAttachments = async (id, targetMode=mode, requestSeq=contextSwitchSeqRef.current) => {
+    const targetKey = ownerKey(targetMode, id);
+    const isCurrent = () => requestSeq === contextSwitchSeqRef.current && currentKeyRef.current === targetKey;
+    try {
+      const d=await api("/attachments?"+ownerQuery(targetMode, id));
+      if (isCurrent() && Array.isArray(d)) setAttachments(d);
+    } catch(e) {
+      if (isCurrent()) setAttachments([]);
+    }
   };
 
   /* ── Upload (click + drag-drop) ───────────────────────────────── */
@@ -2289,30 +2345,38 @@ function App() {
       }
     }
     if (!uploadOwnerId) return;
+    const uploadKey = ownerKey(uploadMode, uploadOwnerId);
+    const isViewingUpload = () => currentKeyRef.current === uploadKey;
     setUploading(1);
     const xhr = new XMLHttpRequest();
     const fd = new FormData();
     fd.append("file", file);
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) setUploading(Math.round(100*e.loaded/e.lengthComputable)); };
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && isViewingUpload()) {
+        setUploading(Math.round(100*e.loaded/e.lengthComputable));
+      }
+    };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           const a=JSON.parse(xhr.responseText);
-          setAttachments(p => [...p, a]);
-          setStagedAttachments(p => [...p.filter(item => item.attachment_id !== a.attachment_id), a]);
-          if (isNativePreview(a)) setPreviewAtt(a);
-          dispatchMsg({type:"add-uploaded", attachment:a});
+          if (isViewingUpload()) {
+            setAttachments(p => [...p, a]);
+            setStagedAttachments(p => [...p.filter(item => item.attachment_id !== a.attachment_id), a]);
+            if (isNativePreview(a)) setPreviewAtt(a);
+          }
+          dispatchOwnerMsg(uploadKey, {type:"add-uploaded", attachment:a});
         } catch(e) {
-          dispatchMsg({type:"add-uploaded", filename:file.name});
+          dispatchOwnerMsg(uploadKey, {type:"add-uploaded", filename:file.name});
         }
-        setUploading(0);
-      } else { flash("Upload failed."); setUploading(0); }
+        if (isViewingUpload()) setUploading(0);
+      } else { flash("Upload failed."); if (isViewingUpload()) setUploading(0); }
     };
-    xhr.onerror = () => { flash("Upload failed."); setUploading(0); };
+    xhr.onerror = () => { flash("Upload failed."); if (isViewingUpload()) setUploading(0); };
     xhr.open("POST", API+"/attachments?"+ownerQuery(uploadMode, uploadOwnerId)+"&source="+encodeURIComponent(source||"web_upload"));
     xhr.send(fd);
     if (taRef.current) taRef.current.focus();
-  }, [currentId, flash, mode]);
+  }, [currentId, dispatchOwnerMsg, flash, mode]);
 
   const removeStagedAttachment = useCallback(async (attachment) => {
     if (!attachment || !currentId) return;
@@ -2369,18 +2433,26 @@ function App() {
   /* ── Abort ─────────────────────────────────────────────────────── */
   const abortChat = useCallback(async () => {
     if (!currentId || (!loading && !streaming && !pendingApproval)) return;
-    // Stop updating the browser immediately; the backend abort request below
-    // remains responsible for stopping the runtime itself.
     const controller = streamAbortControllersRef.current.get(currentKey);
-    if (controller) controller.abort();
+    // Let the server finish cancellation and persistence first. The SSE
+    // stream will close after ConversationRunner emits its terminal events;
+    // aborting the browser request here would make finally() refresh stale
+    // history before the cancelled turn has been saved.
+    const fallback = controller ? setTimeout(() => controller.abort(), 10000) : null;
     try {
-      await fetch(API+"/chat/abort", {
+      const response = await fetch(API+"/chat/abort", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify(mode === "chat"
           ? {chat_id:currentId, context_type:"chat"}
           : {session_id:currentId, context_type:"session"}),
       });
-    } catch(e) { /* fire-and-forget; the stream will end on its own */ }
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.ok === false) controller?.abort();
+    } catch(e) {
+      controller?.abort();
+    } finally {
+      if (fallback) clearTimeout(fallback);
+    }
   }, [currentId, currentKey, loading, streaming, pendingApproval, mode, streamAbortControllersRef]);
 
   /* ── Streaming send ────────────────────────────────────────────── */
@@ -2404,10 +2476,14 @@ function App() {
     }
     if (!runOwnerId) { flash("Choose a workspace first."); return; }
     const runKey = ownerKey(runMode, runOwnerId);
-    if (runsByOwner[runKey]) return;
+    // React state is updated asynchronously. Keep a synchronous owner gate as
+    // well, otherwise two rapid clicks can both pass the runsByOwner check and
+    // append duplicate optimistic messages before RunRegistry rejects one.
+    if (runsByOwner[runKey] || sendInFlightRef.current.has(runKey)) return;
+    sendInFlightRef.current.add(runKey);
     const isViewingRun = () => currentKeyRef.current === runKey;
-    dispatchMsg({type:"add", msg:{type:"user", content:body}});
-    dispatchMsg({type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
+    dispatchOwnerMsg(runKey, {type:"add", msg:{type:"user", content:body}});
+    dispatchOwnerMsg(runKey, {type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
     setComposerValue("");
     setStagedAttachments([]);
     setOwnerRun(runKey, {status:"streaming", mode:runMode, ownerId:runOwnerId, pendingApproval:null, startedAt:Date.now()});
@@ -2434,7 +2510,7 @@ function App() {
         lastFlushMs = now;
         const textChunk = queuedText;
         queuedText = "";
-        if (isViewingRun()) dispatchMsg({type:"widen", text:textChunk});
+        dispatchOwnerMsg(runKey, {type:"widen", text:textChunk});
       });
     };
     const flushTextNow = () => {
@@ -2443,7 +2519,7 @@ function App() {
       if (!queuedText) return;
       const textChunk = queuedText;
       queuedText = "";
-      if (isViewingRun()) dispatchMsg({type:"widen", text:textChunk});
+      dispatchOwnerMsg(runKey, {type:"widen", text:textChunk});
     };
     const queueText = (textChunk) => {
       queuedText += String(textChunk || "");
@@ -2464,10 +2540,20 @@ function App() {
       const reader = resp.body.getReader();
       for await (const ev of parseSSE(reader)) {
         if (ev.type === "text") {
-          if (isViewingRun()) queueText(ev.text);
+          setRunsByOwner(prev => {
+            const run = prev[runKey];
+            if (!run || run.status === "streaming") return prev;
+            return {...prev, [runKey]: {...run, status:"streaming"}};
+          });
+          queueText(ev.text);
         } else if (ev.type === "tool_call") {
           flushTextNow();
-          if (isViewingRun()) dispatchMsg({type:"add-tool", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, arguments:ev.arguments});
+          setRunsByOwner(prev => {
+            const run = prev[runKey];
+            if (!run || run.status === "tool") return prev;
+            return {...prev, [runKey]: {...run, status:"tool"}};
+          });
+          dispatchOwnerMsg(runKey, {type:"add-tool", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, arguments:ev.arguments});
         } else if (ev.type === "tool_result") {
           flushTextNow();
           // The ask_user tool's answer (or expiry/abort) surfaces as its
@@ -2479,20 +2565,31 @@ function App() {
             }
             return prev;
           });
-          if (isViewingRun()) dispatchMsg({type:"add-result", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
+          dispatchOwnerMsg(runKey, {type:"add-result", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
         } else if (ev.type === "done") {
           flushTextNow();
+          if (typeof ev.full_text === "string") dispatchOwnerMsg(runKey, {type:"finalize", text:ev.full_text});
         } else if (ev.type === "image") {
+          dispatchOwnerMsg(runKey, {type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
           if (isViewingRun()) {
-            dispatchMsg({type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
             setAttachments(a => [...a, {attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type, size:0}]);
           }
         } else if (ev.type === "error") {
           terminalError = String(ev.detail || "Unknown agent error");
-          if (isViewingRun()) dispatchMsg({type:"add-error", content:ev.detail});
-          else flash(`Background ${runMode} failed: ${ev.detail || "unknown error"}`);
-        } else if (ev.type === "status" && String(ev.status||"").startsWith("Compacted")) {
-          if (isViewingRun()) showNotice(ev.status);
+          dispatchOwnerMsg(runKey, {type:"add-error", content:ev.detail});
+          if (!isViewingRun()) flash(`Background ${runMode} failed: ${ev.detail || "unknown error"}`);
+        } else if (ev.type === "status") {
+          const backendStatus = String(ev.status || "");
+          const statusMap = {Thinking:"thinking", "Calling Tool":"tool", Idle:"finishing"};
+          const nextStatus = statusMap[backendStatus];
+          if (nextStatus) {
+            setRunsByOwner(prev => {
+              const run = prev[runKey];
+              if (!run || run.status === nextStatus) return prev;
+              return {...prev, [runKey]: {...run, status:nextStatus}};
+            });
+          }
+          if (backendStatus.startsWith("Compacted") && isViewingRun()) showNotice(backendStatus);
         } else if (ev.type === "approval_required") {
           setOwnerRun(runKey, {
             status:"approval",
@@ -2520,8 +2617,8 @@ function App() {
     } catch(er) {
       if (er.name !== "AbortError") {
         terminalError = "Couldn't reach the agent. " + er.message;
-        if (isViewingRun()) dispatchMsg({type:"add-error", content:terminalError});
-        else flash(`Background ${runMode} failed: ${er.message}`);
+        dispatchOwnerMsg(runKey, {type:"add-error", content:terminalError});
+        if (!isViewingRun()) flash(`Background ${runMode} failed: ${er.message}`);
       }
     } finally {
       if (frameId) cancelAnimationFrame(frameId);
@@ -2529,13 +2626,14 @@ function App() {
       if (streamAbortControllersRef.current.get(runKey) === controller) {
         streamAbortControllersRef.current.delete(runKey);
       }
+      sendInFlightRef.current.delete(runKey);
       clearOwnerRun(runKey);
       if (isViewingRun()) {
         await refreshMessages(runOwnerId, runMode);
         // History refresh intentionally replaces optimistic stream messages.
         // The durable failure entry omits provider details, so restore the SSE
         // diagnostic after refresh instead of letting it flash once and vanish.
-        if (terminalError) dispatchMsg({type:"add-error", content:terminalError});
+        if (terminalError) dispatchOwnerMsg(runKey, {type:"add-error", content:terminalError});
       }
     }
   };
@@ -2687,11 +2785,11 @@ function App() {
               <>
                 {renderedMessages.map((m,i,grouped) => {
                   const isLast = i===grouped.length-1;
-                  const s = streaming && isLast && m.type==="assistant";
-                  if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m}/>;
-                  return <MemoizedStep key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
+                  const s = cursorActive && isLast && m.type==="assistant";
+                  if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m} live={cursorActive}/>;
+                  return <MemoizedStep key={i} msg={m} streaming={s} live={cursorActive} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
                 })}
-                {loading && !streaming && !pendingApproval && <Pending/>}
+                {cursorActive && (!renderedMessages.length || renderedMessages[renderedMessages.length - 1].type !== "assistant") && <StreamingCursor/>}
               </>
             )}
           </div>

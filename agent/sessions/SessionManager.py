@@ -34,6 +34,8 @@ class SessionManager:
         """Load all sessions from disk into memory on startup."""
         sids = self._store.list()
         for sid in sids:
+            if self._repository is not None and self._repository.isTombstonedSync("session", sid):
+                continue
             try:
                 session = self._store.load(sid)
             except SessionStoreError as e:
@@ -198,6 +200,16 @@ class SessionManager:
             else:
                 self._current_session_id = None  # no auto-Default on delete
         return True
+
+    def deleteLegacy(self, session_id: str) -> None:
+        """Remove the legacy JSON/cache after a repository-backed delete."""
+        self._sessions.pop(session_id, None)
+        self._store.delete(session_id)
+        for cleaner in self._cleaners:
+            try:
+                cleaner.deleteForSession(session_id)
+            except Exception as error:
+                print(f"Warning: session cleanup failed for {session_id[:8]}...: {error}", file=sys.stderr)
 
     def current(self) -> Session | None:
         """Return the current active session."""

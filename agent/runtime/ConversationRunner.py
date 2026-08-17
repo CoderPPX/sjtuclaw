@@ -538,6 +538,19 @@ class PydanticConversationRunner:
             OwnerKey(owner_type=owner_type, owner_id=owner_id)
         )
 
+    async def abortAndWait(
+        self,
+        owner_type: str,
+        owner_id: str,
+        timeout: float = 10.0,
+    ) -> bool:
+        """Cancel a run and wait for history persistence to finish."""
+        owner = OwnerKey(owner_type=owner_type, owner_id=owner_id)
+        cancelled = self._runs.cancel(owner)
+        if not cancelled:
+            return False
+        return await self._runs.waitForOwner(owner, timeout=timeout)
+
     def isBusy(self, owner_type: str, owner_id: str) -> bool:
         return self._runs.getOwner(
             OwnerKey(owner_type=owner_type, owner_id=owner_id)

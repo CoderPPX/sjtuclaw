@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sys
-import unittest
+import asyncio
 from pathlib import Path
+import tempfile
+import unittest
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -50,6 +52,19 @@ class _QueuedRT(_FakeRT):
             on_started()
             self.seen.append("running")
         return self.reply
+
+
+class _FakePydanticRunner:
+    def __init__(self) -> None:
+        self.loop = None
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def runStream(self, _owner_type, _owner_id, _prompt, **_kwargs):
+        self.loop = asyncio.get_running_loop()
+        self.started.set()
+        await self.release.wait()
+        return "pydantic reply"
 
 
 def _task(name="t"):
@@ -105,6 +120,38 @@ class SchedulerHistoryTest(unittest.TestCase):
     def test_disabled_task_has_disabled_status(self):
         t = SchedulerTask(session_id="s1", name="t", prompt="p", cron_expression="*/5 * * * *", enabled=False)
         self.assertEqual(t.status, "disabled")
+
+
+class PydanticSchedulerLoopTest(unittest.IsolatedAsyncioTestCase):
+    async def test_pydantic_scheduler_run_uses_bound_runtime_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = _FakePydanticRunner()
+            manager = SchedulerManager(
+                None,
+                _FakeSM(),
+                tasks_dir=Path(tmp),
+                conversation_runner=runner,
+            )
+            task = _task("pydantic-loop")
+
+            # A trigger before application startup is queued, not executed in
+            # a private asyncio.run loop.
+            manager._handleTrigger(task)
+            self.assertEqual(task.status, "queued")
+
+            loop = asyncio.get_running_loop()
+            manager.bindEventLoop(loop)
+            await asyncio.wait_for(runner.started.wait(), timeout=1)
+            self.assertIs(runner.loop, loop)
+            self.assertEqual(task.status, "running")
+
+            runner.release.set()
+            for _ in range(20):
+                if manager.listRuns(task.taskId):
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(manager.listRuns(task.taskId)[0]["reply"], "pydantic reply")
+            manager.unbindEventLoop(loop)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,8 @@ class ChatManager:
 
     def _loadExistingChats(self) -> None:
         for chat_id in self._store.list():
+            if self._repository is not None and self._repository.isTombstonedSync("chat", chat_id):
+                continue
             try:
                 self._chats[chat_id] = self._store.load(chat_id)
             except ChatStoreError as error:
@@ -160,6 +162,21 @@ class ChatManager:
         if self._current_chat_id == chat_id:
             self._current_chat_id = next(iter(self._chats), None)
         return True
+
+    def deleteLegacy(self, chat_id: str) -> None:
+        """Remove the legacy JSON/cache after a repository-backed delete.
+
+        Repository-backed Gateway deletes are authoritative in SQLite, but
+        legacy JSON must also disappear or startup migration can resurrect the
+        conversation on the next process launch.
+        """
+        self._chats.pop(chat_id, None)
+        self._store.delete(chat_id)
+        for cleaner in self._cleaners:
+            try:
+                cleaner.deleteForSession(chat_id)
+            except Exception as error:
+                print(f"Warning: chat cleanup failed for {chat_id[:8]}...: {error}", file=sys.stderr)
 
     def current(self) -> Chat | None:
         if self._current_chat_id is None:

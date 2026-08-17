@@ -167,6 +167,26 @@ class RunRegistryTest(unittest.IsolatedAsyncioTestCase):
         release.set()
         await first
 
+    async def test_wait_for_owner_completes_after_lease_releases(self) -> None:
+        registry = RunRegistry()
+        owner = OwnerKey(owner_type="chat", owner_id="wait-completion")
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def holder() -> None:
+            async with registry.hold(owner) as lease:
+                lease.register("run-completion", _Token())
+                entered.set()
+                await release.wait()
+
+        task = asyncio.create_task(holder())
+        await entered.wait()
+        waiter = asyncio.create_task(registry.waitForOwner(owner, timeout=1))
+        await asyncio.sleep(0)
+        release.set()
+        self.assertTrue(await waiter)
+        await task
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

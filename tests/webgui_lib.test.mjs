@@ -42,6 +42,14 @@ test("stream abort controllers are owner-scoped", async () => {
   assert.doesNotMatch(source, /streamAbortRef/);
 });
 
+test("context switching guards stale owner-bound async responses", async () => {
+  const source = await readFile("app/webgui/app.jsx", "utf8");
+  assert.match(source, /contextSwitchSeqRef/);
+  assert.match(source, /requestSeq !== contextSwitchSeqRef\.current/);
+  assert.match(source, /const uploadKey = ownerKey\(uploadMode, uploadOwnerId\)/);
+  assert.match(source, /refreshAbortRef = useRef\(new Map\(\)\)/);
+});
+
 test("task date conversion rejects past dates and preserves local offset", () => {
   const result = localDateTimeToIso("2099-01-02", "03:04");
   assert.match(result.iso, /^2099-01-02T03:04:00[+-]\d{2}:\d{2}$/);
@@ -160,6 +168,30 @@ test("message reducer and tool grouping preserve tool-call/result pairing", () =
   assert.equal(grouped.length, 1);
   assert.equal(grouped[0].type, "tool_group");
   assert.equal(grouped[0].steps[0].result.result, "ok");
+});
+
+test("message reducer finalizes streamed assistant text from the terminal event", () => {
+  let messages = msgReducer([], { type: "add", msg: { type: "assistant", content: "partial" } });
+  messages = msgReducer(messages, { type: "finalize", text: "authoritative final text" });
+  assert.deepEqual(messages, [{ type: "assistant", content: "authoritative final text" }]);
+
+  messages = msgReducer([{ type: "tool_result", result: "ok" }], { type: "finalize", text: "after tool" });
+  assert.equal(messages.at(-1).content, "after tool");
+});
+
+test("message reducer keeps an intermediate tool call visible before its result", () => {
+  const messages = msgReducer([], {
+    type: "add-tool",
+    tool_call_id: "call-1",
+    tool_name: "read_file",
+    arguments: {path: "README.md"},
+  });
+  assert.deepEqual(messages, [{
+    type: "tool_call",
+    tool_call_id: "call-1",
+    tool_name: "read_file",
+    arguments: {path: "README.md"},
+  }]);
 });
 
 test("composer sizing grows, caps, and reports scrollbar state", () => {

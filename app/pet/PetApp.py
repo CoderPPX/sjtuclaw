@@ -36,11 +36,12 @@ class ChatWorker(QThread):
     finished_ok = pyqtSignal()
     failed = pyqtSignal(str)
 
-    def __init__(self, chat_id: str, text: str, pydantic_runner) -> None:
+    def __init__(self, chat_id: str, text: str, pydantic_runner, scheduler_manager=None) -> None:
         super().__init__()
         self._chat_id = chat_id
         self._text = text
         self._pydantic_runner = pydantic_runner
+        self._scheduler_manager = scheduler_manager
 
     def run(self) -> None:
         try:
@@ -48,18 +49,25 @@ class ChatWorker(QThread):
                 if isinstance(ev, AssistantDeltaEvent) and ev.text:
                     self.delta.emit(ev.text)
 
-            asyncio.run(self._pydantic_runner.runStream(
-                "chat", self._chat_id, self._text, on_event,
-            ))
+            async def run() -> None:
+                await self._pydantic_runner.runStream(
+                    "chat", self._chat_id, self._text, on_event,
+                )
+
+            if self._scheduler_manager is not None:
+                self._scheduler_manager.submitCoroutine(run()).result()
+            else:
+                asyncio.run(run())
             self.finished_ok.emit()
         except Exception as e:  # surface to the UI
             self.failed.emit(str(e))
 
 
 class PetApp(QObject):
-    def __init__(self, chat_manager: ChatManager, pydantic_runner) -> None:
+    def __init__(self, chat_manager: ChatManager, pydantic_runner, scheduler_manager=None) -> None:
         super().__init__()
         self._pydantic_runner = pydantic_runner
+        self._scheduler_manager = scheduler_manager
         self._chat_manager = chat_manager
         self._chat_id: str = self._ensureChat()
         self._settings: PetSettings = loadPetSettings()
@@ -164,6 +172,7 @@ class PetApp(QObject):
             self._chat_id,
             text,
             self._pydantic_runner,
+            self._scheduler_manager,
         )
         self._worker.delta.connect(self._chat.appendDelta)
         self._worker.finished_ok.connect(self._onDone)

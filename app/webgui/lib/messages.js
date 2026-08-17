@@ -14,6 +14,16 @@ export function msgReducer(msgs, action) {
       }
       return next;
     }
+    case "finalize": {
+      const content = String(action.text || "");
+      const next = [...msgs];
+      if (next.length && next[next.length - 1].type === "assistant") {
+        next[next.length - 1] = { ...next[next.length - 1], content };
+      } else {
+        next.push({ type: "assistant", content });
+      }
+      return next;
+    }
     case "add-tool": {
       const next = [...msgs];
       if (next.length && next[next.length - 1].type === "assistant" && !(next[next.length - 1].content || "").trim()) next.pop();
