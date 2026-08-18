@@ -2833,15 +2833,23 @@ function App() {
                       onKeyDown={onKey}
                       onCompositionStart={() => {
                         composingRef.current = true;
+                        // Keep the current composition line reachable while
+                        // resize is paused. Qt WebEngine otherwise clips a
+                        // wrapped candidate at Chat's compact height.
+                        taRef.current?.classList.add("is-composing");
                         if (composerResizeFrameRef.current) cancelAnimationFrame(composerResizeFrameRef.current);
                         composerResizeFrameRef.current = 0;
                         composerResizeRequestRef.current = null;
                       }}
                       onCompositionEnd={e => {
+                        const textarea = e.currentTarget;
                         composingRef.current = false;
                         // One size measurement after the candidate is committed is
                         // enough; doing it for every intermediate candidate flashes.
-                        scheduleComposerResize(e.currentTarget, {forceMeasure:true});
+                        scheduleComposerResize(textarea, {forceMeasure:true});
+                        // Leave the temporary overflow policy in place until the
+                        // queued measurement has run, avoiding a one-frame clip.
+                        requestAnimationFrame(() => textarea.classList.remove("is-composing"));
                       }}
                       placeholder={mode === "chat" ? "Message SJTUClaw" : "Describe what you need done…"}
                       rows={mode === "session" ? 3 : 1}/>

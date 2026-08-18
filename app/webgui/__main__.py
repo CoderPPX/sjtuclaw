@@ -108,6 +108,7 @@ class DesktopApp(QMainWindow):
         super().__init__()
         self._session_manager: SessionManager = session_manager
         self.setWindowTitle("SJTUClaw Desktop")
+        self.setMinimumSize(1024, 640)
         self.resize(1200, 800)
 
         self._webview: QWebEngineView = QWebEngineView()

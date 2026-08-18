@@ -2350,3 +2350,63 @@ button:active:not(:disabled) {
     display: none;
   }
 }
+
+/* ── Final desktop size policy ────────────────────────────────────
+ * DesktopApp enforces the same minimum window size. Keep the browser
+ * fallback and the Qt surface on one contract, and let the main column absorb
+ * all remaining width. This block is intentionally last: app.css contains
+ * legacy responsive fallbacks and this stylesheet is loaded after it. */
+:root {
+  --sidebar-width: 260px;
+  --content-width: 768px;
+  --desktop-min-width: 1024px;
+  --desktop-min-height: 640px;
+  --topbar-height: 58px;
+}
+
+html,
+body,
+#root {
+  min-width: var(--desktop-min-width);
+  min-height: var(--desktop-min-height);
+}
+
+#root {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+
+.sidebar {
+  width: var(--sidebar-width);
+  flex-basis: var(--sidebar-width);
+}
+
+.topbar {
+  min-height: var(--topbar-height);
+  flex-basis: var(--topbar-height);
+}
+
+.composer {
+  width: min(var(--content-width), calc(100% - 32px));
+}
+
+.session-composer textarea {
+  min-height: 112px;
+  height: 112px;
+}
+
+/* Keep a wrapped IME candidate visible while resize is deferred until
+ * compositionend. The browser will scroll the caret into view without moving
+ * the candidate popup on every transient composition event. */
+.chat-composer textarea.is-composing {
+  overflow-y: auto;
+}
+
+@media (min-width: 1024px) and (max-width: 1279px) {
+  :root {
+    --sidebar-width: 240px;
+  }
+
+  .conversation {
+    padding-inline: 20px;
+  }
+}

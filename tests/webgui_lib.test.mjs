@@ -200,7 +200,10 @@ test("composer sizing grows, caps, and reports scrollbar state", () => {
   const textarea = {
     scrollHeight: 220,
     style: {},
-    classList: { toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); } },
+    classList: {
+      toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); },
+      contains(name) { return classes.has(name); },
+    },
     closest() {
       return { classList: { toggle(name, enabled) { enabled ? rowClasses.add(name) : rowClasses.delete(name); } } };
     },
@@ -236,6 +239,65 @@ test("composer resizing does not reset height while text is only growing", () =>
   textarea.scrollHeight = 42;
   resizeComposerTextarea(textarea, "chat", {allowShrink:true});
   assert.equal(textarea.style.height, "42px");
+});
+
+test("Chat measures compact width before toggling expanded layout while deleting long text", () => {
+  const rowClasses = new Set();
+  let compactHeight = 64;
+  const textarea = {
+    style: {},
+    get scrollHeight() {
+      // Expanded layout has more input width and would report one line. The
+      // implementation must deliberately measure the compact layout instead.
+      return rowClasses.has("is-expanded") ? 42 : compactHeight;
+    },
+    classList: {
+      toggle(name, enabled) {
+        enabled ? rowClasses.add(name) : rowClasses.delete(name);
+      },
+      contains(name) { return rowClasses.has(name); },
+      add(name) { rowClasses.add(name); },
+      remove(name) { rowClasses.delete(name); },
+    },
+    closest() {
+      return {classList: {toggle(name, enabled) {
+        enabled ? rowClasses.add(name) : rowClasses.delete(name);
+      }, contains(name) { return rowClasses.has(name); },
+      remove(name) { rowClasses.delete(name); },
+      add(name) { rowClasses.add(name); }}};
+    },
+  };
+
+  resizeComposerTextarea(textarea, "chat");
+  assert.equal(textarea.style.height, "64px");
+  assert.ok(rowClasses.has("is-expanded"));
+
+  resizeComposerTextarea(textarea, "chat", {allowShrink:true});
+  assert.equal(textarea.style.height, "64px");
+  assert.ok(rowClasses.has("is-expanded"));
+
+  compactHeight = 42;
+  resizeComposerTextarea(textarea, "chat", {allowShrink:true});
+  assert.equal(textarea.style.height, "42px");
+  assert.ok(!rowClasses.has("is-expanded"));
+});
+
+test("composer policy keeps IME composition visible and uses the PC size contract", async () => {
+  const source = await readFile("app/webgui/app.jsx", "utf8");
+  const css = await readFile("app/webgui/chatgpt.css", "utf8");
+  const desktop = await readFile("app/webgui/__main__.py", "utf8");
+
+  assert.match(source, /classList\.add\("is-composing"\)/);
+  assert.match(source, /classList\.remove\("is-composing"\)/);
+  assert.equal(COMPOSER_LIMITS.chat.max, 176);
+  assert.equal(COMPOSER_LIMITS.session.min, 112);
+  assert.match(css, /\.chat-composer textarea\.is-composing\s*\{\s*overflow-y:\s*auto;/);
+  assert.match(css, /--sidebar-width:\s*260px/);
+  assert.match(css, /--content-width:\s*768px/);
+  assert.match(css, /grid-template-columns:\s*var\(--sidebar-width\) minmax\(0, 1fr\)/);
+  assert.match(css, /--sidebar-width:\s*240px/);
+  assert.match(css, /min-width:\s*var\(--desktop-min-width\)/);
+  assert.match(desktop, /setMinimumSize\(1024, 640\)/);
 });
 
 test("provider catalog helpers preserve provider-scoped model identity", () => {
