@@ -33,6 +33,7 @@ try:
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.providers.openai import OpenAIProvider
     from pydantic_ai.providers.anthropic import AnthropicProvider
+    from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
     from pydantic_ai.toolsets import FunctionToolset
 except ImportError:  # pragma: no cover - depends on the active interpreter
     PYDANTIC_AI_AVAILABLE = False
@@ -174,20 +175,24 @@ class PydanticAiApiSpikeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.output, '{"protected":"a"}')
 
     async def test_custom_openai_and_anthropic_provider_construction(self) -> None:
-        openai_model = OpenAIChatModel(
-            "model-a",
-            provider=OpenAIProvider(
-                base_url="https://openai.example.invalid/v1",
-                api_key="configured-key",
-            ),
-        )
-        anthropic_model = AnthropicModel(
-            "model-b",
-            provider=AnthropicProvider(
-                base_url="https://anthropic.example.invalid",
-                api_key="configured-key",
-            ),
-        )
+        # pydanticai providers build an httpx client at construction; the same
+        # compatibleProxyEnvironment guard the runtime uses keeps a live
+        # socks:// ALL_PROXY from crashing this (and any local test run).
+        with compatibleProxyEnvironment():
+            openai_model = OpenAIChatModel(
+                "model-a",
+                provider=OpenAIProvider(
+                    base_url="https://openai.example.invalid/v1",
+                    api_key="configured-key",
+                ),
+            )
+            anthropic_model = AnthropicModel(
+                "model-b",
+                provider=AnthropicProvider(
+                    base_url="https://anthropic.example.invalid",
+                    api_key="configured-key",
+                ),
+            )
         self.assertEqual(openai_model.model_name, "model-a")
         self.assertEqual(anthropic_model.model_name, "model-b")
 

@@ -9,6 +9,7 @@ from pydantic_ai import Agent, BinaryContent
 from agent.conversations.HistoryCodec import legacyMessagesToHistory
 from agent.providers.Errors import LLMError
 from agent.providers.ModelCatalog import ModelCatalog
+from agent.providers.PydanticModelFactory import buildPydanticModel
 from agent.providers.AuxiliaryTypes import AuxiliaryStreamDelta
 from agent.runtime.Messages import (
     AssistantMessage,
@@ -16,10 +17,6 @@ from agent.runtime.Messages import (
     SystemMessage,
     UserMessage,
 )
-from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
-from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
-from pydantic_ai.providers.anthropic import AnthropicProvider
-from pydantic_ai.providers.openai import OpenAIProvider
 
 
 class PydanticCatalogClient:
@@ -31,30 +28,10 @@ class PydanticCatalogClient:
     def _model(self) -> tuple[Any, dict[str, Any]]:
         context = self._catalog.currentContext()
         config = context.config
-        common: dict[str, Any] = {
+        settings: dict[str, Any] = {
             "max_tokens": config.max_tokens,
         }
-        if config.type == "openai":
-            model = OpenAIChatModel(
-                config.model,
-                provider=OpenAIProvider(
-                    base_url=config.base_url,
-                    api_key=config.api_key,
-                ),
-                settings=OpenAIChatModelSettings(**common),
-            )
-        elif config.type == "anthropic":
-            model = AnthropicModel(
-                config.model,
-                provider=AnthropicProvider(
-                    base_url=config.base_url,
-                    api_key=config.api_key,
-                ),
-                settings=AnthropicModelSettings(**common),
-            )
-        else:
-            raise LLMError(f"Unsupported provider type: {config.type}")
-        return model, common
+        return buildPydanticModel(config, settings), settings
 
     def chatStream(
         self,

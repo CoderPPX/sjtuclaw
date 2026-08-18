@@ -21,10 +21,6 @@ from pydantic_ai import (
     TextContent,
     UsageLimits,
 )
-from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
-from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
-from pydantic_ai.providers.anthropic import AnthropicProvider
-from pydantic_ai.providers.openai import OpenAIProvider
 
 from agent.conversations.Conversation import OwnerKey
 from agent.conversations.HistoryCodec import (
@@ -34,6 +30,7 @@ from agent.conversations.HistoryCodec import (
 from agent.approval.InteractionBroker import InteractionBroker
 from agent.approval.PermissionPolicy import PermissionPolicy
 from agent.providers.ModelCatalog import ModelCatalog
+from agent.providers.PydanticModelFactory import buildPydanticModel
 from agent.runtime.RunRegistry import RunRegistry
 from agent.runtime.Conversation import Conversation
 from agent.runtime.StreamEvents import (
@@ -722,14 +719,7 @@ class PydanticConversationRunner:
                     if budget is not None:
                         body["thinking_budget"] = budget
                 settings["extra_body"] = body
-            return OpenAIChatModel(
-                config.model,
-                provider=OpenAIProvider(
-                    base_url=config.base_url,
-                    api_key=config.api_key,
-                ),
-                settings=OpenAIChatModelSettings(**settings),
-            )
+            return buildPydanticModel(config, settings)
         if config.type == "anthropic":
             settings = {
                 "max_tokens": config.max_tokens,
@@ -753,14 +743,11 @@ class PydanticConversationRunner:
                     if reasoning.wire_format == "openrouter_reasoning"
                     else {"enable_thinking": True}
                 )
-            return AnthropicModel(
-                config.model,
-                provider=AnthropicProvider(
-                    base_url=config.base_url,
-                    api_key=config.api_key,
-                ),
-                settings=AnthropicModelSettings(**settings),
-            )
+            # Proxy env is normalized too (compatibleProxyEnvironment): pydanticai's
+            # provider constructs an httpx.AsyncClient here, and an unsupported
+            # socks:// ALL_PROXY would otherwise crash it at construction (same
+            # failure LLMClient._initClient guards against).
+            return buildPydanticModel(config, settings)
         raise RuntimeError(f"Unsupported model type: {config.type}")
 
     def _usageLimits(self) -> UsageLimits | None:
