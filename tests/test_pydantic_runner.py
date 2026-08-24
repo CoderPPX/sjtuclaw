@@ -46,11 +46,76 @@ from agent.approval.PermissionsConfig import PermissionsConfig  # noqa: E402
 from agent.sessions.SessionManager import SessionManager  # noqa: E402
 from agent.sessions.SessionStore import SessionStore  # noqa: E402
 from agent.workspace.WorkspaceManager import WorkspaceManager  # noqa: E402
+from agent.workflows.WorkflowRegistry import WorkflowRegistry  # noqa: E402
 @unittest.skipUnless(
     PYDANTIC_AI_AVAILABLE,
     "install pydantic-ai-slim in the active interpreter",
 )
 class PydanticConversationRunnerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_keeps_campus_tools_direct_and_adds_culture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = ChatManager(ChatStore(Path(tmp)))
+            chat = manager.new("Chat harness")
+            model = TestModel(custom_output_text="done", call_tools=[])
+            runner = PydanticConversationRunner(
+                session_manager=None,
+                chat_manager=manager,
+                context_builder=mock.Mock(
+                    build=mock.Mock(return_value=[SystemMessage(content="sys")])
+                ),
+                interaction_broker=InteractionBroker(),
+                workflow_registry=WorkflowRegistry(),
+                canvas_client=object(),
+                shuiyuan_client=object(),
+                model_resolver=lambda _owner: model,
+            )
+
+            await runner.runStream("chat", chat.chatId, "search campus information")
+
+            params = model.last_model_request_parameters
+            assert params is not None
+            names = {tool.name for tool in params.function_tools or []}
+            self.assertIn("read_shuiyuan_culture", names)
+            self.assertIn("search_shuiyuan", names)
+            self.assertIn("run_workflow", names)
+            self.assertIn("canvas_list_courses", names)
+            self.assertNotIn("canvas_submit_assignment", names)
+            self.assertNotIn("read_attachment", names)
+            self.assertNotIn("search_tools", names)
+
+    async def test_session_defers_optional_campus_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions = SessionManager(SessionStore(Path(tmp) / "sessions"))
+            session = sessions.new(tmp, "Session harness")
+            workspace = WorkspaceManager()
+            workspace.bindWorkspace(session.sessionId, tmp)
+            model = TestModel(custom_output_text="done", call_tools=[])
+            runner = PydanticConversationRunner(
+                session_manager=sessions,
+                chat_manager=None,
+                context_builder=mock.Mock(
+                    build=mock.Mock(return_value=[SystemMessage(content="sys")])
+                ),
+                workspace_manager=workspace,
+                workflow_registry=WorkflowRegistry(),
+                canvas_client=object(),
+                shuiyuan_client=object(),
+                model_resolver=lambda _owner: model,
+            )
+
+            await runner.runStream("session", session.sessionId, "inspect the repository")
+
+            params = model.last_model_request_parameters
+            assert params is not None
+            definitions = {tool.name: tool for tool in params.function_tools or []}
+            self.assertIn("read_file", definitions)
+            self.assertIn("search_tools", definitions)
+            self.assertTrue(definitions["canvas_list_courses"].defer_loading)
+            self.assertTrue(definitions["search_shuiyuan"].defer_loading)
+            self.assertFalse(definitions["read_file"].defer_loading)
+            self.assertNotIn("read_attachment", definitions)
+            self.assertNotIn("copy_attachment_to_workspace", definitions)
+
     async def test_chat_streams_and_persists_pydantic_result(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             manager = ChatManager(ChatStore(Path(tmp)))

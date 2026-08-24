@@ -238,7 +238,7 @@ class CompactCommandTest(unittest.TestCase):
 
 class SkillCommandTest(unittest.TestCase):
     def setUp(self):
-        self.tracker = FakeTracker({"s1": [{"skill_name": "course-report", "source": "explicit", "user_task": "write"}]})
+        self.tracker = FakeTracker({"s1": [{"skill_name": "shuiyuan-deepsearch", "source": "explicit", "user_task": "research"}]})
         self.reg = CommandRegistry()
         self.reg.registerAll(buildSkillCommands(SkillRegistry(), self.tracker))
 
@@ -246,12 +246,12 @@ class SkillCommandTest(unittest.TestCase):
         o = self.reg.dispatch("/skill list")
         self.assertEqual(o.kind, "result")
         names = [l.split(" - ")[0] for l in o.result["lines"]]
-        self.assertIn("course-report", names)
+        self.assertIn("shuiyuan-deepsearch", names)
 
     def test_show(self):
-        o = self.reg.dispatch("/skill show course-report")
+        o = self.reg.dispatch("/skill show shuiyuan-deepsearch")
         self.assertEqual(o.kind, "result")
-        self.assertTrue(any("course-report" in l for l in o.result["lines"]))
+        self.assertTrue(any("shuiyuan-deepsearch" in l for l in o.result["lines"]))
 
     def test_show_unknown(self):
         self.assertEqual(self.reg.dispatch("/skill show nope").kind, "error")
@@ -267,17 +267,17 @@ class SkillCommandTest(unittest.TestCase):
         self.assertIn("No active session", o.message)
 
     def test_run_emits_intent(self):
-        o = self.reg.dispatch("/skill course-report write a 2000-word report")
+        o = self.reg.dispatch("/skill shuiyuan-deepsearch research the topic")
         self.assertEqual(o.kind, "intent")
         self.assertEqual(o.intent.kind, "skill_run")
-        self.assertEqual(o.intent.skill_name, "course-report")
-        self.assertIn("2000", o.intent.task)
+        self.assertEqual(o.intent.skill_name, "shuiyuan-deepsearch")
+        self.assertIn("research", o.intent.task)
 
     def test_run_unknown_skill(self):
         self.assertEqual(self.reg.dispatch("/skill nope do something").kind, "error")
 
     def test_run_missing_task(self):
-        self.assertEqual(self.reg.dispatch("/skill course-report").kind, "error")
+        self.assertEqual(self.reg.dispatch("/skill shuiyuan-deepsearch").kind, "error")
 
 
 # ── Exit ─────────────────────────────────────────────────────────────────────
@@ -357,7 +357,7 @@ class CommandRouterFamiliesTest(unittest.TestCase):
 
     def test_skill_run_intent_via_router(self):
         r = self.client.post("/commands/dispatch",
-                             json={"input": "/skill course-report write a report", "session_id": "s1"})
+                             json={"input": "/skill shuiyuan-deepsearch research a topic", "session_id": "s1"})
         body = r.json()
         self.assertEqual(body["kind"], "intent")
         self.assertEqual(body["intent"]["kind"], "skill_run")

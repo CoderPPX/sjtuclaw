@@ -28,10 +28,8 @@ agent/skills/
 agent/tools/
 └── SkillTools.py          # SelectSkillTool (auto selection)
 
-skills/                     # 示例 Skill 目录
-├── course-report/SKILL.md
-├── material-summary/SKILL.md
-└── presentation-outline/SKILL.md
+skills/                     # 当前保留的 Skill 目录
+└── shuiyuan-deepsearch/SKILL.md
 ```
 
 ## 关键设计
@@ -52,9 +50,9 @@ class Skill:
 
 **Explicit（显式）**：
 ```
-用户: /skill course-report 帮我写Python报告
+用户: /skill shuiyuan-deepsearch 研究一个水源问题
        ↓
-AgentRuntime.run(skill_name="course-report")
+AgentRuntime.run(skill_name="shuiyuan-deepsearch")
        ↓
 ContextBuilder 注入完整 Skill 内容
        ↓
@@ -67,7 +65,7 @@ LLM 按 Skill 指令完成任务
        ↓
 ContextBuilder 注入 Skill Index（仅 name + description）
        ↓
-LLM 判断 → ToolCall select_skill("course-report", reason="...")
+LLM 判断 → ToolCall select_skill("shuiyuan-deepsearch", reason="...")
        ↓
 AgentRuntime._handleSelectSkill() 加载 Skill
        ↓

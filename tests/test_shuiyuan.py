@@ -918,11 +918,12 @@ class ShuiyuanToolsTest(unittest.TestCase):
 class SkillLoaderDiscoveryTest(unittest.TestCase):
     """Verify SkillLoader discovers SKILL.md entries under skills/."""
 
-    def test_shuiyuan_skill_discovered(self) -> None:
+    def test_deepsearch_skill_discovered(self) -> None:
         from agent.skills.SkillRegistry import SkillRegistry
         registry = SkillRegistry()
         names = [s["name"] for s in registry.index()]
-        self.assertIn("shuiyuan", names)
+        self.assertIn("shuiyuan-deepsearch", names)
+        self.assertNotIn("shuiyuan", names)
 
 
 class DiceCommandTest(unittest.TestCase):

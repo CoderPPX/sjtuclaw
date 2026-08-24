@@ -41,6 +41,36 @@ from agent.workflows.WorkflowRegistry import WorkflowRegistry
 from agent.workflows.RunStore import RunStore
 
 
+# Chat deliberately has a broader low-risk campus surface than Session.  The
+# runner still enforces the final per-owner filter and each mutating tool keeps
+# its existing approval/authorization behavior.
+CHAT_TOOL_NAMES = frozenset({
+    "read_attachment",
+    "read_shuiyuan_culture",
+    "ask_user",
+    "run_workflow",
+    "search_shuiyuan",
+    "check_shuiyuan_replies",
+    "read_shuiyuan_topic",
+    "get_shuiyuan_user",
+    "like_shuiyuan_post",
+    "react_shuiyuan_post",
+    "create_shuiyuan_topic",
+    "reply_shuiyuan",
+    "read_shuiyuan_posts",
+    "extract_shuiyuan_images",
+    "canvas_list_courses",
+    "canvas_list_assignments",
+    "canvas_get_assignment_detail",
+    "canvas_extract_assignment_links",
+    "canvas_list_announcements",
+    "canvas_list_quizzes",
+    "canvas_get_todo",
+    "canvas_list_files",
+    "canvas_get_course_updates",
+})
+
+
 def _serializeEvent(ev: Any) -> dict[str, Any]:
     """Serialize a RuntimeEvent to a JSON-safe dict for SSE."""
     if isinstance(ev, AssistantDeltaEvent):
@@ -187,28 +217,7 @@ def createGatewayApp(
                 allowed_tool_names=(
                     None
                     if req.context_type == "session"
-                    else frozenset({
-                        "read_attachment",
-                        "ask_user",
-                        "search_shuiyuan",
-                        "check_shuiyuan_replies",
-                        "read_shuiyuan_topic",
-                        "get_shuiyuan_user",
-                        "like_shuiyuan_post",
-                        "react_shuiyuan_post",
-                        "create_shuiyuan_topic",
-                        "reply_shuiyuan",
-                        "read_shuiyuan_posts",
-                        "canvas_list_courses",
-                        "canvas_list_assignments",
-                        "canvas_get_assignment_detail",
-                        "canvas_extract_assignment_links",
-                        "canvas_list_announcements",
-                        "canvas_list_quizzes",
-                        "canvas_get_todo",
-                        "canvas_list_files",
-                        "canvas_get_course_updates",
-                    })
+                    else CHAT_TOOL_NAMES
                 ),
             )
             return ChatResponse(
@@ -243,28 +252,7 @@ def createGatewayApp(
                         allowed_tool_names=(
                             None
                             if req.context_type == "session"
-                            else frozenset({
-                                "read_attachment",
-                                "ask_user",
-                                "search_shuiyuan",
-                                "check_shuiyuan_replies",
-                                "read_shuiyuan_topic",
-                                "get_shuiyuan_user",
-                                "like_shuiyuan_post",
-                                "react_shuiyuan_post",
-                                "create_shuiyuan_topic",
-                                "reply_shuiyuan",
-                                "read_shuiyuan_posts",
-                                "canvas_list_courses",
-                                "canvas_list_assignments",
-                                "canvas_get_assignment_detail",
-                                "canvas_extract_assignment_links",
-                                "canvas_list_announcements",
-                                "canvas_list_quizzes",
-                                "canvas_get_todo",
-                                "canvas_list_files",
-                                "canvas_get_course_updates",
-                            })
+                            else CHAT_TOOL_NAMES
                         ),
                     )
                 )

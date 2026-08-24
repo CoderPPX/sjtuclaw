@@ -129,10 +129,14 @@ class ContextBuilder:
 | `/skill <name> <task>` | 使用指定 Skill 执行任务 |
 | `/skill usage` | 查看当前 Session 的 Skill 使用记录 |
 
-## 示例 Skills
+## 当前 Skill
 
 | Skill | 目录 | 用途 |
 |-------|------|------|
-| course-report | skills/course-report/ | 生成课程报告草稿 |
-| material-summary | skills/material-summary/ | 学习资料整理汇总 |
-| presentation-outline | skills/presentation-outline/ | 演示文稿大纲设计 |
+| shuiyuan-deepsearch | skills/shuiyuan-deepsearch/ | 水源社区多来源只读深度调研 |
+
+Shuiyuan 普通阅读和文化语境解释不再通过 Skill 提供：
+
+- 普通阅读使用 Shuiyuan Tools；
+- 文化解释使用 `read_shuiyuan_culture` 只读 Tool；
+- `skills/shuiyuan/references/culture-guide.md` 作为本地按需读取的指南资源保留。

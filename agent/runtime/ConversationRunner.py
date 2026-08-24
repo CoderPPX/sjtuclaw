@@ -21,6 +21,7 @@ from pydantic_ai import (
     TextContent,
     UsageLimits,
 )
+from pydantic_ai.capabilities import ToolSearch
 
 from agent.conversations.Conversation import OwnerKey
 from agent.conversations.HistoryCodec import (
@@ -51,6 +52,7 @@ from agent.tools.AsyncInteractionToolset import buildAsyncInteractionToolset
 from agent.tools.AsyncWorkflowToolset import buildAsyncWorkflowToolset
 from agent.tools.AsyncCanvasToolset import buildAsyncCanvasToolset
 from agent.tools.AsyncShuiyuanToolset import buildAsyncShuiyuanToolset
+from agent.tools.AsyncShuiyuanCultureToolset import buildAsyncShuiyuanCultureToolset
 from agent.context.Summary import Summary
 
 
@@ -182,6 +184,11 @@ class PydanticConversationRunner:
             output_type=[str, DeferredToolRequests],
             defer_model_check=True,
             retries={"tools": 1, "output": 1},
+            # ToolSearch must be attached to the reusable Agent.  PydanticAI
+            # 2.31 auto-injects a search surface for deferred toolsets; passing
+            # the same capability at run time causes a duplicate reserved
+            # `search_tools` definition.
+            capabilities=[ToolSearch(strategy="keywords")],
         )
 
     async def runStream(
@@ -290,6 +297,18 @@ class PydanticConversationRunner:
                 user_message,
                 selected_model,
             )
+            has_attachments = False
+            if self._attachment_service is not None:
+                try:
+                    has_attachments = bool(
+                        await asyncio.to_thread(
+                            self._attachment_service.list,
+                            owner_id,
+                        )
+                    )
+                except Exception:
+                    has_attachments = False
+
             def filter_toolset(toolset: Any) -> Any:
                 if allowed_tool_names is None:
                     return toolset
@@ -299,43 +318,57 @@ class PydanticConversationRunner:
 
             toolsets = [filter_toolset(toolset) for toolset in self._extra_toolsets]
 
-            def add_toolset(toolset: Any) -> None:
+            def add_toolset(toolset: Any, *, deferred: bool = False) -> None:
+                if deferred:
+                    toolset = toolset.defer_loading()
                 toolsets.insert(0, filter_toolset(toolset))
 
             if owner_type == "session" and self._workspace_manager is not None:
                 add_toolset(buildAsyncWorkspaceToolset())
             if owner_type == "session" and self._skill_registry is not None:
                 add_toolset(buildAsyncSkillToolset())
-            if self._attachment_service is not None:
+            if has_attachments:
                 add_toolset(buildAsyncAttachmentToolset(
                     include_workspace_writes=owner_type == "session"
                 ))
             if self._interaction_broker is not None:
                 add_toolset(buildAsyncInteractionToolset())
+            if owner_type == "chat":
+                add_toolset(buildAsyncShuiyuanCultureToolset())
             if self._workflow_registry is not None:
-                add_toolset(buildAsyncWorkflowToolset())
+                add_toolset(
+                    buildAsyncWorkflowToolset(),
+                    deferred=owner_type == "session",
+                )
             if self._canvas_client is not None:
-                add_toolset(buildAsyncCanvasToolset(include_writes=owner_type == "session"))
+                add_toolset(
+                    buildAsyncCanvasToolset(include_writes=owner_type == "session"),
+                    deferred=owner_type == "session",
+                )
             if self._shuiyuan_client is not None:
-                add_toolset(buildAsyncShuiyuanToolset(
-                    include_writes=(
-                        owner_type == "session"
-                        or allowed_tool_names is None
-                        or bool(allowed_tool_names & frozenset({
-                            "like_shuiyuan_post",
-                            "react_shuiyuan_post",
-                            "create_shuiyuan_topic",
-                            "reply_shuiyuan",
-                        }))
+                add_toolset(
+                    buildAsyncShuiyuanToolset(
+                        include_writes=(
+                            owner_type == "session"
+                            or allowed_tool_names is None
+                            or bool(allowed_tool_names & frozenset({
+                                "like_shuiyuan_post",
+                                "react_shuiyuan_post",
+                                "create_shuiyuan_topic",
+                                "reply_shuiyuan",
+                            }))
+                        ),
+                        include_images=(
+                            owner_type == "session"
+                            or allowed_tool_names is None
+                            or "extract_shuiyuan_images" in allowed_tool_names
+                        ),
                     ),
-                    include_images=(
-                        owner_type == "session"
-                        or allowed_tool_names is None
-                        or "extract_shuiyuan_images" in allowed_tool_names
-                    ),
-                ))
+                    deferred=owner_type == "session",
+                )
             if owner_type == "session":
-                toolsets.extend(filter_toolset(toolset) for toolset in self._mcp_toolsets)
+                for toolset in self._mcp_toolsets:
+                    add_toolset(toolset, deferred=True)
             final_result = None
             deferred_history = None
             try:
