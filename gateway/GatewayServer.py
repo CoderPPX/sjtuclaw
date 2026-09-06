@@ -68,6 +68,23 @@ CHAT_TOOL_NAMES = frozenset({
     "canvas_get_todo",
     "canvas_list_files",
     "canvas_get_course_updates",
+    # SJTU read-only tools (course.sjtu.plus / 教务 / MOOC) - workspace-free
+    # REST reads and RPC queries.
+    "jcourse_whoami",
+    "jcourse_search_courses",
+    "jcourse_get_course_detail",
+    "jcourse_list_reviews",
+    "jcourse_search_facets",
+    "jcourse_list_hot_courses",
+    "jcourse_search_teachers",
+    "jwxt_get_timetable",
+    "jwxt_get_grades",
+    "icourse_list_courses",
+    "icourse_get_quiz_deadlines",
+    "icourse_aggregate_deadlines",
+    "mysjtu_browse",
+    "mysjtu_status",
+    "web_search",
 })
 
 
@@ -138,6 +155,7 @@ def createGatewayApp(
     runtime_config: Any = None,
     model_reloader: Any = None,
     shell_reloader: Any = None,
+    sjtu_reloader: Any = None,
     workspace_manager: Any = None,
     download_registry: Any = None,
     approval_manager: Any = None,
@@ -361,5 +379,9 @@ def createGatewayApp(
         context_builder, runtime_config, model_reloader, shell_reloader,
         model_catalog=model_catalog,
     ).createRouter())
+
+    # SJTU auth routes (Settings->认证: status / begin / jcourse key)
+    from gateway.AuthRouter import AuthRouter
+    app.include_router(AuthRouter(sjtu_reloader=sjtu_reloader).createRouter())
 
     return app

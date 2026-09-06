@@ -27,3 +27,8 @@ class PydanticRunDeps:
     canvas_client: Any = None
     auxiliary_llm: Any = None
     shuiyuan_client: Any = None
+    jcourse_client: Any = None
+    jwxt_client: Any = None
+    icourse_client: Any = None
+    mysjtu_browser: Any = None
+    web_search_client: Any = None

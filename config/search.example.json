@@ -1,0 +1,7 @@
+{
+  "provider": "tavily",
+  "base_url": "https://api.tavily.com",
+  "api_key": "",
+  "timeout": 15,
+  "max_results": 5
+}

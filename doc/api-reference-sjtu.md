@@ -1,0 +1,169 @@
+# API Reference: SJTU 校园网站集成(只读)
+
+Public surface for the SJTU integration (`agent/integrations/sjtu/`).
+All clients are **read-only**; every public method serializes on an internal
+`threading.Lock`(concurrency-safe across runs).
+
+## `agent.integrations.sjtu.SjtuConfig`
+
+### 凭据 dataclass
+```python
+@dataclass
+class JCourseCredential:
+    base_url: str = "https://course.sjtu.plus"
+    api_key: str = ""
+    @property hasKey -> bool   # False for empty / YOUR_-prefixed
+
+@dataclass
+class JwxtCredential:
+    base_url: str = "https://i.sjtu.edu.cn"
+    cookies: dict[str, str]
+    @property hasCookies -> bool
+
+@dataclass
+class IcourseCredential:
+    cookies: dict[str, str]
+    @property hasCookies -> bool   # needs NTESSTUDYSI + >=1 STUDY_*
+
+@dataclass
+class MySjtuSetting:
+    enabled: bool = False
+```
+
+### `SjtuConfig` (dataclass)
+```python
+@dataclass
+class SjtuConfig:
+    jcourse: JCourseCredential
+    jwxt: JwxtCredential
+    icourse: IcourseCredential
+    my_sjtu: MySjtuSetting
+    @property hasJCourse/hasJwxt/hasIcourse/hasMysjtu/hasAny -> bool
+```
+
+### `loadSjtuConfig() -> SjtuConfig`
+Read `config/sjtu.json`. Missing → defaults (all sites disabled). Present but
+malformed JSON / non-object / wrong-typed subsection → `SjtuConfigError`.
+
+### `saveSjtuConfig(config: SjtuConfig) -> None`
+### `SjtuConfigError(Exception)`
+
+## `agent.integrations.sjtu.JCourseClient`
+
+### `JCourseError(Exception)` — `code`(`missing_key|invalid_token|http_error|invalid_json|timeout`), `message`, `status_code`
+
+### `JCourseClient(api_key, base_url=DEFAULT_JCOURSE_BASE_URL, timeout=15.0, transport=None)`
+Raises `JCourseError("missing_key", ...)` for empty/placeholder keys.
+
+```python
+def close(self) -> None
+def warmUp(self) -> None            # lazy GET / (WAF cookies acw_tc/cdn_sec_tc)
+def getCurrentUser(self) -> dict    # GET /api/auth/me -> {id,username,email,role}
+def searchCourses(self, query, page_size=20, page=1) -> list[dict]
+def getCourseDetail(self, course_id: int) -> dict          # + offered_courses[]
+def listReviews(self, course_id, order_by="updated_at", page_size=10, page=1) -> dict
+def searchCourseFacets(self, query) -> dict
+def listHotCourses(self, page_size=10) -> dict
+def searchTeachers(self, query) -> dict
+```
+Auth header `Authorization: Bearer jc_...`; 401/403 → `invalid_token`(含重认证
+指引);≥400 → `http_error`(取 `{"error":...}`);非 JSON → `invalid_json`。
+
+## `agent.integrations.sjtu.JwxtClient`
+
+### `JwxtError(Exception)` — `code`(`missing_cookies|session_expired|http_error|invalid_json|timeout`), `message`, `status_code`
+
+### `SEMESTER_CODES = {"1": 3, "2": 12, "summer": 16}`
+### `extractHiddenFields(html: str) -> dict[str, str]`
+Tolerant of name-then-value / value-then-name attribute orders.
+
+### `JwxtClient(cookies, base_url=DEFAULT_JWXT_BASE_URL, timeout=15.0, transport=None)`
+Raises `JwxtError("missing_cookies", ...)` for empty cookies.
+
+```python
+def close(self) -> None
+def getTimetable(self, xnm: int, xqm: int) -> list[dict]  # POST kbcx/xskbcx_cxXsKb.html
+def getGrades(self, xnm: int, xqm: int) -> list[dict]     # 两步 jqGrid(隐藏字段 + POST)
+```
+Any response containing `"jAccount"` → `JwxtError("session_expired", ...)`(含
+"设置→认证"指引)。
+
+## `agent.integrations.sjtu.IcourseClient`
+
+### `IcourseError(Exception)` — `code`(`missing_cookies|session_expired|invalid_session|http_error|invalid_json|timeout`), `message`, `status_code`
+
+### `extractDeadlines(course_id, term_id, chapters, now_ms=None) -> list[dict]`
+纯函数:跳过已得分(`userScore/testScore>0`)、已提交(`usedTryCount>0`)、已过期;
+兼容新格式 `quizs[].test` 与旧格式 `lessons[].units[](contentType==5)`。
+`now_ms` 可注入(确定性测试)。
+
+### `IcourseClient(cookies, timeout=15.0, transport=None)`
+Raises `IcourseError("missing_cookies", ...)` without `NTESSTUDYSI`.
+
+```python
+def close(self) -> None
+def csrfKey(self) -> str                    # NTESSTUDYSI
+def warmUp(self) -> bool                    # GET 首页;未下发 STUDY_INFO -> session_expired
+def listCourses(self, course_type=1, page=1, page_size=20) -> dict   # {items, total_pages}
+def getCourseTermDetail(self, course_id, term_id, school_short_name) -> dict  # {chapters}
+```
+每次公开 RPC 前强制 warm-up;term-detail 需 learn 页 Referer。
+
+## `agent.integrations.sjtu.MysjtuBridge`
+
+### `MysjtuBridgeError(Exception)`
+### `MysjtuBridge()`
+```python
+def validateUrl(self, url: str) -> bool   # 白名单 *.sjtu.edu.cn
+async def browse(self, url, extract_js=None, timeout=30.0) -> str  # Phase 1 stub 报错
+```
+
+## `agent.integrations.sjtu.CaptureRecipes`
+
+### `CaptureRecipe` (frozen dataclass)
+`site / label / login_url / capture_domain_suffix / required_cookies / min_cookies`
+
+### `CAPTURE_RECIPES: dict[str, CaptureRecipe]` — `jwxt`、`icourse`
+### `recipeForSite(site: str) -> CaptureRecipe | None`
+
+## `agent.tools`(PydanticAI FunctionToolset)
+
+### `buildAsyncSjtuToolsets(*, jcourse_client=None, jwxt_client=None, icourse_client=None, mysjtu_browser=None) -> list[FunctionToolset]`
+只返回已启用站点(对应 client 非 None)。全部工具只读。
+
+| Toolset | 工具 |
+|---|---|
+| `jcourse-async` | `jcourse_whoami()`、`jcourse_search_courses(query,page_size=20,page=1)`、`jcourse_get_course_detail(course_id)`、`jcourse_list_reviews(course_id,order_by="updated_at",page_size=10,page=1)`、`jcourse_search_facets(query)`、`jcourse_list_hot_courses(page_size=10)`、`jcourse_search_teachers(query)` |
+| `jwxt-async` | `jwxt_get_timetable(xnm,xqm)`、`jwxt_get_grades(xnm,xqm)`(`xqm`:1/2/"summer" 或裸码 3/12/16) |
+| `icourse-async` | `icourse_list_courses(course_type=1,page=1)`、`icourse_get_quiz_deadlines(course_id,term_id,school_short_name)`、`icourse_aggregate_deadlines(course_types="[1,2]")` |
+| `mysjtu-async` | `mysjtu_browse(url)`(stub 报错)、`mysjtu_status()` |
+
+client 为 None 时工具抛 `ToolFailed`,文案含"设置→认证"。
+
+## `gateway.AuthRouter` — `/auth/sjtu/*`
+
+| 端点 | 说明 |
+|---|---|
+| `GET /auth/sjtu/status?probe=1` | 各站 configured;`probe=1` 时 jcourse/icourse 活体探针 |
+| `POST /auth/sjtu/{site}/begin` | 返回 `{site,label,login_url,capture_domain}`;未知站点 404 |
+| `POST /auth/sjtu/jcourse` | body `{api_key}`;校验(auth/me)→ `saveSjtuConfig` → `{saved,user}` |
+
+## `app.webgui.SJTUAuthCapture`
+
+### `SJTUAuthCapture(webview: QWebEngineView, app_url: QUrl)`
+构造函数安装被动捕获(桌面模式,零桥):
+- profile 开 `ThirdPartyCookiesEnabled`;
+- `cookieAdded` → 按 `CAPTURE_RECIPES` 域累积;会话完整(`required_cookies` 全 +
+  ≥`min_cookies`)→ `saveSjtuConfig`,顶层 URL 已离开应用则自动返回;
+- `urlChanged` → `/?entry=webgui&auth=complete&site=<site>` → 快照该域全部
+  cookies 保存。
+
+## 运行时接线点
+
+- `agent/runtime/RunDeps.py` `PydanticRunDeps`:4 新字段(`jcourse_client`/
+  `jwxt_client`/`icourse_client`/`mysjtu_browser`)。
+- `agent/runtime/ConversationRunner.py` `PydanticConversationRunner`:4 新参数 +
+  装配 `buildAsyncSjtuToolsets`(`deferred=owner_type=="session"`)。
+- `app/runtime/__init__.py` `_buildRuntime`:manifest `"sjtu"`(capabilities
+  `{"sjtu.read"}`)+ 4 client kwargs。
+- `gateway/GatewayServer.py`:`CHAT_TOOL_NAMES` 含全部 SJTU 工具;挂载 `AuthRouter`。

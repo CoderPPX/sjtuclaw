@@ -3819,6 +3819,14 @@ body::before {
 }
 
 .message-actions {
+  /* Overlay the hover copy button on the step's bottom-right corner instead
+   * of reserving a 22px row.  It must stay INSIDE the step box: steps use
+   * content-visibility: auto (implied contain: paint), which clips anything
+   * that overflows the step's bounds. */
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
   width: auto;
   min-height: 0;
   padding-top: 0;
@@ -3829,6 +3837,22 @@ body::before {
 .step:focus-within .message-actions,
 .step-streaming .message-actions {
   opacity: 1;
+}
+
+/* Vertical rhythm between message steps.  The hover copy row is overlaid
+ * (see .message-actions above) so it reserves no height; chatgpt.css zeroes
+ * step padding.  These margin rules carry the per-transition rhythm. */
+.conversation > .step + .step {
+  margin-top: 14px;
+}
+
+.conversation > .step-user + .step {
+  margin-top: 18px;
+}
+
+.conversation > .step-assistant + .step-tool_group,
+.conversation > .step-tool_group + .step-assistant {
+  margin-top: 14px;
 }
 
 .tool-chip,

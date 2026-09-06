@@ -499,7 +499,7 @@ button:active:not(:disabled) {
   display: block;
   width: 100%;
   margin: 0;
-  padding: 10px 0 22px;
+  padding: 0;
   opacity: 1;
   animation: none;
 }
@@ -529,6 +529,7 @@ button:active:not(:disabled) {
   color: var(--text);
   background: transparent;
   box-shadow: none;
+  position: relative;
 }
 
 .user-prompt {
@@ -586,6 +587,17 @@ button:active:not(:disabled) {
 .paper-body ol,
 .paper-body blockquote {
   margin: .72em 0;
+}
+
+/* The first/last block of an answer must not add outer spacing, otherwise the
+ * gap between a tool widget and the answer text would differ by direction
+ * (answer above tool vs tool above answer). */
+.paper-body > :first-child {
+  margin-top: 0;
+}
+
+.paper-body > :last-child {
+  margin-bottom: 0;
 }
 
 .paper-body a {
@@ -693,6 +705,20 @@ button:active:not(:disabled) {
   opacity: 0;
 }
 
+/* User bubbles sit flush right, so the hover copy button goes just OUTSIDE
+ * the bubble's left edge (ChatGPT pattern) instead of overlapping it.  The
+ * step-body is the bubble-sized containing block. */
+.step-user .message-actions {
+  right: auto;
+  left: -28px;
+}
+
+/* Tool steps carry no copy button - the "Called N tools" line is not worth
+ * one, and the button would sit on top of the plain text row. */
+.step-tool_group .message-actions {
+  display: none;
+}
+
 .step:hover .message-actions,
 .step:focus-within .message-actions {
   opacity: 1;
@@ -728,6 +754,9 @@ button:active:not(:disabled) {
   background: var(--accent-soft);
 }
 
+/* Tool activity, Codex-style: plain text rows with no widget frame.  The
+ * <details> element keeps click-to-expand; CSS only strips the box, and the
+ * summary row reads as one quiet line of text. */
 .tool-chain,
 .tool-disclosure,
 .tool-chip,
@@ -735,38 +764,53 @@ button:active:not(:disabled) {
 .cmd-result,
 .error-card {
   max-width: 100%;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: var(--surface-soft);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Error states lose the tinted box and signal through text colour only. */
+.tool-chain.error,
+.tool-disclosure.error,
+.observation.error,
+.error-card {
+  background: transparent;
   box-shadow: none;
 }
 
 .tool-chain {
   width: 100%;
   padding: 0;
-  overflow: hidden;
 }
 
 .tool-chain > summary,
 .tool-disclosure summary {
-  min-height: 44px;
-  padding: 8px 12px;
+  min-height: 24px;
+  padding: 3px 0;
+  box-sizing: border-box;
   border: 0;
   border-radius: 0;
   color: var(--text-soft);
   background: transparent;
   box-shadow: none;
+  transition: color var(--motion-fast);
 }
 
 .tool-chain > summary:hover,
 .tool-disclosure summary:hover {
   color: var(--text);
-  background: var(--surface-raised);
+  background: transparent;
   transform: none;
 }
 
+.tool-chain.error > summary,
+.tool-disclosure.error summary {
+  color: var(--danger);
+}
+
 .tool-chain-called {
-  color: var(--text-soft);
+  color: inherit;
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 500;
@@ -778,26 +822,40 @@ button:active:not(:disabled) {
   background: transparent;
 }
 
+.tool-disclosure-size {
+  padding: 0;
+  background: transparent;
+}
+
 .tool-chain-core {
   margin: 0;
-  padding: 4px 12px 10px;
+  padding: 0 0 2px 14px;
   border: 0;
   border-radius: 0;
-  background: var(--canvas-alt);
-  box-shadow: inset 0 1px 0 var(--hairline);
+  background: transparent;
+  box-shadow: none;
 }
 
+/* Rows have no leading index bubble; the detail fills the line. */
 .tool-chain-row {
-  padding: 10px 0;
+  display: block;
+  padding: 6px 0;
 }
 
-.tool-chain-index {
-  color: var(--accent);
-  background: var(--accent-soft);
+.tool-chain-row + .tool-chain-row {
+  box-shadow: none;
 }
 
 .tool-chain .tool-disclosure {
-  background: var(--surface-soft);
+  background: transparent;
+}
+
+.tool-disclosure pre {
+  margin: 0;
+  padding: 2px 0 6px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .tool-disclosure pre {

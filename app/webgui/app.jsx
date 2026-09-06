@@ -98,13 +98,13 @@ function ToolDisclosure({ kind, toolName, text, isError=false, open=false }) {
   );
 }
 
-function ToolGroup({ group, live=false }) {
+function ToolGroup({ group }) {
   const steps = group.steps || [];
   const errors = steps.filter(step => step.result && step.result.is_error).length;
   const stepCount = steps.length;
   return (
     <StepFrame kind="tool_group" copyText={toolGroupCopyText(group)}>
-      <details open={live} className={"tool-chain"+(errors?" error":"")}>
+      <details className={"tool-chain"+(errors?" error":"")}>
         <summary>
           <span className="tool-chain-called">Called {stepCount} {stepCount===1?"tool":"tools"}</span>
           <span className="tool-chain-arrow">⌄</span>
@@ -118,15 +118,14 @@ function ToolGroup({ group, live=false }) {
             const output = result ? asCopyText(result.result) : "Waiting for result...";
             return (
               <div className={"tool-chain-row"+(result && result.is_error ? " error" : "")} key={(step.id||toolName)+"-"+index}>
-                <div className="tool-chain-index">{String(index + 1).padStart(2, "0")}</div>
                 <div className="tool-chain-detail">
                   <div className="tool-chain-row-head">
                     <span>{toolName}</span>
                     {result && <small>{result.is_error ? "failed" : "returned"}</small>}
                     {!result && <small>pending</small>}
                   </div>
-                  {call && <ToolDisclosure kind="call" toolName={toolName} text={args} open={live}/>}
-                  <ToolDisclosure kind="result" toolName={toolName} text={output} isError={!!(result && result.is_error)} open={live}/>
+                  {call && <ToolDisclosure kind="call" toolName={toolName} text={args}/>}
+                  <ToolDisclosure kind="result" toolName={toolName} text={output} isError={!!(result && result.is_error)}/>
                 </div>
               </div>
             );
@@ -158,7 +157,7 @@ function ConversationAttachment({ att, meta, ownerId, ownerType, onPreview }) {
 }
 
 /* ── Step component ──────────────────────────────────────────────── */
-function Step({ msg, streaming, live=false, ownerId, ownerType, onPreviewImage }) {
+function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
   const t = msg.type;
   if (t === "user") return <StepFrame kind="user" copyText={msg.content}><div className="user-prompt">{msg.content}</div></StepFrame>;
   if (t === "assistant") return (
@@ -169,11 +168,11 @@ function Step({ msg, streaming, live=false, ownerId, ownerType, onPreviewImage }
     </StepFrame>);
   if (t === "tool_call") {
     const args = asCopyText(msg.arguments||{});
-    return <StepFrame kind="tool_call" copyText={args}><ToolDisclosure kind="call" toolName={msg.tool_name} text={args} open={live}/></StepFrame>;
+    return <StepFrame kind="tool_call" copyText={args}><ToolDisclosure kind="call" toolName={msg.tool_name} text={args}/></StepFrame>;
   }
   if (t === "tool_result") {
     const result = asCopyText(msg.result);
-    return <StepFrame kind="tool_result" copyText={result}><ToolDisclosure kind="result" toolName={msg.tool_name} text={result} isError={msg.is_error} open={live}/></StepFrame>;
+    return <StepFrame kind="tool_result" copyText={result}><ToolDisclosure kind="result" toolName={msg.tool_name} text={result} isError={msg.is_error}/></StepFrame>;
   }
   if (t === "image") {
     const att = {attachment_id:msg.attachment_id, filename:msg.filename||"generated", mime_type:msg.mime_type||"image/png"};
@@ -488,7 +487,7 @@ function ProvidersTab() {
       setCfg(value);
       setDraft(JSON.parse(JSON.stringify(value)));
       window.dispatchEvent(new Event("sjtuclaw-model-catalog-changed"));
-      setFlash("Saved. New runs now use the updated provider catalog.");
+      setFlash("Saved.");
       setTimeout(()=>setFlash(""), 3500);
     } catch(e) { setFlash(`Save failed: ${e.message || e}`); }
     setSaving(false);
@@ -662,7 +661,7 @@ const RUNTIME_NUMERIC_RULES = {
   },
   compaction_target_ratio: {
     label:"Compaction Target Ratio", integer:false, min:0.5, maxExclusive:1,
-    requirement:"a number from 0.5 (inclusive) to 1.0 (exclusive)",
+    requirement:"a number between 0.5 and 0.99",
   },
   max_tool_result_context_tokens: {
     label:"Tool Result Context Budget", integer:true, min:128,
@@ -752,16 +751,16 @@ function RuntimeTab() {
     <div>
       <RuntimeNumberField label="Context Compaction Threshold" value={vals.context_compaction_threshold}
         onValueChange={value=>setNumber("context_compaction_threshold", value)} min="1"
-        hint="Token count above which old turns are summarized."/>
+        hint="Older turns are summarized beyond this token count."/>
       <RuntimeNumberField label="Keep Recent Turns" value={vals.keep_recent_turns}
         onValueChange={value=>setNumber("keep_recent_turns", value)} min="1"
-        hint="Number of complete turns kept verbatim during compaction."/>
+        hint="Recent turns kept unchanged while older ones are summarized."/>
       <RuntimeNumberField label="Compaction Target Ratio" value={vals.compaction_target_ratio}
         onValueChange={value=>setNumber("compaction_target_ratio", value)} step="0.05" min="0.5"
-        hint="After compaction, target this fraction of the threshold (0.5–0.99)."/>
+        hint="After summarizing, aim for this fraction of the threshold."/>
       <RuntimeNumberField label="Tool Result Context Budget" value={vals.max_tool_result_context_tokens}
         onValueChange={value=>setNumber("max_tool_result_context_tokens", value)} min="128"
-        hint="Maximum combined tool-result tokens sent in one model request; full results stay in history."/>
+        hint="Maximum combined tool-result tokens sent in one model request."/>
       <RuntimeNumberField label="Max Tool Calls Per Turn" value={vals.max_tool_calls_per_turn}
         onValueChange={value=>setNumber("max_tool_calls_per_turn", value)} min="1"
         hint="Maximum tool calls accepted from one model response."/>
@@ -772,7 +771,7 @@ function RuntimeTab() {
         <datalist id="shell-list">
           {shells.map(s => <option key={s.name} value={s.name}>{s.name} - {s.path} [{s.family}]</option>)}
         </datalist>
-        <div className="settings-note">Shell for run_command/new_shell (Session only). Empty = auto. Discovered: {shells.map(s=>s.name).join(", ") || "none"}.</div>
+        <div className="settings-note">Shell for running commands (Session only). Empty = auto.</div>
       </div>
       <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving}>Save</button></div>
       {flash && <div className="settings-note" style={{color:"var(--petrol)"}}>{flash}</div>}
@@ -1029,8 +1028,128 @@ function useDialogLifecycle(onClose, initialFocusRef) {
   }, [initialFocusRef]);
 }
 
-function SettingsDialog({ onClose, theme, setTheme, accent, setAccent }) {
-  const [tab, setTab] = useState("ui");
+/* ── Settings: Auth tab (SJTU credentials) ───────────────────────── */
+function AuthTab() {
+  const [status, setStatus] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [flash, setFlash] = useState("");
+  const [jkey, setJkey] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+  const [active, setActive] = useState(null); // {site,label,login_url} in-progress login
+
+  const refresh = useCallback(async (withProbe = false) => {
+    setLoading(true);
+    try {
+      setStatus(await requestJson(`/auth/sjtu/status${withProbe ? "?probe=1" : ""}`));
+      setFlash("");
+    } catch (e) { setFlash("Failed to load status: " + (e?.message || e)); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { refresh(false); }, [refresh]);
+
+  const startLogin = async (site) => {
+    try { setActive(await requestJson(`/auth/sjtu/${site}/begin`, {method: "POST"})); setFlash(""); }
+    catch (e) { setFlash("Cannot start login: " + (e?.message || e)); }
+  };
+  // Notify the desktop shell (Qt cookie capture) via a completion URL; the
+  // app reloads and reopens Settings on the Authentication tab with a toast.
+  const finishLogin = () => {
+    if (active) window.location.href = `/?entry=webgui&auth=complete&site=${active.site}`;
+  };
+  const openFullPage = () => { if (active) window.location.href = active.login_url; };
+  const saveJCourse = async () => {
+    setSavingKey(true);
+    try {
+      const r = await requestJson("/auth/sjtu/jcourse", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ api_key: jkey.trim() }),
+      });
+      setFlash(`Saved. ${r.user?.username || r.user?.id || "?"}`);
+      setJkey("");
+      refresh(false);
+    } catch (e) { setFlash("Save failed: " + (e?.message || e)); }
+    finally { setSavingKey(false); }
+  };
+
+  const badge = (ok) => ok === true ? "Configured" : ok === false ? "Not configured" : "…";
+  const validity = (site) => {
+    const valid = status?.[site]?.valid;
+    if (valid === true) return " · Valid";
+    if (valid === false) return " · Invalid/expired";
+    return "";
+  };
+  const statusLine = (site) =>
+    `Status: ${badge(status ? status[site]?.configured : undefined)}${validity(site)}`;
+  // Browser sign-in only works inside the desktop app's embedded browser
+  // (the Qt cookie capture lives there). entry=webgui marks desktop mode.
+  const isDesktop = new URLSearchParams(window.location.search).get("entry") === "webgui";
+  const frame = {width: "100%", height: "360px", border: "1px solid var(--hairline)", borderRadius: "14px", background: "var(--canvas-alt)"};
+
+  const browserRow = (site, label) => (
+    <div key={site}>
+      <div className="settings-section-label" style={{marginTop: "24px"}}>{label}</div>
+      <div className="settings-note">{statusLine(site)}</div>
+      {active && active.site === site ? (
+        <div className="settings-field" style={{marginTop: "12px"}}>
+          <iframe src={active.login_url} title={active.label} style={frame}
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"/>
+          <div className="settings-note" style={{marginTop: "10px"}}>
+            After signing in, click "Finish &amp; save". If the status does not become
+            "Configured", use "Open in full page".
+          </div>
+          <div className="dialog-row">
+            <button className="dialog-cancel" onClick={() => setActive(null)}>Cancel</button>
+            <button className="dialog-cancel" onClick={openFullPage}>Open in full page</button>
+            <button className="dialog-confirm" onClick={finishLogin}>✓ Finish &amp; save</button>
+          </div>
+        </div>
+      ) : isDesktop ? (
+        <div className="settings-save-row">
+          <button className="dialog-confirm" onClick={() => startLogin(site)}>Sign in</button>
+        </div>
+      ) : null}
+    </div>
+  );
+
+  return (
+    <div>
+      <div className="settings-section-label">SJTU website credentials</div>
+      <div className="settings-save-row">
+        <button className="dialog-confirm" onClick={() => refresh(true)} disabled={loading}>
+          {loading ? "Checking…" : "Re-check status"}
+        </button>
+      </div>
+      {!isDesktop && <div className="settings-note">Sign-in requires the desktop app.</div>}
+
+      <div className="settings-section-label" style={{marginTop: "24px"}}>course.sjtu.plus — Course Community (选课社区)</div>
+      <div className="settings-note">{statusLine("jcourse")}</div>
+      <div className="settings-field">
+        <label>API key</label>
+        <input placeholder="Paste a jc_... API key" value={jkey}
+               onChange={e => setJkey(e.target.value)}/>
+      </div>
+      <div className="settings-save-row">
+        <button className="dialog-confirm" onClick={saveJCourse} disabled={savingKey || !jkey.trim()}>
+          {savingKey ? "Verifying…" : "Save &amp; verify"}
+        </button>
+      </div>
+
+      {browserRow("jwxt", "i.sjtu.edu.cn — Academic Affairs (教务系统)")}
+      {browserRow("icourse", "icourse163.org — China University MOOC (中国大学MOOC)")}
+
+      <div className="settings-section-label" style={{marginTop: "24px"}}>my.sjtu.edu.cn — Portal</div>
+      <div className="settings-note">
+        Not supported yet.
+        {status ? ` Status: ${status.my_sjtu?.enabled ? "Enabled" : "Disabled"}` : ""}
+      </div>
+
+      {flash && <div className="settings-note" style={{color: "var(--petrol)"}}>{flash}</div>}
+    </div>
+  );
+}
+
+function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, initialTab }) {
+  const [tab, setTab] = useState(initialTab || "ui");
   const closeRef = useRef(null);
   useDialogLifecycle(onClose, closeRef);
   const tabs = [
@@ -1038,6 +1157,7 @@ function SettingsDialog({ onClose, theme, setTheme, accent, setAccent }) {
     {id:"providers", label:"Providers"},
     {id:"runtime", label:"Runtime"},
     {id:"personalize", label:"Personalization"},
+    {id:"auth", label:"Authentication"},
   ];
   const activeTab = tabs.find(t => t.id === tab) || tabs[0];
   return (
@@ -1064,6 +1184,7 @@ function SettingsDialog({ onClose, theme, setTheme, accent, setAccent }) {
             {tab==="providers" && <ProvidersTab/>}
             {tab==="runtime" && <RuntimeTab/>}
             {tab==="personalize" && <PersonalizeTab/>}
+            {tab==="auth" && <AuthTab/>}
             {tab==="ui" && (
               <UITab theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent}/>
             )}
@@ -1440,16 +1561,16 @@ function ModelPicker({catalog, selection, onChange, disabled}) {
   const effortIndex = EFFORT_LEVELS.indexOf(effort);
   const value = selection ? `${selection.provider_id}/${selection.model_name}` : "";
   return <ComposerChoicePicker id="composer-model" value={value}
-    label={`${modelLabel(catalog,selection)} · ${effort === "xhigh" ? "x-high" : effort}`}
+    label={`${modelLabel(catalog,selection)} · ${effort}`}
     title="Model and reasoning effort" options={options} disabled={disabled}
     onChange={option=>onChange(selectionForModel(option.entry,effort))}
     footer={<div className="model-effort-control">
-      <div className="model-effort-head"><span>Effort</span><strong>{effort === "xhigh" ? "x-high" : effort}</strong></div>
+      <div className="model-effort-head"><span>Effort</span><strong>{effort}</strong></div>
       <input type="range" min="0" max={EFFORT_LEVELS.length-1} step="1" value={effortIndex}
         aria-label="Reasoning effort" disabled={disabled || !selection}
         onChange={event=>onChange({...selection,effort:EFFORT_LEVELS[Number(event.target.value)]})}/>
       <div className="model-effort-labels" aria-hidden="true">
-        {EFFORT_LEVELS.map(value=><span key={value}>{value === "xhigh" ? "x-high" : value}</span>)}
+        {EFFORT_LEVELS.map(value=><span key={value}>{value}</span>)}
       </div>
     </div>}/>;
 }
@@ -1498,6 +1619,7 @@ function App() {
   const [ctxMenu, setCtxMenu] = useState(null); // { ownerId, mode, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState("ui");
   const [showWorkspace, setShowWorkspace] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [previewAtt, setPreviewAtt] = useState(null);
@@ -1550,6 +1672,25 @@ function App() {
   );
   const modelReady = !!selectedModel;
   const schedulePreview = useMemo(() => taskPreview(taskDraft), [taskDraft]);
+
+  // SJTU auth completion: the Settings Authentication flow navigates to
+  // /?entry=webgui&auth=complete&site=<site> after login; the desktop shell
+  // snapshots the session cookies on that navigation, then this app reopens
+  // Settings on the Authentication tab with a toast. Strip the marker from the
+  // URL so a refresh does not re-trigger.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("auth") === "complete") {
+      setSettingsTab("auth");
+      setShowSettings(true);
+      setNotice("SJTU login finished");
+      params.delete("auth");
+      params.delete("site");
+      const next = params.toString();
+      window.history.replaceState({}, "", window.location.pathname + (next ? "?" + next : ""));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // IME composition produces several transient input events for one Chinese
   // character.  Do not resize within that transaction: Qt WebEngine moves the
@@ -2760,7 +2901,7 @@ function App() {
         onRename={(id,name)=>renameContext(id,name,renameTarget.mode)} onClose={()=>setRenameTarget(null)}/>}
       {showNewChat && <NewChatDialog onCreate={createChat} onClose={()=>setShowNewChat(false)}/>}
       {showSettings && (
-        <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme}
+        <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme} initialTab={settingsTab}
           accent={accent} setAccent={setAccent}/>
       )}
       {showWorkspace && <WorkspaceDialog
@@ -2786,8 +2927,8 @@ function App() {
                 {renderedMessages.map((m,i,grouped) => {
                   const isLast = i===grouped.length-1;
                   const s = cursorActive && isLast && m.type==="assistant";
-                  if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m} live={cursorActive}/>;
-                  return <MemoizedStep key={i} msg={m} streaming={s} live={cursorActive} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
+                  if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m}/>;
+                  return <MemoizedStep key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
                 })}
                 {cursorActive && (!renderedMessages.length || renderedMessages[renderedMessages.length - 1].type !== "assistant") && <StreamingCursor/>}
               </>

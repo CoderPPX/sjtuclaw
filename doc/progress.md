@@ -2305,3 +2305,116 @@ session-only,导致无需工作区的外部写也无法进 chat。
   无该约束。
 - 全量 pytest 618 passed(616 基线 + 2 新增)。
 - `graphify update .` 已刷新。
+
+## SJTU 校园网站只读接入(websites.md 落地)
+
+### 背景
+`prompts/sjtu/websites.md` 已把 SJTU 网站的认证机制、端点、响应 schema 实测并文档化。
+本次落地为 sjtuclaw 集成。用户定方向:**只读工具面**;**agent 与认证完全解耦**
+(agent 只调读取工具,认证失败 → 工具报错含"设置→认证"指引,无 auth_status 工具);
+**零 Playwright、零 webserver→Qt 桥**(认证 = Settings 认证栏 + Qt 被动 cookie 捕获);
+**双 harness 全暴露**;**share.dyweb 暂不实现**;my.sjtu 仅 stub + 文档延后。
+
+### 新增文件
+- `agent/integrations/sjtu/`:`SjtuConfig.py`(config/sjtu.json 凭证注册表 + hasX)、
+  `JCourseClient.py`(course.sjtu.plus Bearer 只读)、`JwxtClient.py`(教务课表/成绩,
+  隐藏字段两步)、`IcourseClient.py`(MOOC warm-up+RPC+DDL 提取)、`MysjtuBridge.py`
+  (门户 Phase 1 stub)、`CaptureRecipes.py`(认证捕获配方,声明式数据)、`__init__.py`。
+- `agent/tools/`:`AsyncJCourseToolset.py`/`AsyncJwxtToolset.py`/`AsyncIcourseToolset.py`/
+  `AsyncMysjtuToolset.py`(per-site FunctionToolset)+ `AsyncSjtuToolset.py`(伞形工厂)。
+- `gateway/AuthRouter.py`:`/auth/sjtu/status|{site}/begin|jcourse`(纯 HTTP,无 Qt)。
+- `app/webgui/SJTUAuthCapture.py`:Qt 被动 cookie 捕获(完成 URL 触发 + 累积触发,
+  自动返回应用);`app/webgui/__main__.py` 挂接。
+- `app/webgui/app.jsx`:Settings 新增**认证**栏(`AuthTab`,iframe 优先 + 整页回退),
+  `auth=complete` 完成后自动重开认证栏 + toast。
+- `config/sjtu.example.json`(真实 `config/sjtu.json` 已被 .gitignore 覆盖)。
+
+### 运行时接线
+- `agent/runtime/RunDeps.py`:`PydanticRunDeps` 加 4 字段(jcourse/jwxt/icourse/mysjtu)。
+- `agent/runtime/ConversationRunner.py`:`__init__` 加 4 参数;装配
+  `buildAsyncSjtuToolsets(...)`,`deferred=owner_type=="session"`。
+- `app/runtime/__init__.py`:manifest `"sjtu"`(capabilities `{"sjtu.read"}`)+
+  4 client kwargs + 未配置启动提示。
+- `gateway/GatewayServer.py`:`CHAT_TOOL_NAMES` 含全部 SJTU 工具(Chat 双闸白名单侧)。
+
+### 关键设计
+- **只读硬保障**:无写工具、无 `_authorize(external_write)`、无 `include_writes`;
+  只读永不触发审批。守护 grep 验证通过。
+- **并发安全**:每 client 内部 `threading.Lock`,公开方法整体持锁、私有助手不重入;
+  多步操作原子化(jwxt 两步 / icourse warmUp→RPC);无状态设计;`asyncio.to_thread`
+  调用,锁不阻塞事件循环;跨 run 由锁串行。
+- **认证生命周期**:捕获(Settings 嵌入浏览器)→ 校验 → 存 config → 运行时每次调用
+  会话健康检查(jwxt "jAccount" 文本 / icourse warm-up STUDY_INFO)→ 过期抛可操作错误。
+- **无桥机制**:Qt 壳启动即装被动监听(cookieAdded 累积 + urlChanged 完成 URL),
+  非桥;后端全程纯 HTTP;webgui profile 开 ThirdPartyCookiesEnabled(iframe 场景)。
+
+### 测试
+- 新增 `tests/test_sjtu_config.py`(9)、`tests/test_jcourse.py`(8,含 16 线程并发冒烟)、
+  `tests/test_jwxt.py`(7)、`tests/test_icourse.py`(7)、`tests/test_sjtu_toolsets.py`
+  (12,含只读动词守护 + Chat 白名单断言)、`tests/test_auth_router.py`(10,含捕获
+  完整性启发)。
+- 全量 unittest **677 passed**(625 基线 + 52 新增),无回归。
+
+### 注意事项
+- jwxt/icourse cookie 短命 → 每次调用过期检测,错误含"设置→认证"指引,不静默失败。
+- 认证仅桌面模式;webserver-only 用户只能手改 config(如 jcourse key)。
+- my.sjtu 真实浏览 = Phase 2 桌面浏览器桥(与捕获机制共用 QWebEngineView),本期 stub。
+- share.dyweb 暂不实现,机制已记录于 websites.md,后续按需接入。
+
+---
+
+## Web Search Tool(prompts/WebSearch.md 落地)— 2026-09-06
+
+### 做了什么
+按 `prompts/WebSearch.md` 实现联网搜索工具 `web_search`:普通 tool,不改动
+agent loop/context/approval/persistence;Tavily 为默认 provider,经
+`SearchProvider` 抽象 + factory 支持后续 Brave/Serper/Bing 切换。
+
+### 新增文件
+- `agent/integrations/search/`:`SearchConfig.py`(config/search.json 加载,
+  缺失→禁用,畸形→SearchConfigError)、`SearchProvider.py`(SearchResult/
+  SearchError/抽象接口)、`SearchFactory.py`(provider 工厂)、
+  `TavilyClient.py`(Bearer key POST /search + 10min TTL 缓存)、
+  `SearchCache.py`、`SearchParser.py`(编号可引用 Observation + 错误
+  Observation)、`__init__.py`
+- `agent/tools/AsyncWebSearchToolset.py`:`buildAsyncWebSearchToolset()` →
+  `web_search(query, max_results=5, time_range=None, language=None)`
+- `config/search.example.json`(本地 `config/search.json` 已 gitignore)
+- `tests/test_web_search.py`(25 例)、`doc/architecture-websearch.md`、
+  `doc/api-reference-websearch.md`
+
+### 修改文件
+- `agent/runtime/RunDeps.py`:+`web_search_client`
+- `agent/runtime/ConversationRunner.py`:+`web_search_client` 参数/属性/deps
+  传递;装配处注册 toolset(**Chat eager,Session defer_loading**)
+- `gateway/GatewayServer.py`:`CHAT_TOOL_NAMES` +`"web_search"`
+- `app/runtime/__init__.py`:载入配置 → factory 建 client → 传 runner;
+  未配置启动提示;`IntegrationManifest(name="web_search")`
+
+### 行为要点
+- 观察格式:`Search Results (query="...", N results)` + `[i] 标题 / URL /
+  摘要`,支持 `[1]` 引用;provider JSON 不直接给模型
+- 错误即 Observation:`Authentication Failed`(401/403)、`Search Timeout`、
+  `Search Failed`(网络/≥400/非 JSON/非法参数);agent 不崩溃
+- 10 分钟 TTL 缓存(键含 query/max_results/time_range/language);命中不访问网络
+- `language` 为可移植接口参数,Tavily 自动检测故不下发
+- Chat 双闸:runner eager 注册 + `CHAT_TOOL_NAMES` 白名单;Session 经
+  `ToolSearch(strategy="keywords")` 按需发现(defer_loading=True)
+
+### 注意事项
+- 需在 `config/search.json` 填入真实 Tavily key 才会启用(空 key = 工具不注册,
+  启动有提示);key 永不提交(gitignore)
+- 搜索是只读外部读取,不触发 approval(与其它只读工具一致)
+- 服务器已在 8000 端口重启验证启动正常
+
+### 追加:Brave provider(2026-09-06 同日)
+- 新增 `agent/integrations/search/BraveClient.py`:`GET /res/v1/web/search`
+  (`X-Subscription-Token` 头);`time_range`→`freshness`(pd/pw/pm/py)、
+  `language`→`search_lang`、`max_results`→`count`(≤20);429 限流→
+  `Search Failed` 提示;摘要剥离 `<strong>` 高亮;同样带 10min TTL 缓存。
+- `SearchConfig.base_url` 默认改为 `""` = 使用所选 provider 的默认端点
+  (factory 解析);`SearchFactory` 注册 `brave`。
+- 配置切换:`config/search.json` 里 `"provider": "brave"` + Brave 订阅 token
+  放 `api_key` 即可,tool/runner/白名单零改动。
+- 测试:`tests/test_web_search.py` 32 例全过(新增 brave 解析/转发/401/429/
+  超时/缓存 + factory brave 用例);全量测试 OK。

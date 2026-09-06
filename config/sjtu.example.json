@@ -1,0 +1,16 @@
+{
+  "jcourse": {
+    "base_url": "https://course.sjtu.plus",
+    "api_key": "YOUR_JC_API_KEY"
+  },
+  "jwxt": {
+    "base_url": "https://i.sjtu.edu.cn",
+    "cookies": {}
+  },
+  "icourse": {
+    "cookies": {}
+  },
+  "my_sjtu": {
+    "enabled": true
+  }
+}

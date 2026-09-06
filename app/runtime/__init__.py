@@ -33,6 +33,12 @@ from agent.integrations.mcp import loadMCPConfig
 from agent.integrations.canvas import (
     CanvasClient, loadCanvasConfig,
 )
+from agent.integrations.sjtu import SjtuConfig, loadSjtuConfig
+from agent.integrations.sjtu.JCourseClient import JCourseClient
+from agent.integrations.sjtu.JwxtClient import JwxtClient
+from agent.integrations.sjtu.IcourseClient import IcourseClient
+from agent.integrations.sjtu.MysjtuBridge import MysjtuBridge
+from agent.integrations.search import loadSearchConfig, createSearchProvider
 from agent.integrations.IntegrationRegistry import IntegrationManifest, IntegrationRegistry
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
@@ -91,6 +97,11 @@ _workflow_run_store: RunStore | None = None
 _ask_manager: AskManager | None = None
 _interaction_broker: InteractionBroker | None = None
 _pydantic_runner: PydanticConversationRunner | None = None
+_sjtu_config: SjtuConfig | None = None
+_jcourse_client: Any | None = None
+_jwxt_client: Any | None = None
+_icourse_client: Any | None = None
+_mysjtu_browser: Any | None = None
 _conversation_repository: ConversationRepository | None = None
 _usage_tracker: SkillUsageTracker | None = None
 
@@ -125,6 +136,7 @@ def _buildRuntime(interactive: bool = False) -> None:
     global _interaction_broker, _pydantic_runner, _conversation_repository
     global _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
     global _integration_registry, _workflow_registry, _workflow_run_store, _usage_tracker
+    global _sjtu_config, _jcourse_client, _jwxt_client, _icourse_client, _mysjtu_browser
 
     if _pydantic_runner is not None:
         return
@@ -214,12 +226,78 @@ def _buildRuntime(interactive: bool = False) -> None:
         register_tools=_registerCanvas,
     ))
 
+    # SJTU integrations (course.sjtu.plus / 教务 / MOOC) - read-only. Each
+    # site is enabled when its credentials exist in config/sjtu.json; this
+    # manifest is only an activation/status surface (typed tools are
+    # assembled per-run in the runner via buildAsyncSjtuToolsets).
+    _sjtu_config = loadSjtuConfig()
+    _jcourse_client = (
+        JCourseClient(_sjtu_config.jcourse.api_key, _sjtu_config.jcourse.base_url)
+        if _sjtu_config.hasJCourse
+        else None
+    )
+    _jwxt_client = (
+        JwxtClient(_sjtu_config.jwxt.cookies, _sjtu_config.jwxt.base_url)
+        if _sjtu_config.hasJwxt
+        else None
+    )
+    _icourse_client = (
+        IcourseClient(_sjtu_config.icourse.cookies)
+        if _sjtu_config.hasIcourse
+        else None
+    )
+    _mysjtu_browser = MysjtuBridge() if _sjtu_config.hasMysjtu else None
+
+    def _registerSjtu(_toolsets: Any) -> str:
+        # SJTU functions are registered as typed PydanticAI tools per-run;
+        # this manifest remains only as an activation/status surface.
+        return "SJTU typed tools ready"
+
+    _integration_registry.register(IntegrationManifest(
+        name="sjtu",
+        capabilities=frozenset({"sjtu.read"}),
+        enabled=lambda: any(
+            _client is not None
+            for _client in (_jcourse_client, _jwxt_client, _icourse_client, _mysjtu_browser)
+        ),
+        register_tools=_registerSjtu,
+    ))
+
+    # Web search - one provider (tavily today) behind the SearchProvider
+    # interface, enabled when config/search.json has an api_key. The runner
+    # exposes web_search eagerly in Chat and deferred-loading in Session.
+    _search_config = loadSearchConfig()
+    _web_search_client = (
+        createSearchProvider(_search_config) if _search_config.hasKey else None
+    )
+
+    def _registerSearch(_toolsets: Any) -> str:
+        assert _web_search_client is not None
+        return f"web_search ready (provider={_search_config.provider})"
+
+    _integration_registry.register(IntegrationManifest(
+        name="web_search",
+        capabilities=frozenset({"web.read"}),
+        enabled=lambda: _web_search_client is not None,
+        register_tools=_registerSearch,
+    ))
+
     activation = _integration_registry.activateAll(None)
     if _shuiyuan_client is None:
         print("[runtime] Shuiyuan API key not configured; run 'python -m app.shuiyuan' to set up.")
     if _canvas_client is None:
         print(
             "[runtime] Canvas token not configured; set 'token' in config/canvas.json",
+            file=sys.stderr,
+        )
+    if not _sjtu_config.hasAny:
+        print(
+            "[runtime] SJTU integrations not configured; open 设置→认证 (desktop) to set up credentials.",
+            file=sys.stderr,
+        )
+    if _web_search_client is None:
+        print(
+            "[runtime] web_search not configured; set 'api_key' in config/search.json",
             file=sys.stderr,
         )
     for _name, _message in activation.items():
@@ -274,6 +352,11 @@ def _buildRuntime(interactive: bool = False) -> None:
         canvas_client=_canvas_client,
         auxiliary_llm=auxiliary_client,
         shuiyuan_client=_shuiyuan_client,
+        jcourse_client=_jcourse_client,
+        jwxt_client=_jwxt_client,
+        icourse_client=_icourse_client,
+        mysjtu_browser=_mysjtu_browser,
+        web_search_client=_web_search_client,
         runtime_config=rc,
     )
 
@@ -449,6 +532,57 @@ def reloadShell() -> str:
     except Exception:
         return getShellManager().configuredShell()
 
+def reloadSjtu() -> str:
+    """Re-read config/sjtu.json and swap the SJTU integration clients live.
+
+    Called after Settings->认证 persists credentials (jcourse key via the
+    gateway, or browser-captured cookies from the desktop shell). Without
+    this the running runner keeps the startup-time None clients and the SJTU
+    tools stay invisible until a process restart. Returns a status string
+    (or empty on failure).
+    """
+    global _sjtu_config, _jcourse_client, _jwxt_client, _icourse_client, _mysjtu_browser
+    try:
+        config = loadSjtuConfig()
+        new_jcourse = (
+            JCourseClient(config.jcourse.api_key, config.jcourse.base_url)
+            if config.hasJCourse else None
+        )
+        new_jwxt = (
+            JwxtClient(config.jwxt.cookies, config.jwxt.base_url)
+            if config.hasJwxt else None
+        )
+        new_icourse = (
+            IcourseClient(config.icourse.cookies)
+            if config.hasIcourse else None
+        )
+        new_mysjtu = MysjtuBridge() if config.hasMysjtu else None
+        for _old in (_jcourse_client, _jwxt_client, _icourse_client):
+            if _old is not None:
+                try:
+                    _old.close()
+                except Exception:
+                    pass
+        _sjtu_config = config
+        _jcourse_client = new_jcourse
+        _jwxt_client = new_jwxt
+        _icourse_client = new_icourse
+        _mysjtu_browser = new_mysjtu
+        if _pydantic_runner is not None:
+            _pydantic_runner.updateSjtuClients(
+                jcourse_client=new_jcourse,
+                jwxt_client=new_jwxt,
+                icourse_client=new_icourse,
+                mysjtu_browser=new_mysjtu,
+            )
+        return (
+            f"SJTU reloaded (jcourse={config.hasJCourse}, "
+            f"jwxt={config.hasJwxt}, icourse={config.hasIcourse})"
+        )
+    except Exception:
+        return ""
+
+
 def getIntegrationRegistry() -> IntegrationRegistry:
     assert _integration_registry is not None
     return _integration_registry
@@ -487,6 +621,7 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime=None):
         model_reloader=reloadModels,
         model_catalog=getModelCatalog(),
         shell_reloader=reloadShell,
+        sjtu_reloader=reloadSjtu,
         workspace_manager=getWorkspaceManager(),
         download_registry=getDownloadRegistry(),
         approval_manager=getApprovalManager(),

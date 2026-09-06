@@ -35,6 +35,7 @@ from agent.runtime.Messages import (  # noqa: E402
     ToolCallMessage,
     UserMessage,
 )
+from agent.runtime.RunDeps import PydanticRunDeps  # noqa: E402
 from agent.runtime.StreamEvents import (  # noqa: E402
     AssistantDeltaEvent,
     ApprovalRequiredEvent,
@@ -67,6 +68,7 @@ class PydanticConversationRunnerTest(unittest.IsolatedAsyncioTestCase):
                 workflow_registry=WorkflowRegistry(),
                 canvas_client=object(),
                 shuiyuan_client=object(),
+                web_search_client=object(),
                 model_resolver=lambda _owner: model,
             )
 
@@ -79,9 +81,46 @@ class PydanticConversationRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("search_shuiyuan", names)
             self.assertIn("run_workflow", names)
             self.assertIn("canvas_list_courses", names)
+            self.assertIn("web_search", names)
             self.assertNotIn("canvas_submit_assignment", names)
             self.assertNotIn("read_attachment", names)
             self.assertNotIn("search_tools", names)
+
+    async def test_runner_deps_carry_sjtu_clients(self) -> None:
+        """runStream must pass the SJTU clients into PydanticRunDeps.
+
+        Regression: the tools were advertised but every call returned "未配置"
+        because deps.jcourse_client defaulted to None.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = ChatManager(ChatStore(Path(tmp)))
+            chat = manager.new("t")
+            model = TestModel(custom_output_text="done", call_tools=[])
+            fake_jc = object()
+            runner = PydanticConversationRunner(
+                session_manager=None,
+                chat_manager=manager,
+                context_builder=mock.Mock(
+                    build=mock.Mock(return_value=[SystemMessage(content="sys")])
+                ),
+                interaction_broker=InteractionBroker(),
+                jcourse_client=fake_jc,
+                jwxt_client=None,
+                icourse_client=None,
+                mysjtu_browser=None,
+                model_resolver=lambda _owner: model,
+            )
+            with mock.patch("agent.runtime.ConversationRunner.PydanticRunDeps") as patched:
+                patched.return_value = PydanticRunDeps(
+                    owner_id=chat.chatId, owner_type="chat", owner=None
+                )
+                await runner.runStream("chat", chat.chatId, "hi")
+            call_kwargs = patched.call_args.kwargs
+            self.assertIs(call_kwargs["jcourse_client"], fake_jc)
+            self.assertIn("jwxt_client", call_kwargs)
+            self.assertIn("icourse_client", call_kwargs)
+            self.assertIn("mysjtu_browser", call_kwargs)
+            self.assertIn("web_search_client", call_kwargs)
 
     async def test_session_defers_optional_campus_tools(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -100,6 +139,7 @@ class PydanticConversationRunnerTest(unittest.IsolatedAsyncioTestCase):
                 workflow_registry=WorkflowRegistry(),
                 canvas_client=object(),
                 shuiyuan_client=object(),
+                web_search_client=object(),
                 model_resolver=lambda _owner: model,
             )
 
@@ -112,6 +152,7 @@ class PydanticConversationRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("search_tools", definitions)
             self.assertTrue(definitions["canvas_list_courses"].defer_loading)
             self.assertTrue(definitions["search_shuiyuan"].defer_loading)
+            self.assertTrue(definitions["web_search"].defer_loading)
             self.assertFalse(definitions["read_file"].defer_loading)
             self.assertNotIn("read_attachment", definitions)
             self.assertNotIn("copy_attachment_to_workspace", definitions)

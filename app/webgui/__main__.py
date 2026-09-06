@@ -129,6 +129,15 @@ class DesktopApp(QMainWindow):
         self._webview.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, True)
         self._webview.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._webview.setUrl(QUrl(f"http://{HOST}:{PORT}/?entry=webgui"))
+        # Passive SJTU credential capture (Settings->认证): the embedded
+        # browser performs the login; this listener snapshots session cookies
+        # into config/sjtu.json on completion. No bridge, no Playwright - the
+        # SJTU integration is optional and must never block desktop startup.
+        try:
+            from app.webgui.SJTUAuthCapture import SJTUAuthCapture
+            SJTUAuthCapture(self._webview, QUrl(f"http://{HOST}:{PORT}/?entry=webgui"))
+        except Exception:
+            pass
 
         layout: QVBoxLayout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)

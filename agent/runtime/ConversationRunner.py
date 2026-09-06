@@ -53,6 +53,8 @@ from agent.tools.AsyncWorkflowToolset import buildAsyncWorkflowToolset
 from agent.tools.AsyncCanvasToolset import buildAsyncCanvasToolset
 from agent.tools.AsyncShuiyuanToolset import buildAsyncShuiyuanToolset
 from agent.tools.AsyncShuiyuanCultureToolset import buildAsyncShuiyuanCultureToolset
+from agent.tools.AsyncSjtuToolset import buildAsyncSjtuToolsets
+from agent.tools.AsyncWebSearchToolset import buildAsyncWebSearchToolset
 from agent.context.Summary import Summary
 
 
@@ -151,6 +153,11 @@ class PydanticConversationRunner:
         canvas_client: Any = None,
         auxiliary_llm: Any = None,
         shuiyuan_client: Any = None,
+        jcourse_client: Any = None,
+        jwxt_client: Any = None,
+        icourse_client: Any = None,
+        mysjtu_browser: Any = None,
+        web_search_client: Any = None,
         runtime_config: Any = None,
         compaction_manager: Any = None,
     ) -> None:
@@ -176,6 +183,11 @@ class PydanticConversationRunner:
         self._canvas_client = canvas_client
         self._auxiliary_llm = auxiliary_llm
         self._shuiyuan_client = shuiyuan_client
+        self._jcourse_client = jcourse_client
+        self._jwxt_client = jwxt_client
+        self._icourse_client = icourse_client
+        self._mysjtu_browser = mysjtu_browser
+        self._web_search_client = web_search_client
         self._runtime_config = runtime_config
         self._compaction_manager = compaction_manager
         self._agent = Agent(
@@ -190,6 +202,24 @@ class PydanticConversationRunner:
             # `search_tools` definition.
             capabilities=[ToolSearch(strategy="keywords")],
         )
+
+    def updateSjtuClients(
+        self,
+        *,
+        jcourse_client: Any = None,
+        jwxt_client: Any = None,
+        icourse_client: Any = None,
+        mysjtu_browser: Any = None,
+    ) -> None:
+        """Swap the SJTU integration clients (hot reload after Settings->认证).
+
+        Per-run toolset assembly reads these attributes, so the next run picks
+        up credentials saved without a process restart.
+        """
+        self._jcourse_client = jcourse_client
+        self._jwxt_client = jwxt_client
+        self._icourse_client = icourse_client
+        self._mysjtu_browser = mysjtu_browser
 
     async def runStream(
         self,
@@ -285,6 +315,11 @@ class PydanticConversationRunner:
                 canvas_client=self._canvas_client,
                 auxiliary_llm=self._auxiliary_llm,
                 shuiyuan_client=self._shuiyuan_client,
+                jcourse_client=self._jcourse_client,
+                jwxt_client=self._jwxt_client,
+                icourse_client=self._icourse_client,
+                mysjtu_browser=self._mysjtu_browser,
+                web_search_client=self._web_search_client,
             )
             if self._workspace_manager is not None and workspace:
                 self._workspace_manager.ensureBound(owner_id, workspace)
@@ -364,6 +399,18 @@ class PydanticConversationRunner:
                             or "extract_shuiyuan_images" in allowed_tool_names
                         ),
                     ),
+                    deferred=owner_type == "session",
+                )
+            for _sjtu_toolset in buildAsyncSjtuToolsets(
+                jcourse_client=self._jcourse_client,
+                jwxt_client=self._jwxt_client,
+                icourse_client=self._icourse_client,
+                mysjtu_browser=self._mysjtu_browser,
+            ):
+                add_toolset(_sjtu_toolset, deferred=owner_type == "session")
+            if self._web_search_client is not None:
+                add_toolset(
+                    buildAsyncWebSearchToolset(),
                     deferred=owner_type == "session",
                 )
             if owner_type == "session":
