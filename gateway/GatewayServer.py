@@ -156,6 +156,7 @@ def createGatewayApp(
     model_reloader: Any = None,
     shell_reloader: Any = None,
     sjtu_reloader: Any = None,
+    sjtu_login_opener: Any = None,
     workspace_manager: Any = None,
     download_registry: Any = None,
     approval_manager: Any = None,
@@ -382,6 +383,9 @@ def createGatewayApp(
 
     # SJTU auth routes (Settings->认证: status / begin / jcourse key)
     from gateway.AuthRouter import AuthRouter
-    app.include_router(AuthRouter(sjtu_reloader=sjtu_reloader).createRouter())
+    app.include_router(AuthRouter(
+        sjtu_reloader=sjtu_reloader,
+        login_opener=sjtu_login_opener,
+    ).createRouter())
 
     return app

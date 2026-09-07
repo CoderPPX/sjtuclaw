@@ -1727,15 +1727,38 @@ button:active:not(:disabled) {
   transform: none;
 }
 
+/* Approval / ask_user prompts: anchored INSIDE the composer, floating just
+   above the input box. Edge-aligned with the composer (same width, same
+   center line) at any window size; the inner .ab-text scrolls so long
+   diffs/questions never push the actions off-screen. */
+.approval-banner,
+.ask-banner {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 0;
+  right: 0;
+  width: auto;
+  transform: none;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(60vh, 560px);
+}
+
 .approval-banner {
-  bottom: 100px;
-  width: min(720px, calc(100vw - 32px));
   padding: 14px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--surface-raised);
   box-shadow: var(--shadow-float);
   animation: none;
+}
+
+.approval-banner .ab-text,
+.ask-banner .ab-text {
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .approval-banner .ab-approve,

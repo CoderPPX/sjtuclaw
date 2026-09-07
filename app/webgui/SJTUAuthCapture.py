@@ -6,34 +6,40 @@ The desktop app's QWebEngineView IS the browser the user logs in with
 - **Cookie accumulation**: every ``cookieAdded`` for a recipe's capture
   domain is accumulated; when a site's session looks complete (all
   ``required_cookies`` present AND at least ``min_cookies`` total), the
-  session is snapshotted to ``config/sjtu.json`` and, if the top-level page
-  had navigated away (full-page login), the view navigates back to the app.
+  candidate session is validated by the recipe's probe and snapshotted to
+  ``config/sjtu.json``. Only a validated session auto-returns the view to
+  the app (full-page login), so a pre-auth cookie pair never bounces the
+  user out of the login flow.
 
 - **Completion URL**: the Settings page signals "done" by navigating to
   ``/?entry=webgui&auth=complete&site=<site>``; the URL-change handler then
-  snapshots every cookie for that domain from the profile store (precise
-  trigger for the iframe flow).
+  saves the accumulated cookies (precise trigger for the iframe flow).
+
+Cookie names/values are str-decoded at the signal boundary - Qt delivers
+``QByteArray`` and raw keys leak into config/probes otherwise.
 
 Only site data from ``CaptureRecipes`` is consulted; new sites are pure data.
 """
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
 from typing import Any
 
 from PyQt6.QtCore import QUrl, QUrlQuery
 from PyQt6.QtNetwork import QNetworkCookie
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
-try:  # Qt6 moved QWebEngineSettings into QtWebEngineCore
-    from PyQt6.QtWebEngineCore import QWebEngineSettings
-except ImportError:  # older PyQt6 exposed it on QtWebEngineWidgets
-    from PyQt6.QtWebEngineWidgets import QWebEngineSettings  # type: ignore[no-redef]
-
 from agent.integrations.sjtu.CaptureRecipes import CAPTURE_RECIPES, CaptureRecipe
 from agent.integrations.sjtu.SjtuConfig import loadSjtuConfig, saveSjtuConfig
 
 AUTH_COMPLETE_MARKER = "complete"
+
+
+def _log(message: str) -> None:
+    # stderr: line-buffered even under nohup redirection, unlike stdout.
+    print(f"[webgui] {message}", file=sys.stderr)
 
 
 class SJTUAuthCapture:
@@ -46,16 +52,81 @@ class SJTUAuthCapture:
         self._accumulated: dict[str, dict[str, str]] = {
             site: {} for site in CAPTURE_RECIPES
         }
+        #: Optional callback(site) invoked on the Qt main thread after a
+        #: session is validated and saved (desktop shell closes the login
+        #: window / refreshes the app page on it).
+        self.onSaved: Callable[[str], None] | None = None
         self._install()
 
     def _install(self) -> None:
-        settings = self._view.settings()
-        settings.setAttribute(
-            QWebEngineSettings.WebAttribute.ThirdPartyCookiesEnabled, True
-        )
         self._store = self._view.page().profile().cookieStore()
         self._store.cookieAdded.connect(self._onCookieAdded)
         self._view.urlChanged.connect(self._onUrlChanged)
+        # The cookie store only starts delivering cookieAdded after the
+        # profile handled its first page load - a loadAllCookies() call made
+        # any earlier is silently dropped. Replay once to re-capture a
+        # session force-persisted from a previous run.
+        self._view.loadFinished.connect(self._onFirstLoadFinished)
+
+    def _onFirstLoadFinished(self, ok: bool) -> None:
+        _log(f"first load finished: ok={ok}")
+        if not ok:
+            return
+        try:
+            self._view.loadFinished.disconnect(self._onFirstLoadFinished)
+        except TypeError:
+            pass
+        # Self-heal: cookies force-persisted from a previous run (a live
+        # login session) seed the accumulation and re-capture without any
+        # user action. loadAllCookies() cannot do this in Qt 6.4 - it never
+        # surfaces cookies that were not re-issued during this run - so the
+        # seed reads the profile's Chromium cookie database directly.
+        self._seedFromProfileStore()
+        for site in CAPTURE_RECIPES:
+            cookies = dict(self._accumulated[site])
+            if cookies and self._sessionComplete(CAPTURE_RECIPES[site], cookies):
+                # Silent: a boot re-capture is maintenance, not a login event -
+                # never pop toasts / reopen Settings / close windows on it.
+                if self._saveSession(site, cookies, notify=False):
+                    self._maybeReturnToApp(site)
+
+    def _seedFromProfileStore(self) -> None:
+        """Merge persisted cookies from the profile's Chromium cookie DB.
+
+        ``QWebEngineCookieStore.loadAllCookies()`` is a no-op in Qt 6.4 for
+        cookies that were never re-issued in this run (persisted cookies are
+        materialized lazily, per domain, on first use), so the accumulated
+        view is seeded from disk instead. Only plaintext values are usable;
+        entries encrypted by other platform backends are skipped.
+        """
+        import os
+        import shutil
+        import sqlite3
+        import tempfile
+        from PyQt6.QtCore import QStandardPaths
+        profile = self._view.page().profile()
+        base = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppDataLocation)
+        db_path = os.path.join(base, "QtWebEngine", profile.storageName(), "Cookies")
+        if not os.path.exists(db_path):
+            _log(f"profile cookie db not found: {db_path}")
+            return
+        fd, tmp_path = tempfile.mkstemp(suffix=".sqlite")
+        os.close(fd)
+        try:
+            shutil.copy2(db_path, tmp_path)  # Chromium holds the original locked
+            conn = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+            rows = conn.execute(
+                "SELECT host_key, name, value, encrypted_value FROM cookies"
+            ).fetchall()
+            conn.close()
+        finally:
+            os.unlink(tmp_path)
+        for host_key, name, value, _encrypted in rows:
+            host = (host_key or "").lower()
+            for site, recipe in CAPTURE_RECIPES.items():
+                if host.endswith(recipe.capture_domain_suffix) and value:
+                    self._accumulated[site][name] = value
 
     # ── cookie accumulation (covers full-page login + auto-return) ──────
 
@@ -64,10 +135,12 @@ class SJTUAuthCapture:
         for site, recipe in CAPTURE_RECIPES.items():
             if not domain.endswith(recipe.capture_domain_suffix):
                 continue
-            self._accumulated[site][cookie.name()] = _cookieValue(cookie)
+            name = _cookieName(cookie)
+            _log(f"SJTU cookie: {site} {name}")
+            self._accumulated[site][name] = _cookieValue(cookie)
             if self._sessionComplete(recipe, self._accumulated[site]):
-                self._saveSession(site, dict(self._accumulated[site]))
-                self._maybeReturnToApp(site)
+                if self._saveSession(site, dict(self._accumulated[site])):
+                    self._maybeReturnToApp(site)
 
     def _sessionComplete(self, recipe: CaptureRecipe, cookies: dict[str, str]) -> bool:
         if len(cookies) < recipe.min_cookies:
@@ -82,35 +155,60 @@ class SJTUAuthCapture:
         query = QUrlQuery(url)
         if query.queryItemValue("auth") != AUTH_COMPLETE_MARKER:
             return
-        site = query.queryItemValue("site")
-        recipe = CAPTURE_RECIPES.get(site)
-        if recipe is None:
+        site = query.queryItemValue("site") or "auto"
+        if site == "auto":
+            targets = list(CAPTURE_RECIPES)
+        elif site in CAPTURE_RECIPES:
+            targets = [site]
+        else:
             return
-        snapshot = self._snapshotFor(recipe)
-        if snapshot:
-            self._saveSession(site, snapshot)
-            print(f"[webgui] SJTU 凭证已保存: {site} ({len(snapshot)} cookies)")
+        # Session cookies that were used but not re-issued (no Set-Cookie ->
+        # no cookieAdded event) never reach the accumulation on their own;
+        # seed from the profile's cookie database before snapshotting.
+        pending = [
+            s for s in targets
+            if not self._sessionComplete(CAPTURE_RECIPES[s], self._accumulated[s])
+        ]
+        if pending:
+            self._seedFromProfileStore()
+        for target in targets:
+            snapshot = dict(self._accumulated[target])
+            if not snapshot:
+                _log(f"SJTU 未捕获到 {target} 的任何 cookie;请先在本窗口内访问该站点")
+                continue
+            if self._saveSession(target, snapshot):
+                _log(f"SJTU 凭证已保存: {target} ({len(snapshot)} cookies)")
 
     # ── helpers ─────────────────────────────────────────────────────────
 
-    def _snapshotFor(self, recipe: CaptureRecipe) -> dict[str, str]:
-        snapshot: dict[str, str] = {}
-        for cookie in self._store.allCookies():
-            domain = (cookie.domain() or "").lower()
-            if domain.endswith(recipe.capture_domain_suffix):
-                snapshot[cookie.name()] = _cookieValue(cookie)
-        return snapshot
+    def _saveSession(self, site: str, cookies: dict[str, str], *, notify: bool = True) -> bool:
+        """Validate (probe) and persist; return True when the session is saved.
 
-    def _saveSession(self, site: str, cookies: dict[str, str]) -> None:
+        ``notify=False`` marks maintenance saves (boot self-heal): they must
+        not fire ``onSaved`` (no window close / page refresh / toast). An
+        unchanged snapshot is an idempotent no-op for both.
+        """
         if not cookies:
-            return
+            return False
+        recipe = CAPTURE_RECIPES.get(site)
+        if recipe is not None and recipe.probe is not None and not recipe.probe(cookies):
+            # Pre-auth cookie pairs look identical to a logged-in session;
+            # the probe asks the server. Stay silent in the UI, keep listening.
+            _log(f"SJTU 捕获校验未通过(尚未登录?): {site} - 继续监听")
+            return False
         config = loadSjtuConfig()
         if site == "jwxt":
-            config.jwxt.cookies = cookies
+            current: dict[str, str] = config.jwxt.cookies
         elif site == "icourse":
-            config.icourse.cookies = cookies
+            current = config.icourse.cookies
         else:
-            return
+            return False
+        if current == cookies:
+            return True  # already saved verbatim - nothing to notify about
+        if site == "jwxt":
+            config.jwxt.cookies = cookies
+        else:
+            config.icourse.cookies = cookies
         saveSjtuConfig(config)
         # Desktop mode shares the process with the runtime: hot-reload the
         # clients so the newly captured session is usable without a restart.
@@ -119,12 +217,18 @@ class SJTUAuthCapture:
             reloadSjtu()
         except Exception:
             pass
+        if notify and self.onSaved is not None:
+            try:
+                self.onSaved(site)
+            except Exception:
+                _log(f"onSaved callback failed: {site}")
+        return True
 
     def _maybeReturnToApp(self, site: str) -> None:
         current = self._view.url()
         if current.host() == self._app_url.host():
             return
-        print(f"[webgui] SJTU 登录捕获完成,返回应用: {site}")
+        _log(f"SJTU 登录捕获完成,返回应用: {site}")
         # Return with the completion marker so the app shows the toast and
         # reopens Settings on the Authentication tab - same UX as the
         # iframe "Finish & save" path.
@@ -134,6 +238,10 @@ class SJTUAuthCapture:
         query.addQueryItem("site", site)
         url.setQuery(query)
         self._view.setUrl(url)
+
+
+def _cookieName(cookie: QNetworkCookie) -> str:
+    return bytes(cookie.name()).decode("utf-8", errors="replace")
 
 
 def _cookieValue(cookie: QNetworkCookie) -> str:

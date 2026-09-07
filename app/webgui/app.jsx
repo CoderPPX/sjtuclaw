@@ -1073,6 +1073,8 @@ function AuthTab() {
 
   const badge = (ok) => ok === true ? "Configured" : ok === false ? "Not configured" : "…";
   const validity = (site) => {
+    const conf = status?.[site]?.configured;
+    if (conf === false) return ""; // no validity claim before it is configured
     const valid = status?.[site]?.valid;
     if (valid === true) return " · Valid";
     if (valid === false) return " · Invalid/expired";
@@ -1090,19 +1092,33 @@ function AuthTab() {
       <div className="settings-section-label" style={{marginTop: "24px"}}>{label}</div>
       <div className="settings-note">{statusLine(site)}</div>
       {active && active.site === site ? (
-        <div className="settings-field" style={{marginTop: "12px"}}>
-          <iframe src={active.login_url} title={active.label} style={frame}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"/>
-          <div className="settings-note" style={{marginTop: "10px"}}>
-            After signing in, click "Finish &amp; save". If the status does not become
-            "Configured", use "Open in full page".
+        active.dialog ? (
+          <div className="settings-field" style={{marginTop: "12px"}}>
+            <div className="settings-note">
+              A login window has opened. After signing in there, it closes by
+              itself and this page refreshes automatically.
+            </div>
+            <div className="dialog-row">
+              <button className="dialog-cancel" onClick={() => setActive(null)}>Cancel</button>
+              <button className="dialog-cancel" onClick={openFullPage}>Open in full page</button>
+            </div>
           </div>
-          <div className="dialog-row">
-            <button className="dialog-cancel" onClick={() => setActive(null)}>Cancel</button>
-            <button className="dialog-cancel" onClick={openFullPage}>Open in full page</button>
-            <button className="dialog-confirm" onClick={finishLogin}>✓ Finish &amp; save</button>
+        ) : (
+          <div className="settings-field" style={{marginTop: "12px"}}>
+            <iframe src={active.login_url} title={active.label} style={frame}
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups"/>
+            <div className="settings-note" style={{marginTop: "10px"}}>
+              The iframe login often cannot hold a session (third-party cookies).
+              Prefer "Open in full page": sign in there and the app returns
+              automatically once the session is captured.
+            </div>
+            <div className="dialog-row">
+              <button className="dialog-cancel" onClick={() => setActive(null)}>Cancel</button>
+              <button className="dialog-cancel" onClick={openFullPage}>Open in full page</button>
+              <button className="dialog-confirm" onClick={finishLogin}>✓ Finish &amp; save</button>
+            </div>
           </div>
-        </div>
+        )
       ) : isDesktop ? (
         <div className="settings-save-row">
           <button className="dialog-confirm" onClick={() => startLogin(site)}>Sign in</button>
@@ -1683,7 +1699,7 @@ function App() {
     if (params.get("auth") === "complete") {
       setSettingsTab("auth");
       setShowSettings(true);
-      setNotice("SJTU login finished");
+      showNotice("SJTU login finished");
       params.delete("auth");
       params.delete("site");
       const next = params.toString();
@@ -1773,8 +1789,21 @@ function App() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [showTasks]);
 
-  const flash = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(""), 4500); }, []);
-  const showNotice = useCallback((msg) => { setNotice(msg); setTimeout(() => setNotice(""), 4500); }, []);
+  // Single-slot toasts: a new message replaces the current one. Track the
+  // dismiss timer per slot so a stale timer cannot cut a newer message's
+  // display short (each toast always shows for its full 4.5s).
+  const toastTimerRef = useRef(null);
+  const noticeTimerRef = useRef(null);
+  const flash = useCallback((msg) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => { setToast(""); toastTimerRef.current = null; }, 4500);
+  }, []);
+  const showNotice = useCallback((msg) => {
+    setNotice(msg);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => { setNotice(""); noticeTimerRef.current = null; }, 4500);
+  }, []);
 
   // Phase 3: live countdown for the pending approval banner. At 0 the server
   // has expired the request (waitForDecision returns 'expired'), so clear the
@@ -2941,6 +2970,64 @@ function App() {
           {cmd.open && cmd.items.length>0 && (
             <CommandPopup items={cmd.items} selected={cmd.selected} onSelect={pickCmd} popupRef={cmdPopupRef}/>
           )}
+          {pendingApproval && (
+          <div className="approval-banner" role="dialog" aria-label="Tool approval request">
+            <div className="ab-text">
+              <div className="ab-head">
+                <span className="ab-tool">🔧 {pendingApproval.tool_name === "select_skill"
+                  ? `Skill '${(pendingApproval.arguments||{}).skill_name || "?"}'`
+                  : pendingApproval.tool_name}</span> needs approval
+                {approvalCountdown > 0 &&
+                  <span className="ab-countdown" title="Time left before this request expires">⏱ {approvalCountdown}s</span>}
+              </div>
+              <ApprovalDetails tool_name={pendingApproval.tool_name}
+                arguments={pendingApproval.arguments} riskHint={pendingApproval.risk_hint} />
+            </div>
+            {rejecting ? (
+              <div className="ab-reject-form">
+                <input className="ab-reason" placeholder="Why reject? (shown to claw)" value={rejectDraft}
+                  onChange={(e)=>setRejectDraft(e.target.value)}
+                  onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); resolveApproval("reject", rejectDraft);} if(e.key==="Escape"){setRejecting(false); setRejectDraft("");} }}
+                  autoFocus />
+                <button className="ab-confirm-reject" onClick={()=>resolveApproval("reject", rejectDraft)}>Confirm</button>
+                <button className="ab-cancel" onClick={()=>{setRejecting(false); setRejectDraft("");}}>Cancel</button>
+              </div>
+            ) : (
+              <div className="ab-actions">
+                {signatureFor(pendingApproval.tool_name, pendingApproval.arguments) &&
+                  <button className="ab-always" onClick={alwaysAllow}
+                          title={"Always allow this exact " + pendingApproval.tool_name + " (adds a persistent rule)"}>Always allow</button>}
+                <button className="ab-approve" onClick={()=>resolveApproval("approve")}>Approve</button>
+                <button className="ab-reject" onClick={()=>setRejecting(true)}>Reject</button>
+              </div>
+            )}
+          </div>
+          )}
+          {pendingAsk && (
+          <div className="ask-banner" role="dialog" aria-label="Question from the agent">
+            <div className="ab-text">
+              <div className="ab-head">
+                <span className="ab-tool">❓ The agent needs your input</span>
+              </div>
+              <div className="ask-question">{pendingAsk.question}</div>
+            </div>
+            <div className="ask-actions">
+              {(pendingAsk.options || []).map((opt, i) => (
+                <button key={i} className="ask-option" onClick={()=>resolveAsk(opt)}>{opt}</button>
+              ))}
+              {pendingAsk.allow_chat && (
+                <div className="ask-chat">
+                  <input className="ask-input" placeholder="Type your answer…" value={askDraft}
+                    onChange={(e)=>setAskDraft(e.target.value)}
+                    onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); if(askDraft.trim()) resolveAsk(askDraft.trim());} }}
+                    autoFocus />
+                  <button className="ask-send" disabled={!askDraft.trim()}
+                    onClick={()=>resolveAsk(askDraft.trim())}>Send</button>
+                </div>
+              )}
+            </div>
+          </div>
+          )}
           {uploading>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{transform:`scaleX(${uploading/100})`}}></div></div>}
           <div className={"composer-row"+(mode === "session" ? " is-expanded" : "")}>
             {stagedAttachments.length > 0 && (
@@ -3027,64 +3114,6 @@ function App() {
       </main>
       {toast && <div className="toast" role="alert">{toast}</div>}
       {notice && <div className="toast toast-ok" role="status" aria-live="polite">{notice}</div>}
-      {pendingApproval && (
-        <div className="approval-banner" role="dialog" aria-label="Tool approval request">
-          <div className="ab-text">
-            <div className="ab-head">
-              <span className="ab-tool">🔧 {pendingApproval.tool_name === "select_skill"
-                ? `Skill '${(pendingApproval.arguments||{}).skill_name || "?"}'`
-                : pendingApproval.tool_name}</span> needs approval
-              {approvalCountdown > 0 &&
-                <span className="ab-countdown" title="Time left before this request expires">⏱ {approvalCountdown}s</span>}
-            </div>
-            <ApprovalDetails tool_name={pendingApproval.tool_name}
-              arguments={pendingApproval.arguments} riskHint={pendingApproval.risk_hint} />
-          </div>
-          {rejecting ? (
-            <div className="ab-reject-form">
-              <input className="ab-reason" placeholder="Why reject? (shown to claw)" value={rejectDraft}
-                onChange={(e)=>setRejectDraft(e.target.value)}
-                onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); resolveApproval("reject", rejectDraft);} if(e.key==="Escape"){setRejecting(false); setRejectDraft("");} }}
-                autoFocus />
-              <button className="ab-confirm-reject" onClick={()=>resolveApproval("reject", rejectDraft)}>Confirm</button>
-              <button className="ab-cancel" onClick={()=>{setRejecting(false); setRejectDraft("");}}>Cancel</button>
-            </div>
-          ) : (
-            <div className="ab-actions">
-              {signatureFor(pendingApproval.tool_name, pendingApproval.arguments) &&
-                <button className="ab-always" onClick={alwaysAllow}
-                        title={"Always allow this exact " + pendingApproval.tool_name + " (adds a persistent rule)"}>Always allow</button>}
-              <button className="ab-approve" onClick={()=>resolveApproval("approve")}>Approve</button>
-              <button className="ab-reject" onClick={()=>setRejecting(true)}>Reject</button>
-            </div>
-          )}
-        </div>
-      )}
-      {pendingAsk && (
-        <div className="ask-banner" role="dialog" aria-label="Question from the agent">
-          <div className="ab-text">
-            <div className="ab-head">
-              <span className="ab-tool">❓ The agent needs your input</span>
-            </div>
-            <div className="ask-question">{pendingAsk.question}</div>
-          </div>
-          <div className="ask-actions">
-            {(pendingAsk.options || []).map((opt, i) => (
-              <button key={i} className="ask-option" onClick={()=>resolveAsk(opt)}>{opt}</button>
-            ))}
-            {pendingAsk.allow_chat && (
-              <div className="ask-chat">
-                <input className="ask-input" placeholder="Type your answer…" value={askDraft}
-                  onChange={(e)=>setAskDraft(e.target.value)}
-                  onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); if(askDraft.trim()) resolveAsk(askDraft.trim());} }}
-                  autoFocus />
-                <button className="ask-send" disabled={!askDraft.trim()}
-                  onClick={()=>resolveAsk(askDraft.trim())}>Send</button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
       {showTasks && (
         <div className="hist-overlay" onClick={()=>setShowTasks(false)}>
           <div className="hist-panel tasks-panel" role="dialog" aria-modal="true"

@@ -91,6 +91,18 @@ class AuthRouterTests(unittest.TestCase):
             data = client.get("/auth/sjtu/status?probe=1").json()
             self.assertFalse(data["jcourse"]["valid"])
 
+    def test_status_probe_covers_jwxt(self) -> None:
+        self._writeConfig({"jwxt": {"cookies": {"JSESSIONID": "s", "keepalive": "k"}}})
+        with mock.patch("gateway.AuthRouter.probeJwxtSession", return_value=True) as probe:
+            client = TestClient(_makeApp())
+            data = client.get("/auth/sjtu/status?probe=1").json()
+            self.assertTrue(data["jwxt"]["valid"])
+            probe.assert_called_once_with({"JSESSIONID": "s", "keepalive": "k"})
+        with mock.patch("gateway.AuthRouter.probeJwxtSession", return_value=False):
+            client = TestClient(_makeApp())
+            data = client.get("/auth/sjtu/status?probe=1").json()
+            self.assertFalse(data["jwxt"]["valid"])
+
     def test_begin_returns_recipe(self) -> None:
         client = TestClient(_makeApp())
         resp = client.post("/auth/sjtu/jwxt/begin")
@@ -104,6 +116,35 @@ class AuthRouterTests(unittest.TestCase):
         client = TestClient(_makeApp())
         resp = client.post("/auth/sjtu/nope/begin")
         self.assertEqual(resp.status_code, 404)
+
+    def test_begin_invokes_desktop_login_opener(self) -> None:
+        """Desktop mode: begin pops the login window and marks dialog=true."""
+        opened: list[str] = []
+        app = FastAPI()
+        app.include_router(AuthRouter(
+            login_opener=lambda: opened.append).createRouter())
+        client = TestClient(app)
+        data = client.post("/auth/sjtu/jwxt/begin").json()
+        self.assertEqual(opened, ["jwxt"])
+        self.assertTrue(data["dialog"])
+
+    def test_begin_without_opener_has_no_dialog_flag(self) -> None:
+        """Webserver-only mode: no opener registered, no iframe skip."""
+        app = FastAPI()
+        app.include_router(AuthRouter(login_opener=lambda: None).createRouter())
+        client = TestClient(app)
+        data = client.post("/auth/sjtu/jwxt/begin").json()
+        self.assertFalse(data.get("dialog"))
+
+    def test_begin_opener_failure_is_ignored(self) -> None:
+        def boom(site: str) -> None:
+            raise RuntimeError("no Qt here")
+
+        app = FastAPI()
+        app.include_router(AuthRouter(login_opener=lambda: boom).createRouter())
+        client = TestClient(app)
+        data = client.post("/auth/sjtu/jwxt/begin").json()
+        self.assertFalse(data.get("dialog"))
 
     def test_jcourse_save_validates_and_persists(self) -> None:
         with mock.patch("gateway.AuthRouter.JCourseClient") as fake_cls:
@@ -187,7 +228,75 @@ class AuthCaptureLogicTests(unittest.TestCase):
         capture = self._capture("jwxt")
         recipe = CAPTURE_RECIPES["jwxt"]
         self.assertFalse(capture._sessionComplete(recipe, {"keepalive": "x"}))
-        self.assertTrue(capture._sessionComplete(recipe, {"a": "1", "b": "2", "c": "3"}))
+        # i.sjtu.edu.cn only ever sets keepalive + JSESSIONID; the count gate
+        # just arms the attempt - probeJwxtSession decides logged-in or not.
+        self.assertTrue(
+            capture._sessionComplete(recipe, {"keepalive": "x", "JSESSIONID": "s"})
+        )
+
+    def test_jwxt_recipe_probe_wired(self) -> None:
+        from agent.integrations.sjtu.CaptureRecipes import CAPTURE_RECIPES
+        from agent.integrations.sjtu.JwxtClient import probeJwxtSession
+
+        self.assertIs(CAPTURE_RECIPES["jwxt"].probe, probeJwxtSession)
+        self.assertIsNone(CAPTURE_RECIPES["icourse"].probe)
+
+    def test_save_session_probe_gate(self) -> None:
+        """A failing recipe probe must leave config/sjtu.json untouched."""
+        capture = self._capture("jwxt")
+        fake_recipe = mock.Mock(site="jwxt", probe=lambda cookies: False)
+        fake_config = mock.Mock()
+        fake_config.jwxt.cookies = {}
+        import app.webgui.SJTUAuthCapture as capture_module
+        with mock.patch.object(
+            capture_module, "CAPTURE_RECIPES", {"jwxt": fake_recipe},
+        ), mock.patch(
+            "app.webgui.SJTUAuthCapture.loadSjtuConfig", return_value=fake_config
+        ), mock.patch("app.webgui.SJTUAuthCapture.saveSjtuConfig") as save_mock:
+            capture._saveSession("jwxt", {"keepalive": "x", "JSESSIONID": "s"})
+            save_mock.assert_not_called()
+
+            fake_recipe.probe = lambda cookies: True
+            saved_sites: list[str] = []
+            capture.onSaved = saved_sites.append
+            capture._saveSession("jwxt", {"keepalive": "x", "JSESSIONID": "s"})
+            save_mock.assert_called_once_with(fake_config)
+            self.assertEqual(saved_sites, ["jwxt"])
+
+    def test_save_session_failure_does_not_fire_on_saved(self) -> None:
+        capture = self._capture("jwxt")
+        fake_recipe = mock.Mock(site="jwxt", probe=lambda cookies: False)
+        saved_sites: list[str] = []
+        capture.onSaved = saved_sites.append
+        fake_config = mock.Mock()
+        import app.webgui.SJTUAuthCapture as capture_module
+        with mock.patch.object(
+            capture_module, "CAPTURE_RECIPES", {"jwxt": fake_recipe},
+        ), mock.patch("app.webgui.SJTUAuthCapture.saveSjtuConfig") as save_mock:
+            capture._saveSession("jwxt", {"keepalive": "x", "JSESSIONID": "s"})
+            save_mock.assert_not_called()
+            self.assertEqual(saved_sites, [])
+
+    def test_save_session_unchanged_snapshot_is_silent_noop(self) -> None:
+        """Boot self-heal re-finds the same session: no write, no onSaved."""
+        capture = self._capture("jwxt")
+        fake_recipe = mock.Mock(site="jwxt", probe=lambda cookies: True)
+        saved_sites: list[str] = []
+        capture.onSaved = saved_sites.append
+        fake_config = mock.Mock()
+        fake_config.jwxt.cookies = {"keepalive": "x", "JSESSIONID": "s"}
+        import app.webgui.SJTUAuthCapture as capture_module
+        with mock.patch.object(
+            capture_module, "CAPTURE_RECIPES", {"jwxt": fake_recipe},
+        ), mock.patch(
+            "app.webgui.SJTUAuthCapture.loadSjtuConfig", return_value=fake_config
+        ), mock.patch("app.webgui.SJTUAuthCapture.saveSjtuConfig") as save_mock:
+            for notify in (True, False):
+                ok = capture._saveSession(
+                    "jwxt", {"keepalive": "x", "JSESSIONID": "s"}, notify=notify)
+                self.assertTrue(ok)
+            save_mock.assert_not_called()
+            self.assertEqual(saved_sites, [])
 
 
 if __name__ == "__main__":

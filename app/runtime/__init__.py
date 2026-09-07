@@ -532,6 +532,21 @@ def reloadShell() -> str:
     except Exception:
         return getShellManager().configuredShell()
 
+#: Desktop shell registers its embedded-login-window opener here (set after
+#: buildRuntime, so AuthRouter resolves it lazily at request time). The
+#: callback receives the site id and must marshal itself to the Qt main
+#: thread (PyQt signal emit is thread-safe for that).
+_sjtu_login_opener: Any = None
+
+def setSjtuLoginOpener(callback: Any) -> None:
+    """Register the desktop login-window opener (late-bound, desktop only)."""
+    global _sjtu_login_opener
+    _sjtu_login_opener = callback
+
+def getSjtuLoginOpener() -> Any:
+    """Return the registered opener, or None (webserver-only mode)."""
+    return _sjtu_login_opener
+
 def reloadSjtu() -> str:
     """Re-read config/sjtu.json and swap the SJTU integration clients live.
 
@@ -622,6 +637,7 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime=None):
         model_catalog=getModelCatalog(),
         shell_reloader=reloadShell,
         sjtu_reloader=reloadSjtu,
+        sjtu_login_opener=getSjtuLoginOpener,
         workspace_manager=getWorkspaceManager(),
         download_registry=getDownloadRegistry(),
         approval_manager=getApprovalManager(),

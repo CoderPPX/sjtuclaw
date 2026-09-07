@@ -26,6 +26,7 @@ from agent.integrations.sjtu.JwxtClient import (  # noqa: E402
     JwxtError,
     SEMESTER_CODES,
     extractHiddenFields,
+    probeJwxtSession,
 )
 
 _GRADES_PAGE = """
@@ -141,6 +142,58 @@ class JwxtClientTests(unittest.TestCase):
             client.getGrades(2025, 3)
         self.assertEqual(ctx.exception.code, "session_expired")
         client.close()
+
+
+class ProbeJwxtSessionTests(unittest.TestCase):
+    """probeJwxtSession discriminates logged-in vs pre-auth by the SSO bounce."""
+
+    def _probe(self, handler, **kwargs) -> bool:
+        return probeJwxtSession(
+            kwargs.pop("cookies", {"JSESSIONID": "s1"}),
+            transport=httpx.MockTransport(handler),
+            **kwargs,
+        )
+
+    def test_empty_cookies_false_without_request(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+            raise AssertionError("no request expected")
+
+        self.assertFalse(self._probe(handler, cookies={}))
+
+    def test_logged_in_portal_true(self) -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, text="<html>我的 portal</html>")
+
+        self.assertTrue(self._probe(handler))
+        # Browser UA + cookies must be sent so the WAF/session behave as in
+        # the embedded browser.
+        self.assertIn("Chrome", seen[0].headers.get("User-Agent", ""))
+        self.assertIn("JSESSIONID=s1", seen[0].headers.get("Cookie", ""))
+
+    def test_pre_auth_bounce_to_login_page_false(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/":
+                return httpx.Response(
+                    302, headers={"Location": "/xtgl/login_slogin.html"}
+                )
+            return httpx.Response(200, text="<html>jAccount 登录</html>")
+
+        self.assertFalse(self._probe(handler))
+
+    def test_http_error_false(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, text="down")
+
+        self.assertFalse(self._probe(handler))
+
+    def test_network_error_false(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectTimeout("down", request=request)
+
+        self.assertFalse(self._probe(handler))
 
 
 if __name__ == "__main__":

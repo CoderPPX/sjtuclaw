@@ -195,3 +195,39 @@ class JwxtClient:
                 f"教务系统错误 (status {response.status_code})",
                 status_code=response.status_code,
             )
+
+
+def probeJwxtSession(
+    cookies: dict[str, str],
+    *,
+    base_url: str = DEFAULT_JWXT_BASE_URL,
+    timeout: float = 10.0,
+    transport: httpx.BaseTransport | None = None,
+) -> bool:
+    """Return True when the cookies carry a live (logged-in) jwxt session.
+
+    Discriminator: an unauthenticated GET ``/`` bounces to the local login
+    page (``xtgl/login_slogin.html``), while a logged-in session stays on the
+    portal. Cookie shape cannot tell the two apart (the domain only ever sets
+    ``keepalive`` + ``JSESSIONID``), so the server must be asked.
+    """
+    if not cookies:
+        return False
+    try:
+        with httpx.Client(
+            base_url=base_url.rstrip("/"),
+            cookies=cookies,
+            headers={"User-Agent": _BROWSER_UA},
+            follow_redirects=True,
+            timeout=timeout,
+            transport=transport,
+        ) as client:
+            response = client.get("/")
+    except httpx.HTTPError:
+        return False
+    if response.status_code >= 400:
+        return False
+    landing = str(response.url)
+    if "login_slogin" in landing or "login_slogin" in response.text:
+        return False
+    return True

@@ -274,7 +274,13 @@ def buildAsyncShuiyuanToolset(
             dice_nums: int = 0,
             dice_max: int = 0,
         ) -> str:
-            """Reply to a focused Shuiyuan topic post after mandatory approval."""
+            """Reply to a Shuiyuan topic after mandatory approval.
+
+            topic_id must never be guessed: use a topic ID the user gave
+            (or linked) or one returned by read_shuiyuan_* in this
+            conversation, so the reply lands on the topic the user actually
+            means; if ambiguous, ask the user first.
+            """
             _authorize(ctx, "reply_shuiyuan", {"topic_id": topic_id}, True)
             if topic_id <= 0:
                 raise ToolFailed("topic_id must be positive")

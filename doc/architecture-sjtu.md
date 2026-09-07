@@ -39,27 +39,41 @@ agent 只调用读取内容的工具,**不负责获取/检查凭证**,也无 `au
 凭证缺失/过期 → 工具抛 `ToolFailed`,错误文案统一含
 "请打开 设置→认证 完成认证",agent 转述用户。
 
-### 5. 认证 = Settings 栏目 + Qt 被动捕获(零桥、零 Playwright)
+### 5. 认证 = Settings 栏目 + 独立登录窗口 + Qt 被动捕获(零桥、零 Playwright)
 - 认证 UI 是 webgui Settings 的 **"认证"栏目**(JS,`app/webgui/app.jsx` 的 `AuthTab`)。
-- 登录优先 **iframe 嵌入**(已实测三站登录页 header 均无 X-Frame-Options /
-  frame-ancestors 禁止);iframe 失败/被 frame-busting 跳出 → 回退主 webview 全页导航。
+- **登录 = 独立窗口**(桌面模式):Settings "Sign in" → `POST /auth/sjtu/{site}/begin`
+  → `AuthRouter` 进程内调用 `login_opener` 回调(经 `app.runtime.setSjtuLoginOpener`
+  迟绑定注册,模式同 `sjtu_reloader`;回调 = Qt 信号 emit,从 gateway 线程安全
+  投递到主线程)→ `SJTULoginDialog` 弹出**共享同一持久 profile** 的 QWebEngineView
+  加载登录页。first-party 登录 cookie 必然生效(iframe 第三方 cookie 在 Qt 6 无
+  开放 API、实测无法保持会话,已弃用);主界面不再被导航走,无菜单栏逃生门。
 - cookie 捕获只能在 Qt 侧(`QWebEngineProfile.cookieStore()`,HttpOnly cookie 页面
-  JS 读不到)→ `app/webgui/SJTUAuthCapture.py` 被动监听(启动即装,**非桥**):
-  - **完成 URL 触发**(iframe 流程,精确):Settings 点"完成登录并保存" → 导航到
-    `/?entry=webgui&auth=complete&site=<site>` → Qt `urlChanged` 处理器快照该域
-    cookies → `saveSjtuConfig`。
-  - **cookie 累积触发**(全页导航流程,自动):`cookieAdded` 按 `CaptureRecipes` 域累积;
-    会话完整(全部 `required_cookies` 且 ≥`min_cookies`)→ 快照保存 → 若顶层 URL
-    已离开应用则自动 `setUrl` 返回。
+  JS 读不到)→ `app/webgui/SJTUAuthCapture.py` 探针门控被动监听(启动即装,**非桥**):
+  - **cookie 累积触发**(自动):`cookieAdded` 按 `CaptureRecipes` 域累积(登录窗口
+    与主视图共享 profile,事件同源);会话完整(全部 `required_cookies` 且
+    ≥`min_cookies`)→ **`recipe.probe` 服务端校验通过才保存**(jwxt 用
+    `probeJwxtSession`:未登录 GET `/` 会 302 到 `xtgl/login_slogin.html`;
+    cookie 形态前后完全相同,数量无法判别)→ 通过后 `onSaved(site)` 回调:
+    关闭登录窗口 + 主视图导航 `auth=complete&site=<site>`(toast + 设置页刷新)。
+    jwxt 真实 cookie 形态 = `keepalive` + `JSESSIONID` 两个(min_cookies=2)。
+  - **完成 URL 触发**(兜底):导航到 `/?entry=webgui&auth=complete&site=<site|auto>`
+    → 快照 → 探针 → 保存(`site=auto` 遍历全部配方)。
+  - **启动自愈**:桌面壳用**命名持久 profile**(`QWebEngineProfile("sjtuclaw")` +
+    `ForcePersistentCookies`,会话 cookie 落盘);首屏加载完成后从 profile 的
+    Chromium cookie 库(**SQLite,`value` 明文列**)播种累积器并跑探针 → **重启免登录
+    自动重新捕获**。Qt 6.4 的 `QWebEngineCookieStore.loadAllCookies()` 对本 run
+    未重新下发的持久 cookie 是 no-op(实测 11 次尝试零事件),必须读库。
 - 消息流:Settings → gateway HTTP(`/auth/sjtu/*`)→ 后端(纯 HTTP,无 Qt 依赖)。
-  `gateway/AuthRouter.py`:状态 / begin(登录 URL)/ jcourse key 校验保存。
+  `gateway/AuthRouter.py`:状态(含 jwxt `probeJwxtSession` 探针)/ begin(登录 URL +
+  dialog 触发)/ jcourse key 校验保存。
 - **凭证热加载**:`loadSjtuConfig()` 本在 `buildRuntime()` 启动时读一次;若只写
   config 文件,运行中的 runner 仍是启动时的 `None` client,工具要到重启才出现
   (实测的坑)。修复:`app/runtime/__init__.py` 的 `reloadSjtu()` 重建 4 个 client
   并 `PydanticConversationRunner.updateSjtuClients()` 热换;`AuthRouter` 保存
   jcourse key 后与 `SJTUAuthCapture` Qt 捕获落盘后都会调用它。无需重启。
-- **认证仅桌面模式**(需嵌入浏览器);webserver-only 只能手改 `config/sjtu.json`
-  (如 jcourse key)。webgui profile 开 `ThirdPartyCookiesEnabled`(iframe 第三方上下文)。
+- **认证仅桌面模式**(需嵌入浏览器);webserver-only 只能手改 `config/sjtu.json`。
+  `isDesktop` 仅凭 `?entry=webgui` URL 参数判定,浏览器里手动加该参数会看到
+  桌面专属控件但捕获不存在(实测的坑)。
 - **工具描述含中文站点关键词**("选课社区"/"教务系统"/"中国大学MOOC"),避免模型
   把"选课社区"误解为水源论坛而调 `search_shuiyuan`(实测的坑)。
 

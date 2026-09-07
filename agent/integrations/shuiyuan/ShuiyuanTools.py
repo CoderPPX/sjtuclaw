@@ -667,7 +667,10 @@ class ReplyShuiyuanTool(Tool):
         return ToolDefinition(
             name="reply_shuiyuan",
             description=(
-                "Reply to a topic on the SJTU Shuiyuan forum. "
+                "Reply to a topic on the SJTU Shuiyuan forum. topic_id must "
+                "never be guessed - use a topic ID from the user or from "
+                "read_shuiyuan_* results in this conversation, so the reply "
+                "lands on the topic the user actually means. "
                 "The reply is automatically threaded under the post you last read "
                 "(via read_shuiyuan_topic / read_shuiyuan_posts); you do not pass a "
                 "post number. When read_shuiyuan_topic returns dice_nums / dice_max, "

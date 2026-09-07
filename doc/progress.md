@@ -2418,3 +2418,61 @@ agent loop/context/approval/persistence;Tavily 为默认 provider,经
   放 `api_key` 即可,tool/runner/白名单零改动。
 - 测试:`tests/test_web_search.py` 32 例全过(新增 brave 解析/转发/401/429/
   超时/缓存 + factory brave 用例);全量测试 OK。
+
+## 2026-09-06 晚:SJTU jwxt 捕获修复(多层故障全排)
+
+背景:jwxt 登录成功但 `config/sjtu.json` 始终不写入("Not configured")。
+逐层定位并修复,全部实测验证:
+
+- **Qt 5 API 残留致监听器从未安装**:`WebAttribute.ThirdPartyCookiesEnabled`
+  (Qt 6.4 已移除)在 `SJTUAuthCapture._install` 抛 AttributeError,被
+  `__main__.py` 的 `except: pass` 静默吞掉 → 捕获 0 工作。改为 stderr 打印;
+  删除该失效属性(第三方 cookie 策略 Qt 6 无 API,iframe 登录实测无法保持
+  会话 → 文案改为推荐全页)。
+- **捕获实例被 GC**:`SJTUAuthCapture(...)` 创建后未持引用,PyQt 信号对普通
+  Python 对象只持弱引用 → 连接随 GC 静默消失。`DesktopApp` 现持有
+  `self._auth_capture`。
+- **min_cookies=3 不可达**:实测 i.sjtu.edu.cn 全生命周期只有 `keepalive` +
+  `JSESSIONID` 两个 cookie(jAccount SSO cookie 落在 jaccount 域),且登录
+  前后形态相同 → 阈值改为 2,并新增**服务端探针判别登录态**:
+  `JwxtClient.probeJwxtSession(cookies)`(未登录 GET `/` 会 302 到
+  `xtgl/login_slogin.html`);`CaptureRecipe` 新增 `probe` 字段,保存前必须
+  通过 → pre-auth cookie 不再误存/误跳回。`_maybeReturnToApp` 仅在保存成功
+  后调用。
+- **Qt 6 cookie API 全面替换**:`cookie.name()` 返回 QByteArray(曾作为 dict
+  键泄漏到 config/探针)→ 统一 str 解码;`QWebEngineCookieStore.allCookies()`
+  在 Qt 6 不存在 → 快照改为从累积字典构建。
+- **持久化与自愈**:Qt 6 默认 profile 是 off-the-record(纯内存,这是"磁盘
+  无任何痕迹"误判的根因)→ 桌面壳改用命名持久 profile(`QWebEngineProfile(
+  "sjtuclaw")` + `ForcePersistentCookies`,会话 cookie 落盘,应用名设为
+  SJTUClaw);Qt 6.4 `loadAllCookies()` 对本 run 未重新下发的持久 cookie 是
+  no-op(实测 11 次 0 事件)→ 首屏加载后直接读 profile 的 Chromium cookie 库
+  (SQLite,`value` 明文列,临时副本绕锁)播种累积器 + 探针 → **重启免登录
+  自动重新捕获**(实测 boot 自动写入 config,status=Configured+Valid)。
+- **逃生门**:桌面壳新增"导航"菜单 → "返回 SJTUClaw(并保存已登录凭证)"
+  (Ctrl+Home),导航到 `auth=complete&site=auto` 触发收尾快照(播种 + 探针 +
+  保存),全页登录不再有困死风险。
+- **gateway**:`/auth/sjtu/status?probe=1` 补上 jwxt 探活(`_probeJwxt`)。
+- **webgui**:`validity()` 未配置站点不再显示 "· Invalid/expired";认证栏目
+  文案改为推荐 "Open in full page" 并说明 iframe 限制;重新构建 bundle。
+- **诊断教训**:nohup 下 stdout 块缓冲会让 print 丢失/延迟 → 捕获路径日志
+  全部走 stderr(`_log`);cookie 事件逐条打印名字(不含值)。
+- 测试:test_jwxt 新增 ProbeJwxtSessionTests 5 例(登录/302/错误/空 cookie);
+  test_auth_router 更新阈值用例 + recipe.probe 接线 + _saveSession 探针门控 +
+  status jwxt probe;webgui 全过;全量 suite OK。
+- 遗留:icourse 尚未登录捕获(my_sjtu Phase 2 桥仍延后)。
+
+### 追加:独立登录窗口(同日晚些)
+"Open in full page" 会劫持整个主界面、菜单栏逃生门不美观 → 改为**独立登录窗口**:
+- `gateway/AuthRouter.begin` 新增 `login_opener`(迟绑定 getter,经
+  `app.runtime.setSjtuLoginOpener` 注册,模式同 `sjtu_reloader`);有 opener 时
+  调用并在响应标 `dialog:true` → webgui AuthTab 桌面模式跳过 iframe,提示
+  "登录窗口已打开"("Open in full page" 保留为回退)。
+- `app/webgui/__main__.py`:新增 `SJTULoginDialog`(QDialog + 共享持久 profile 的
+  QWebEngineView,first-party 登录 cookie 必然生效);`DesktopApp.loginRequested`
+  信号(gateway 线程 → 主线程安全投递);捕获 `onSaved(site)` → 自动关窗 + 主视图
+  导航 `auth=complete&site=<site>` 刷新状态;**菜单栏/删除**(主界面不再被导航走)。
+- `SJTUAuthCapture` 新增 `onSaved` 回调(保存成功才触发;探针失败不关窗)。
+- 测试:AuthRouter begin 的 opener 触发/无 opener/回调异常 3 例 +
+  `onSaved` 成功触发/失败不触发 2 例;webgui 22 例;全量 OK。启动自愈实测
+  走通完整闭环(自愈保存 → onSaved → 自动关窗/刷新)。
