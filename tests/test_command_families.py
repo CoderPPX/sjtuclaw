@@ -8,6 +8,7 @@ summarizer; /skill against the real SkillRegistry (scans skills/).
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import sys
 import tempfile
@@ -23,12 +24,10 @@ from agent.context.CompactionManager import CompactionManager  # noqa: E402
 from agent.context.RuntimeConfig import RuntimeConfig  # noqa: E402
 from agent.context.TokenEstimator import TokenEstimator  # noqa: E402
 from agent.memory.MemoryStore import MemoryStore  # noqa: E402
-from agent.runtime.Messages import AssistantMessage, UserMessage  # noqa: E402
-from agent.sessions.Session import Session  # noqa: E402
+from agent.scheduler.SchedulerManager import SchedulerManager  # noqa: E402
 from agent.skills.SkillRegistry import SkillRegistry  # noqa: E402
 from app.runtime.commands.CommandRegistry import CommandRegistry  # noqa: E402
 from app.runtime.commands.CompactCommands import buildCompactCommands  # noqa: E402
-from app.runtime.commands.ExitCommands import buildExitCommand  # noqa: E402
 from app.runtime.commands.MemoryCommands import buildMemoryCommands  # noqa: E402
 from app.runtime.commands.SkillCommands import buildSkillCommands  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -37,57 +36,21 @@ from gateway.GatewayServer import createGatewayApp  # noqa: E402
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
 
-class FakeSummarizer:
-    def summarize(self, current: str, turns) -> str:
-        return f"[summary] {len(turns)} turns"
 
 
-class FakeSessionManager:
-    def __init__(self, sessions: dict) -> None:
-        self._s = sessions
-        self.saved: list[str] = []
-
-    def switch(self, sid: str):
-        return self._s.get(sid)
-
-    def loadOrGet(self, sid: str):
-        return self._s.get(sid)
-
-    def save(self, sid: str) -> None:
-        self.saved.append(sid)
 
 
 class FakeTracker:
     def __init__(self, recs: dict) -> None:
         self.recs = recs
 
-    def listForSession(self, sid: str):
-        return self.recs.get(sid, [])
+    def getSync(self, owner_type: str, sid: str):
+        from types import SimpleNamespace
+        return SimpleNamespace(skill_usage=self.recs.get(sid, []))
 
 
-class FakeCompactRuntime:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str]] = []
-
-    def compactOwner(self, owner_id: str, context_type: str) -> dict:
-        self.calls.append((owner_id, context_type))
-        return {
-            "compacted": 4,
-            "recent": 2,
-            "summary": "chat summary",
-            "before_tokens": 5000,
-            "after_tokens": 700,
-            "failed": False,
-            "blocked": False,
-        }
 
 
-def _makeSession(msg_count: int = 8) -> Session:
-    s = Session(workspace_path="/tmp")
-    for i in range(msg_count):
-        s.conversation.addMessage(UserMessage(content=f"u{i}"))
-        s.conversation.addMessage(AssistantMessage(content=f"a{i}"))
-    return s
 
 
 # ── Memory ───────────────────────────────────────────────────────────────────
@@ -155,83 +118,6 @@ class MemoryCommandTest(unittest.TestCase):
 
 # ── Compact ──────────────────────────────────────────────────────────────────
 
-class CompactCommandTest(unittest.TestCase):
-    def setUp(self):
-        rc = RuntimeConfig()
-        rc._keep_recent_turns = 1  # recent_msg_count = 2
-        self.cm = CompactionManager(FakeSummarizer(), TokenEstimator(), rc)
-        self.session = _makeSession(4)  # 8 messages
-        self.sm = FakeSessionManager({"s1": self.session})
-        self.reg = CommandRegistry()
-        self.reg.registerAll(buildCompactCommands(self.sm, self.cm))
-
-    def test_no_session_errors(self):
-        o = self.reg.dispatch("/compact", session_id=None)
-        self.assertEqual(o.kind, "error")
-        self.assertIn("No active session", o.message)
-
-    def test_unknown_session_errors(self):
-        o = self.reg.dispatch("/compact", session_id="nope")
-        self.assertEqual(o.kind, "error")
-        self.assertIn("Session not found", o.message)
-
-    def test_compacts_and_saves(self):
-        o = self.reg.dispatch("/compact", session_id="s1")
-        self.assertEqual(o.kind, "result")
-        self.assertGreater(o.result["title"].count("compacted"), 0)
-        # 8 msgs, keep_recent=1 -> recent=2, compacted=6
-        self.assertEqual(self.session.compactedUpTo, 6)
-        self.assertIn("s1", self.sm.saved)
-        self.assertIn("[summary]", self.session.summary.content)
-
-    def test_short_session_no_op(self):
-        short = _makeSession(1)  # 2 messages, nothing to compact
-        sm = FakeSessionManager({"s2": short})
-        reg = CommandRegistry()
-        reg.registerAll(buildCompactCommands(sm, self.cm))
-        o = reg.dispatch("/compact", session_id="s2")
-        self.assertEqual(o.kind, "result")
-        self.assertEqual(short.compactedUpTo, 0)
-
-    def test_summarizer_failure_reports_error_and_preserves(self):
-        from agent.providers.LLMClient import LLMError
-
-        class FailingSummarizer:
-            def summarize(self, current, turns):
-                raise LLMError("rate limited")
-
-        rc = RuntimeConfig()
-        rc._keep_recent_turns = 1
-        cm = CompactionManager(FailingSummarizer(), TokenEstimator(), rc)
-        session = _makeSession(4)  # 8 messages -> long enough to attempt compaction
-        sm = FakeSessionManager({"s3": session})
-        reg = CommandRegistry()
-        reg.registerAll(buildCompactCommands(sm, cm))
-        o = reg.dispatch("/compact", session_id="s3")
-        self.assertEqual(o.kind, "error")
-        self.assertIn("Compaction failed", o.message)
-        self.assertIn("rate limited", o.message)
-        # §4.7: failure must not advance compacted_up_to or delete messages
-        self.assertEqual(session.compactedUpTo, 0)
-
-    def test_chat_context_routes_through_runtime_owner_lock_path(self):
-        runtime = FakeCompactRuntime()
-        reg = CommandRegistry()
-        reg.registerAll(buildCompactCommands(
-            self.sm,
-            self.cm,
-            chat_manager=FakeSessionManager({}),
-            agent_runtime=runtime,
-        ))
-
-        outcome = reg.dispatch(
-            "/compact", session_id="chat-1", context_type="chat"
-        )
-
-        self.assertEqual(outcome.kind, "result")
-        self.assertEqual(outcome.result["title"], "Chat compacted")
-        self.assertEqual(runtime.calls, [("chat-1", "chat")])
-        self.assertIn("5000 → 700", "\n".join(outcome.result["lines"]))
 
 
 # ── Skill ────────────────────────────────────────────────────────────────────
@@ -282,22 +168,6 @@ class SkillCommandTest(unittest.TestCase):
 
 # ── Exit ─────────────────────────────────────────────────────────────────────
 
-class ExitCommandTest(unittest.TestCase):
-    def setUp(self):
-        self.reg = CommandRegistry()
-        self.reg.registerAll(buildExitCommand())
-
-    def test_exit_returns_intent(self):
-        # /exit emits an ExitIntent for the frontend to fulfill (CLI quits;
-        # web shows a close message). It is NOT a server-side result.
-        o = self.reg.dispatch("/exit")
-        self.assertEqual(o.kind, "intent")
-        self.assertEqual(o.intent.kind, "exit")
-
-    def test_exit_no_side_effect(self):
-        # /exit must not raise; it only emits an intent (no server action).
-        o = self.reg.dispatch("/exit")
-        self.assertEqual(o.kind, "intent")
 
 
 # ── Subcommand completion ────────────────────────────────────────────────────
@@ -324,48 +194,91 @@ class SkillCompletionTest(unittest.TestCase):
 
 # ── Router-level (session_id dispatch) ───────────────────────────────────────
 
-class CommandRouterFamiliesTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self._orig = MS.MEMORY_DIR
-        MS.MEMORY_DIR = Path(self.tmp)
-        rc = RuntimeConfig()
-        rc._keep_recent_turns = 1
-        cm = CompactionManager(FakeSummarizer(), TokenEstimator(), rc)
-        reg = CommandRegistry()
-        reg.registerAll(buildMemoryCommands(MemoryStore()))
-        reg.registerAll(buildCompactCommands(FakeSessionManager({}), cm))
-        reg.registerAll(buildSkillCommands(SkillRegistry(), FakeTracker({})))
-        reg.registerAll(buildExitCommand())
-        app = createGatewayApp(None, None, command_registry=reg)
-        self.client = TestClient(app)
 
-    def tearDown(self):
-        MS.MEMORY_DIR = self._orig
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_memory_list_via_router(self):
-        r = self.client.post("/commands/dispatch", json={"input": "/memory list"})
-        body = r.json()
-        self.assertEqual(body["kind"], "result")
+class _AsyncCompactRunner:
+    """Stands in for the PydanticAI runner's async owner operation."""
 
-    def test_compact_no_session_via_router(self):
-        r = self.client.post("/commands/dispatch", json={"input": "/compact", "session_id": None})
-        body = r.json()
-        self.assertEqual(body["kind"], "error")
-        self.assertIn("No active session", body["message"])
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.loops: list[asyncio.AbstractEventLoop] = []
 
-    def test_skill_run_intent_via_router(self):
-        r = self.client.post("/commands/dispatch",
-                             json={"input": "/skill shuiyuan-deepsearch research a topic", "session_id": "s1"})
-        body = r.json()
-        self.assertEqual(body["kind"], "intent")
-        self.assertEqual(body["intent"]["kind"], "skill_run")
+    async def compactOwner(self, owner_type: str, owner_id: str) -> dict:
+        self.loops.append(asyncio.get_running_loop())
+        self.calls.append((owner_type, owner_id))
+        return {
+            "compacted": 3, "recent": 2, "summary": "s", "before_tokens": 900,
+            "after_tokens": 200, "failed": False, "blocked": False,
+        }
 
-    def test_exit_via_router(self):
-        r = self.client.post("/commands/dispatch", json={"input": "/exit"})
-        self.assertEqual(r.json()["kind"], "intent")
-        self.assertEqual(r.json()["intent"]["kind"], "exit")
+
+class CompactThroughTheBackendLoopTest(unittest.IsolatedAsyncioTestCase):
+    """A synchronous command handler still has to run its work on one loop.
+
+    /compact used to call asyncio.run from whatever thread dispatched it: from
+    the gateway that was the backend loop itself (immediate RuntimeError), and
+    from a worker thread it ran the runner's loop-affine locks on a second loop.
+    """
+
+    async def test_compact_runs_on_the_bound_loop_with_the_right_owner(self) -> None:
+        runner = _AsyncCompactRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = SchedulerManager(
+                runner, None, tasks_dir=Path(tmp),
+            )
+            loop = asyncio.get_running_loop()
+            manager.bindEventLoop(loop)
+            registry = CommandRegistry()
+            registry.registerAll(buildCompactCommands(
+                runner, manager,
+            ))
+
+            outcome = await asyncio.to_thread(
+                registry.dispatch, "/compact", "c1", "chat"
+            )
+
+            self.assertEqual(outcome.kind, "result")
+            self.assertEqual(runner.calls, [("chat", "c1")])
+            self.assertEqual(runner.loops, [loop])
+            manager.unbindEventLoop(loop)
+
+    async def test_submitting_from_the_bound_loop_refuses_instead_of_hanging(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = SchedulerManager(None, None, tasks_dir=Path(tmp))
+            manager.bindEventLoop(asyncio.get_running_loop())
+            with self.assertRaises(RuntimeError):
+                manager.submitCoroutine(
+                    _AsyncCompactRunner().compactOwner("chat", "c1"))
+            manager.unbindEventLoop(asyncio.get_running_loop())
+
+
+class CompactThroughTheGatewayTest(unittest.TestCase):
+    # The gateway must not run synchronous command handlers on its own loop:
+    # /compact hands a coroutine to that loop and blocks, which deadlocks.
+
+    def test_compact_dispatches_through_the_endpoint(self) -> None:
+        runner = _AsyncCompactRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = SchedulerManager(
+                runner, None, tasks_dir=Path(tmp),
+            )
+            registry = CommandRegistry()
+            registry.registerAll(buildCompactCommands(
+                runner, manager,
+            ))
+            from agent.conversations.ConversationRepository import ConversationRepository
+            from agent.conversations.ConversationService import ConversationService
+            repo = ConversationRepository(Path(tmp)/"db"); repo.initializeSync()
+            app = createGatewayApp(ConversationService(repo,"session"), command_registry=registry,
+                scheduler_manager=manager, pydantic_runner=runner, conversation_repository=repo)
+            with TestClient(app) as client:
+                body = client.post("/commands/dispatch", json={
+                    "input": "/compact", "session_id": "c9", "context_type": "chat",
+                }).json()
+        self.assertEqual(body["kind"], "result", body.get("message"))
+        self.assertEqual(runner.calls, [("chat", "c9")])
 
 
 if __name__ == "__main__":

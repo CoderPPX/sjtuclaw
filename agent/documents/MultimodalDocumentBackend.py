@@ -1,7 +1,7 @@
 """Multimodal document OCR backend (plan §3.3, §5).
 
 A Protocol so the DocumentParser can OCR rendered page images through any
-vision-capable backend. The LLM implementation calls LLMClient.visionMarkdown.
+vision-capable backend. The LLM implementation calls PydanticCatalogClient.visionMarkdown.
 """
 
 from __future__ import annotations

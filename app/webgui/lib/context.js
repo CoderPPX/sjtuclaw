@@ -32,6 +32,25 @@ export function ownerQuery(mode, id) {
   return (mode === "chat" ? "chat_id=" : "session_id=") + encodeURIComponent(id || "");
 }
 
+/**
+ * The selection after an owner is deleted.
+ *
+ * A DELETE takes a round trip, and the user may have opened another context in
+ * the meantime; only the mode that still points at the deleted owner gives it
+ * up. Returns the same object when nothing should change.
+ */
+export function selectionAfterDelete(currentByMode, mode, ownerId) {
+  if (!currentByMode || currentByMode[mode] !== ownerId) return currentByMode;
+  return { ...currentByMode, [mode]: "" };
+}
+
+export function approvalImageIds(args) {
+  // Model-supplied attachment_ids for image-carrying tool approvals
+  // (reply_shuiyuan). Normalize defensively: the args come from the model.
+  const raw = args && Array.isArray(args.attachment_ids) ? args.attachment_ids : [];
+  return raw.map(value => String(value || "").trim()).filter(Boolean).slice(0, 4);
+}
+
 export function isNativePreview(att) {
   if (!att) return false;
   const mime = (att.mime_type || "").toLowerCase();

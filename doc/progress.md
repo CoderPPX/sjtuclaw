@@ -2476,3 +2476,301 @@ agent loop/context/approval/persistence;Tavily 为默认 provider,经
 - 测试:AuthRouter begin 的 opener 触发/无 opener/回调异常 3 例 +
   `onSaved` 成功触发/失败不触发 2 例;webgui 22 例;全量 OK。启动自愈实测
   走通完整闭环(自愈保存 → onSaved → 自动关窗/刷新)。
+
+### 失败 turn 持久化:用户消息与错误信息落库(2026-09-21)
+此前 run 抛错(如 API key 401)只把错误写进 runs 表,会话历史零落库 →
+webgui 刷新/切走再切回后错误卡与用户消息全部消失,只能重发重试。改为
+**失败的 turn 一等公民化**:
+- **Messages** 新增 `ErrorMessage`(`_type: "error"`,role=assistant):
+  系统生成的失败通知,与触发它的 UserMessage 一起追加进会话。
+- **HistoryCodec** 双向投影:`ErrorMessage` → assistant 侧
+  `TextPart(⟦error⟧ + content)`(前缀常量 `ERROR_MESSAGE_PREFIX`);
+  投影回 legacy 时按前缀还原类型。选择 assistant 侧投影的原因:
+  ① 保持 user/assistant 交替(Anthropic wire 拒绝连续 user 消息,
+  失败 turn 若只存 user 会让下一次请求 400);② 下次成功 run 的
+  `_persistHistory` 全量替换天然保留错误卡(它就是普通 pydantic 消息,
+  无需合并逻辑);③ 压缩/仓库序列化复用现有通路。模型会在下轮看到
+  前缀标记的错误文本,顺带获得"上次尝试失败"的上下文。
+- **ConversationRunner**:`except Exception` 路径新增 `_persistFailedTurn`
+  (追加 UserMessage(含本次绑定的新图片 attachment_ids,复用
+  _promptWithAttachments 的 bound 集合逻辑)+ ErrorMessage → `_save`)。
+  持久化失败只打 stderr,不吞原始异常;finishRun 语义不变。
+  部分输出(tool calls 等)仍不落库,与 cancel 路径契约一致。
+- **gateway/SessionRouter.serializeMessage**:`error` 类型直通 UI。
+- **webgui**:SSE error 事件标记 `serverPersistedError`;finally 里仅
+  网络层失败(请求未到 runner)才在 refresh 后重插错误卡,避免与
+  服务端历史中的错误卡重复。
+- 已知取舍:① 助手若恰好输出 `⟦error⟧ ` 开头的正文会被误判为错误卡
+  (仅显示形态受影响,内容无损,前缀字符刻意生僻);② deferred 阶段
+  (审批/ask 等待中)的异常仍只落 user+error,中间 tool call 记录丢弃
+  (与旧行为一致,旧行为是全丢)。
+- 测试:新增 tests/test_error_message_codec.py 5 例(往返、交替投影、
+  跨轮保留、误判防护、serializeMessage);test_pydantic_runner 新增
+  失败持久化 1 例(_ExplodingModel 模拟 401 + 二次成功 run 保留错误卡);
+  全量 suite 735 例 OK;bundle 重建并 check 同步。
+
+### 水源工具收敛:合并文化词典、删除 legacy 工具路径(2026-09-21)
+两处清理,无功能变化:
+- **合并 `read_shuiyuan_culture`**:原 `AsyncShuiyuanCultureToolset.py`(单工具
+  独立工具集)整体并入 `AsyncShuiyuanToolset.py` —— `readShuiyuanCulture`、
+  `_sections` 与路径/截断常量上移为模块级,工具以 `tool_plain` 常驻
+  `buildAsyncShuiyuanToolset` 末尾(不依赖 client,但随工具集一起只在已配置
+  水源时注册)。删除独立文件与 `ConversationRunner` 里的单独注册分支;
+  工具名不变,`GatewayServer` 白名单与 `test_pydantic_runner` 的断言无需改。
+- **删除 legacy 工具类**:`agent/integrations/shuiyuan/ShuiyuanTools.py` 9 个
+  旧 `Tool` 类(Search/CheckReplies/ReadTopic/ReadPosts/GetUser/Like/React/
+  CreateTopic/Reply)无任何运行时引用(runner 走 async 工具集,深搜 workflow
+  直用 client,AgentRuntime 只引用工具名字符串),直接删除;CanvasTools
+  docstring 与 doc/architecture-canvas.md 的 cross-reference 一并清除。
+- 测试:`ShuiyuanToolsTest`(46 例)随 legacy 路径删除;`DiceInjectionTest`
+  5 例迁移到 async 侧的 `_inject_dice`(语义相同:`username=` 参数);
+  文化词典 3 例并入 test_shuiyuan.py(含合并后工具集暴露断言),
+  test_shuiyuan_culture.py 删除。全量 suite 689 例 OK(净减 legacy 46 例),
+  关键入口 import 冒烟(runner/toolset/canvas/gateway/webgui 壳)全过。
+
+### get_shuiyuan_user 扩展:可选头像下载(2026-09-21)
+- **配置**:`ShuiyuanConfig` 新增 `avatar_size: int = 240`
+  (config/shuiyuan.json 可调;缺失/非法值回退 240;save 往返包含该字段)。
+- **client**:`ShuiyuanClient` 存住 config 引用,新增 `avatarSize` 属性与
+  `avatarUrl(template, size)` —— 按 Discourse 官方方式替换 `{size}` 占位符,
+  相对路径 `urljoin` 到论坛站点,CDN 绝对 URL 原样透传。
+- **工具**:`get_shuiyuan_user(ctx, username, enabled=False, size=0)`。
+  默认行为与之前完全一致(零额外请求);`enabled=True` 时读取
+  `data["user"]["avatar_template"]` → `avatarUrl` → 复用 `client.download`
+  (同站带 key/跨站匿名/跟随重定向)→ `createAttachment`
+  (`source=shuiyuan_avatar`,session_id=owner_id)→ 返回 profile JSON 附加
+  `avatar` 载荷(attachment_id/filename/mime_type/size/url)。
+  `size=0` 表示用配置默认;钳制 8-1000 统一收在助手 `downloadShuiyuanAvatar`
+  (模块级、显式入参、可直测)。
+- **取舍**:工具侧不做视觉能力门控(工具拿不到 catalog 能力);非多模态
+  模型上 enabled=True 会照常入库,由 runner 既有机制在下一轮 prompt 注入
+  "当前模型不支持视觉输入,N 个图片附件未包含在请求中" 说明,头像随后经
+  未绑定图片注入路径变为 BinaryContent。
+- 附件来源常量 `SOURCE_FORUM_AVATAR`;工具名不变 → GatewayServer 白名单、
+  deferred 策略、既有断言零改动。
+- 测试:test_shuiyuan 新增 7 例(avatar_size 缺省/非法/往返;avatarSize;
+  avatarUrl 相对拼接/绝对 CDN;下载入库断言 session/source/filename/mime;
+  size 回退+钳制;缺 avatar_template 报 ToolFailed)。全量 696 例 OK。
+
+### 修复头像读取路径的误导文案与注册空窗(2026-09-21)
+诊断:头像入库后,"呈现元信息 → BinaryContent 注入"这条正道没问题,但三处
+残留会把模型引向 Chat 上不存在的工具:
+- **read_attachment 图片分支**(`AsyncAttachmentToolset.py`):对 image/* 曾
+  返回 "Use copy_attachment_to_workspace ... then read_file" —— 这两个工具
+  均为 Session-only,Chat 上调用必失败,且任何 harness 下该路径也拿不到像素。
+  改为提示"图片将随对话注入,视觉模型直接查看,无需再读";普通二进制分支
+  保留 workspace 指引(Session 上仍自洽)。
+- **附件呈现与 manifest 文案**(`ContextBuilder.py`):`_attachmentPresentation`
+  对图片必然走"未内联"分支并指路 read_attachment;每轮重建的 [Attachments]
+  manifest 同样对图片写"调用 read_attachment 读取内容"。两者均对 image/*
+  改为"像素随消息自动注入,多模态模型直接查看,无需读取";文本/二进制分支
+  不变。
+- **注册空窗**(`ConversationRunner.py`):附件工具集原以
+  `bool(attachment_service.list(owner))` 门控 —— 第 1 轮零附件时
+  read_attachment 不注册,模型当轮下载头像后无法配对调用。改为
+  service 存在即注册(`attachments_ready`);GatewayServer 的 CHAT_TOOL_NAMES
+  本就含 read_attachment,webgui chat 首轮即生效。
+- 测试 +4:test_pydantic_runner 新增 chat 首轮注册断言与
+  AttachmentToolImageNoteTest 2 例(经 toolset.tools[name].function 直调闭包:
+  图片不指 workspace、普通二进制保留指引);test_file_attachment 新增
+  图片呈现+manifest 不含 read_attachment 且含"自动注入"断言。
+  全量 700 例 OK。
+
+### 工具结果截断上限进配置 + 用户工具拆分(2026-09-22)
+背景:"test" chat 实测暴露头像 attachment_id 被 `_truncate` 8000 字符
+尾部截断吃掉,模型改猜论坛 upload id 连续两次 read_attachment 失败。
+- **截断上限进运行时配置**:`config/runtime.json` 新增
+  `max_tool_result_chars`(默认 8000,≥256,RuntimeConfig 校验 + reload);
+  `PydanticRunDeps.tool_result_char_limit` 由 runner 从
+  `runtime_config.maxToolResultChars` 注入;AsyncShuiyuanToolset 全部
+  13 处 `_truncate` 调用点改传 `_charLimit(ctx)`(deps 缺省时回退模块常量)。
+  分层语义:字符级上限在工具层(token 级预算
+  max_tool_result_context_tokens 在上下文层),未来其他工具集可复用。
+- **webgui**:RuntimeTab 新增 "Tool Result Truncate Limit" 数值字段
+  (RUNTIME_NUMERIC_RULES + draft 默认 + hint),经既有
+  GET/PUT /config/runtime 读写;bundle 重建并 check 同步。
+- **用户工具拆分**(替代 enabled 开关方案,根治截断吃关键载荷):
+  - `get_shuiyuan_user_info(username)`:纯 profile 查询,无附件交互;
+  - `get_shuiyuan_user_avatar(username, template="", size=0)`:独立头像
+    工具,归入 include_images 门控;`template` 可传 profile/post JSON 里的
+    avatar_template 跳过 /users 查询;返回固定小载荷
+    `{avatar:{attachment_id,filename,mime_type,size,url}, note:"…自动注入…无需调用 read_attachment"}`,
+    结构性不可能被截断;`downloadShuiyuanAvatar` 签名 data=→template=。
+  - GatewayServer CHAT_TOOL_NAMES 同步(info/avatar 替换旧名,均只读)。
+- 测试:test_runtime_config_shell 新增 RuntimeToolResultCharsTest 4 例
+  (缺省/自定义/低于下限/非整数);test_shuiyuan 更新 helper 签名 3 例 +
+  新增 ShuiyuanAsyncToolTest 4 例(search 按 deps limit 截断/默认不截/
+  avatar 小载荷含 note/template 捷径免 getUser)+ 拆分暴露断言 1 例
+  (info/avatar 进出 include_images)。全量 709 例 OK;webgui 测试 0 失败。
+
+### reply_shuiyuan 支持携带图片(2026-09-22)
+为后续接入外部生图服务(如 ComfyUI,websocket 属其内部通道,字节先落附件库)
+铺路 —— 回复工具只认 attachment_id,与传输/生成来源解耦:
+- **client**:`ShuiyuanClient.uploadImage(content, filename, mime_type)` —
+  multipart POST /uploads.json(`files=`,`type=composer`),401/429/代理环境
+  与既有方法同模式;响应缺 `short_url` 报 ShuiyuanApiError。
+- **工具**:`reply_shuiyuan` 新增 `attachment_ids: list[str] = []`(上限 4,
+  超出 ToolFailed):逐个 `service.get` → 校验 `image/*` → `loadContent` →
+  `uploadImage` → `![filename](short_url)` 追加到 raw(签名仍自动尾随);
+  上传全部发生在审批(`_authorize` args 含 attachment_ids)之后;发帖复用
+  `client.reply`(replyTarget 楼层跟帖不变);返回小载荷
+  `{post, images, uploads:[{attachment_id,filename,short_url}]}`。
+  不带图时行为与原来完全一致。图片字节来源为附件库(Chat/Session 一致:
+  用户上传、论坛抽图、头像、未来的模型生成图统一按 attachment_id 引用)。
+- 测试 +8:test_shuiyuan client 3 例(multipart 参数/401/缺 short_url),
+  闭包 5 例(带 2 图断言 upload 次数与 raw markdown、不带图不变、非图片
+  拒绝、附件缺失拒绝、超 4 张拒绝)。全量 717 例 OK。
+
+### 头像工具改为当轮直接可见(2026-09-22)
+- `get_shuiyuan_user_avatar` 返回 `ToolReturn(return_value=<载荷JSON>,
+  content=[BinaryContent(image)])` —— 视觉模型在**同一轮**的工具结果里即可
+  看到头像,不再需要等用户下一条消息;`return_value` 仍为小载荷(avatar 字段
+  + note),note 文案改为"已随本结果直接注入 + 跨轮保持可见 + attachment_id
+  可被 reply_shuiyuan 引用"。
+- `downloadShuiyuanAvatar` 返回 `(payload, bytes)` 元组,字节供闭包构造
+  BinaryContent;附件库落库逻辑不变(跨轮注入/webgui 预览/回复引用照旧)。
+- 机制核实(pydantic-ai 2.32.1):chat-completions 路径会把 ToolReturn 的
+  文本留在 tool 消息、BinaryContent 拆成紧跟的 user 消息发出(Responses/
+  Anthropic 适配器同样支持),因此对各类 provider 形态都有内建序列化;
+  非多模态模型的防护仍按既定方针由部署侧负责(ModelProfile 无图像输入
+  能力标志,库内无门控点)。
+- 测试:test_shuiyuan avatar 闭包 2 例改为 ToolReturn 断言(return_value
+  JSON + content[0] 为 BinaryContent 且字节/mime 匹配),helper 2 例适配
+  元组返回。全量 717 例 OK。
+
+### 修复:审批拒绝理由重新送达模型(2026-09-22)
+- 用户反馈"拒绝水源回复时填写的理由没有发给 LLM"。定位:webgui 拒绝
+  表单与 ApprovalRouter 的 reason 传递均完好,断点在 runner 审批回填处 ——
+  `{"approved": False, "reason": …}` 被压成裸 `False`,pydantic-ai 将其规范
+  化为 `ToolDenied()` 的通用文案 "The tool call was denied."。该丢失是
+  pydanticai 迁移(f8a0045)引入的回归,legacy 时代 CLI 的
+  "Reason (optional, shown to claw)" 一直在传。
+- 修复:runner 回填处区分拒绝场景 —— 有 reason 时填
+  `ToolDenied(message="The user rejected this tool call. Reason: <理由>")`,
+  无 reason 仍为 `False`;approve 路径不变。
+- 机制说明:denial 经 `DeferredToolResults.approvals` 回到续跑后,pydantic-ai
+  把 ToolDenied 消息作为该工具调用的结果内容送入下一跳模型请求(实测无
+  RetryPromptPart 中间形态),模型由此读到拒绝理由并可调整行为。
+- 测试:test_pydantic_runner 新增 `_RecordingTestModel`(记录每跳请求里的
+  retry-prompt / tool-return 文本)+ `test_rejection_reason_reaches_model`
+  端到端断言(拒绝 → 理由出现在模型的请求内容中)。全量 718 例 OK。
+
+### 修复:"RetryPromptPart has no attribute 'outcome'" 崩溃(2026-09-22)
+- 现象:名为 "error" 的 chat 中 run 失败,错误卡显示该 AttributeError。
+  根因:`FunctionToolResultEvent.part` 并不总是 ToolReturnPart —— 工具参数
+  校验失败或工具抛 ModelRetry 时是 RetryPromptPart(2.32.1 中它没有 outcome
+  字段);runner 事件分支无条件访问 `part.outcome` 直接崩,经失败持久化
+  成为错误卡。
+- 修复:`ConversationRunner` 的 FunctionToolResultEvent 分支区分两种 part:
+  RetryPromptPart → `ToolResultEvent(is_error=True, result=str(part.content))`;
+  ToolReturnPart 维持 `outcome != "success"` 判定。webgui 工具链因此能把
+  重试提示当工具错误展示,run 不再中断。
+- 测试 +1:`test_tool_model_retry_does_not_crash_event_stream`(工具首轮抛
+  ModelRetry,断言 run 完成、产生 is_error=True 的 ToolResultEvent 且内容
+  含重试提示)。全量 719 例 OK。
+
+### 审批确认窗口渲染待发图片(2026-09-22)
+- `reply_shuiyuan` 审批确认窗口现在渲染将要发出的图片缩略图条,用户批准前
+  能看到"到底发哪几张图"。后端零改动:审批事件 arguments 已含
+  attachment_ids,图片走现成 `GET /attachments/{id}?inline=true`(owner-
+  scoped),URL 按 id 直接构造,不依赖前端附件列表状态 —— 同轮刚落库的
+  头像/抽图也能显示。
+- 纯前端:①lib/context.js 新增 `approvalImageIds(args)` 纯函数(null 安全、
+  强制数组、String 化、slice(0,4) 与工具侧上限一致);②ApprovalDetails 加
+  ownerType/ownerId props(调用处传 mode/currentId),reply_shuiyuan 分支
+  渲染 .ad-images 缩略图条(encodeURIComponent 防 URL 注入,onError 隐藏
+  加载失败项优雅退化,点击新标签页看原图);③CSS size policy:固定高 88px
+  + object-fit: cover + max-width 132px,横向滚动兜底,审批条高度可预期
+  不被图片撑爆。
+- 测试:webgui_lib.test.mjs 新增 approvalImageIds 1 例 5 断言;bundle 重建
+  同步;webgui 23 例 0 失败。组件渲染本身依赖浏览器环境,现有 node 测试
+  不覆盖 JSX,靠构建校验 + 手动验证。
+
+### 接入外部 ComfyUI 生图服务(2026-09-22)
+- 形态定案:做成 tool 而非 workflow/MCP。生成是单次原子动作,且必须打通
+  附件库链路(落库 → 同轮 BinaryContent 注入 → reply_shuiyuan 携带发帖),
+  MCP 工具结果进不了附件库且默认 shell 级审批,workflow 层则与服务端
+  graph 编排重复。不做审批门控(生图不对外发布)。
+- 通用模板机制:`config/comfyui.json` 每个条目 = 一份 API 格式 workflow
+  JSON(ComfyUI 界面"导出(API)"产物)+ 绑定清单(bindings)。工具只认
+  标准绑定键(prompt/negative/refs/sampler/latent/output),把参数组映射
+  到声明节点,不感知图结构 —— 接新流水线(SDXL/Flux/Qwen)零代码改动。
+  refs 绑定支持 input_prefix(Qwen 的 image_1..N)+ mode_switch(有/无
+  参考图切换 latent 分支,如 Qwen 图的 ComfySwitchNode);strip_nodes
+  剔除纯前端预览节点(如 ImageCompare)。绑定节点/输入名在加载时静态
+  校验,错误启动即暴露。
+- 新模块:`agent/integrations/comfyui/`(ComfyUIConfig strict 校验,
+  缺失=不注册+启动警告;ComfyUITemplate 加载/校验/打补丁,只覆盖提供
+  的参数、其余保持模板原值;ComfyUIClient:upload/image→prompt 提交→
+  轮询 history 等待→view 下载,400 node_errors 透传给模型自纠,超时
+  提示 prompt_id 仍可从 /history 找回;trust_env=False 防本地请求被
+  代理劫持)。等待用轮询而非 WebSocket(免新依赖,失败详情在
+  history.status 里),WS 进度留作后续。
+- 工具:`generate_image`(AsyncComfyUIToolset,读 ctx.deps.comfyui_client)。
+  参数带 None=保持模板原值语义;参考图从附件库读取、校验 image/*、
+  上传后注入 image_N 槽;seed=-1/缺省客户端随机;结果落附件库
+  (新增 SOURCE_DIFFUSION="comfyui_image"),返回 ToolReturn(return_value
+  + content=[BinaryContent...]),与 get_shuiyuan_user_avatar 同款契约。
+- 装配:RunDeps.comfyui_client、runner 注册(deferred=Session,与
+  web_search 同款)、CHAT_TOOL_NAMES 加 generate_image(Chat 直连)、
+  app/runtime 集成清单 + 未配置警告。config 两重架构:
+  comfyui.example.json 进 Git,comfyui.json 本机(gitignored)。
+- 本机配置指向用户导出的 config/qwen-image-edit.json(Qwen-Image-Edit
+  2.1 subgraph 展平图,支持 16 参考图槽与编辑/文生图双模式)。
+- 测试:tests/test_comfyui.py 33 例 —— 配置(缺失/畸形/未知绑定键/
+  必需绑定缺失)、模板(UI 格式拒绝、绑定校验、双模式补丁、参数覆盖
+  与模板值保留、参考图超限)、client(httpx 全 mock:上传去重命名、
+  400 透传、轮询等待、execution_error、超时保 prompt_id、输出过滤)、
+  工具(ToolReturn 契约、SOURCE_DIFFUSION 落库、模式切换、错误路径、
+  截断)。全程无真实 ComfyUI 调用。全量 777 例 OK;buildRuntime 启动
+  路径经 test_cli_startup/test_generated_images_m3 覆盖。
+
+### 修复 comfyui chat 暴露的两个问题(2026-09-22)
+- 参考图注入键名:实机 "comfyui" chat 中带头像参考图的 generate_image 两次
+  报 `TextEncodeQwenImage21.execute() got unexpected keyword argument
+  'image_1'`。根因:本机 ComfyUI 0.37.0 的 autogrow V3 输入解析把 live 键
+  匹配到点号路径 `images.image_N`(finalize_prefix(["images"], "image_1")
+  = "images.image_1"),只有点号键才注册 dynamic_paths 并在执行时重组为
+  execute(images={...});扁平 image_N 绕过校验但执行层原样透传 → TypeError。
+  修复:config/comfyui.json 与 example 的 refs 绑定 input_prefix 改为
+  "images.image_"(纯配置,补丁器按前缀拼键,零代码改动);example 描述注明
+  原因;mini 模板测试同步改用点号前缀并断言扁平键不再出现。
+- 可见性文案:generate_image 与 get_shuiyuan_user_avatar 的 note 原话
+  "后续轮次它保持可见"与实现不符 —— 持久化经 historyToLegacyMessages
+  丢二进制;实际是同轮注入 + 下一轮 _promptWithAttachments 对未 bound
+  附件从附件库重注入一次,再之后仅剩 attachment_id 引用。note 改为准确
+  表述;测试断言"下一轮"锚定。全量 777 例 OK。
+
+### read_shuiyuan_topic 直接接受水源链接(2026-09-22)
+- 问题:用户粘贴链接(如 /t/topic/467752/1695)后,模型要在三种互斥定位方式
+  里猜 URL 尾数的语义,常见错法是 post_number/visible_floor 都传(触发互斥
+  校验)或把尾数当 visible_floor(删除楼层造成 post_number 与可见计数错位,
+  深层链接假性越界),每次要烧 1-3 轮无效调用。
+- 修复:read_shuiyuan_topic 新增 url 参数 —— 工具层解析 /t/<slug>/<id>
+  [/<楼层>](兼容短链 /t/<id>、查询串、尾斜杠、非数字尾段如 /last;非本站
+  域名与不可解析路径明确报错),链接尾数一律按 post_number 处理。传 url 时
+  其余定位参数必须缺省;docstring 明确"链接尾数 = post_number"。topic_id
+  改为可选(默认 0),无 url 时行为不变。
+- 其他:ShuiyuanClient 暴露 site 属性供域名校验。测试 +7(_parseTopicUrl
+  变体/拒绝外域与垃圾路径、url 聚焦楼层、无尾数读全帖、参数冲突拒绝)。
+  全量 782 例 OK。
+
+### 修复参考图平铺伪影:布尔开关 + fixed 钉值 + 文档纠正(2026-09-22)
+- 现象:array/wolf 两个 chat 中带参考图的 generate_image 输出整幅被角色
+  复制平铺(满屏小狼/麻雀),模型放弃参考图重画才正常。
+- 根因(两因叠加):①ComfySwitchNode 的 switch 是 io.Boolean,而模板导出与
+  mode_switch 绑定传的都是字符串 "False"/"True" —— 非空字符串恒真,分支
+  永远走 on_true(EmptyLatentImage),参考 latent 从未被用作初始 latent
+  (证据:带参考图输出是 1248x832 的 EmptyLatent 尺寸而非参考的 288x288);
+  ②模型按 SD 直觉传 denoise=0.72/0.85(docstring 的 SD 式建议误导),从
+  "全零 latent + 部分噪声"起采 → 特征平铺伪影;cfg=1.0 又令 negative
+  prompt 失效,模型无法自救。
+- 修复:①config 两份的 mode_switch 改真布尔 false/true(_parseModeSwitch
+  本就接受);②sampler 绑定新增 fixed 钉值机制(优先级高于模型参数;拒绝
+  钉 seed;validateBindings 校验 fixed 键存在),qwen 模板钉死
+  denoise=1.0/cfg=1.0;③generate_image docstring 纠正 denoise 语义
+  (编辑类模板经 conditioning 生效,须保持 1.0;cfg=1.0 使 negative 失效),
+  并新增"宽高尽量取 256 的倍数(512/768/1024)"的生成友好提示。
+- 测试:mini 模板开关改真布尔断言 is True/False;+3 例(fixed 覆盖模型
+  参数、fixed 未知键报错、fixed 钉 seed 拒绝)。全量 785 例 OK;真实配置
+  离线验证布尔分支与钉值生效。

@@ -1,4 +1,5 @@
 import MarkdownIt from "markdown-it";
+import { API } from "./api.js";
 import hljs from "highlight.js/lib/core";
 import {
   createKatexCache,
@@ -76,8 +77,24 @@ function renderWithCache(source, cache, limit) {
   return html;
 }
 
-export function renderAssistantMarkdown(content, { streaming = false } = {}) {
-  const source = boundedSource(content, MAX_ASSISTANT_SOURCE);
+// The model can name an attachment but cannot address one: `/attachments/<id>`
+// is owner-scoped, and only the browser knows which chat or session is open. So
+// it writes `![图](attachment:UUID)`, which no browser can load. Resolving before
+// render also keeps the cache key owner-specific across context switches.
+const ATTACHMENT_IMAGE = /\]\(attachment:([0-9A-Za-z_-]+)\)/g;
+
+function resolveAttachmentImages(source, query) {
+  if (!query) return source;
+  return source.replace(
+    ATTACHMENT_IMAGE,
+    (_match, id) => `](${API}/attachments/${id}?${query}&inline=true)`,
+  );
+}
+
+export function renderAssistantMarkdown(content, { streaming = false, attachmentQuery = "" } = {}) {
+  const source = resolveAttachmentImages(
+    boundedSource(content, MAX_ASSISTANT_SOURCE), attachmentQuery,
+  );
   const scan = scanMath(source);
   if (scan.incompleteBlock) {
     // Never feed an unclosed $$...$$ to KaTeX (spec §19.1): neutralize the

@@ -6,7 +6,7 @@ port 8000 is already in use; if so, it warns the user via a Qt dialog and
 exits (so two desktop instances never fight over the same port).
 
 The desktop app reuses the same shared Runtime (PydanticAI runner,
-SessionManager, tools, skills, scheduler, ...) as the WebServer - it
+ConversationService, tools, skills, scheduler, ...) as the WebServer - it
 implements no business logic of its own.
 """
 
@@ -72,8 +72,13 @@ from PyQt6.QtGui import QCloseEvent, QColor, QPalette
 from collections.abc import Callable
 
 from app.webgui.SJTUAuthCapture import AUTH_COMPLETE_MARKER
+from app.desktop.Config import DesktopConfig, loadDesktopConfig, saveDesktopConfig
+from app.desktop.Text import t
+from app.desktop.Icons import applicationIcon
+from app.desktop.tray.Tray import Tray
+from app.desktop.tray.TrayBackend import TrayEntry, TrayItem, TraySeparator
 
-from agent.sessions.SessionManager import SessionManager
+from agent.conversations.ConversationService import ConversationService
 
 HOST = "127.0.0.1"
 PORT = 8000
@@ -110,10 +115,10 @@ def waitForServer(host: str, port: int, timeout: float = 10.0) -> bool:
     return False
 
 
-def serveWebServer(session_manager: SessionManager) -> None:
+def serveWebServer(session_manager: ConversationService) -> None:
     """Build the shared WebServer app and run uvicorn (blocking; call in a thread)."""
     from app.webserver.Server import createWebServerApp
-    app = createWebServerApp(session_manager, None, dev=False)
+    app = createWebServerApp(session_manager, dev=False)
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
 
 
@@ -139,22 +144,19 @@ class SJTULoginDialog(QDialog):
         super().__init__(parent)
         self._site = site
         self._on_captured = on_captured
-        self.setWindowTitle(f"登录 {site} - SJTUClaw")
+        self.setWindowTitle(t("login.title", site=site))
         self.resize(960, 680)
 
         from PyQt6.QtWebEngineCore import QWebEnginePage
         self._webview: QWebEngineView = QWebEngineView()
         self._webview.setPage(QWebEnginePage(profile, self._webview))
 
-        hint = QLabel(
-            "在上方页面完成登录;登录成功后本窗口会自动关闭。\n"
-            "遇到问题可直接点击「完成并关闭」,或关闭此窗口重试。"
-        )
+        hint = QLabel(t("login.hint"))
         hint.setWordWrap(True)
 
-        finish = QPushButton("完成并关闭")
+        finish = QPushButton(t("login.finish"))
         finish.clicked.connect(self._finishClicked)
-        cancel = QPushButton("取消")
+        cancel = QPushButton(t("common.cancel"))
         cancel.clicked.connect(self.reject)
 
         buttons = QHBoxLayout()
@@ -180,11 +182,17 @@ class DesktopApp(QMainWindow):
     #: Emitted from any thread (the gateway runs in a worker thread); the
     #: connected slot runs on the Qt main thread and opens the login window.
     loginRequested = pyqtSignal(str)
+    #: Emitted when the persisted locale changes; rebuilds the native tray menu.
+    localeChanged = pyqtSignal()
 
-    def __init__(self, session_manager: SessionManager) -> None:
+    def __init__(self, session_manager: ConversationService, config: DesktopConfig) -> None:
         super().__init__()
-        self._session_manager: SessionManager = session_manager
+        self._session_manager: ConversationService = session_manager
+        self._config: DesktopConfig = config
+        self._tray: Tray | None = None
+        self._quitting = False
         self.setWindowTitle("SJTUClaw Desktop")
+        self.setWindowIcon(applicationIcon())
         self.setMinimumSize(1024, 640)
         self.resize(1200, 800)
         self._login_dialog: SJTULoginDialog | None = None
@@ -257,6 +265,86 @@ class DesktopApp(QMainWindow):
         except Exception:
             pass
         self.loginRequested.connect(self.openLoginDialog)
+        try:
+            from app.runtime import setLocaleListener
+            setLocaleListener(self.localeChanged.emit)
+        except Exception:
+            pass
+        self.localeChanged.connect(self._onLocaleChanged)
+        self._installTray()
+
+    @property
+    def trayAvailable(self) -> bool:
+        return self._tray is not None and self._tray.available
+
+    # ── Tray ───────────────────────────────────────────────────────
+    def _installTray(self) -> None:
+        self._tray = Tray(
+            icon=applicationIcon(),
+            tooltip=t("tray.tooltipDesktop"),
+            menu=self._trayMenu(),
+            on_activate=self.toggleFromTray,
+        )
+
+    def _trayMenu(self) -> list[TrayEntry]:
+        return [
+            TrayItem(
+                t("tray.hideWindow") if self.isVisible() else t("tray.showWindow"),
+                self.toggleFromTray,
+            ),
+            TrayItem(
+                t("tray.closeToTray"),
+                self._toggleCloseToTray,
+                checkable=True,
+                checked=self._config.close_to_tray,
+            ),
+            TraySeparator(),
+            TrayItem(t("tray.quit"), self.quit),
+        ]
+
+    def _onLocaleChanged(self) -> None:
+        """Re-render the tray in the newly persisted language."""
+        if self._tray is None:
+            return
+        self._tray.updateMenu(self._trayMenu())
+        self._tray.updateTooltip(t("tray.tooltipDesktop"))
+
+    def _toggleCloseToTray(self) -> None:
+        self._config = saveDesktopConfig(close_to_tray=not self._config.close_to_tray)
+        QApplication.setQuitOnLastWindowClosed(not self._config.close_to_tray)
+        self._refreshTrayMenu()
+
+    def _refreshTrayMenu(self) -> None:
+        if self._tray is not None:
+            self._tray.updateMenu(self._trayMenu())
+
+    def toggleFromTray(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self._hideToTray()
+        else:
+            self.showFromTray()
+
+    def showFromTray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self._refreshTrayMenu()
+
+    def _hideToTray(self) -> None:
+        # The login dialog is parented to this window, so hiding it would
+        # hide an in-progress sign-in too and strand the user.
+        if self._login_dialog is not None:
+            if self._tray is not None:
+                self._tray.notify(t("tray.loginPendingTitle"), t("tray.loginPendingBody"))
+            return
+        self.hide()
+        self._refreshTrayMenu()
+
+    def quit(self) -> None:
+        self._quitting = True
+        if self._tray is not None:
+            self._tray.shutdown()
+        QApplication.instance().quit()
 
     def openLoginDialog(self, site: str) -> None:
         """Open the embedded login window for one site (Qt main thread)."""
@@ -283,7 +371,12 @@ class DesktopApp(QMainWindow):
         self._webview.setUrl(url)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        self._session_manager.saveAll()
+        # Without a usable tray, hiding the only window would make the app
+        # unreachable, so close-to-tray applies only when the icon exists.
+        if self._config.close_to_tray and not self._quitting and self.trayAvailable:
+            event.ignore()
+            self._hideToTray()
+            return
         event.accept()
 
 
@@ -292,30 +385,34 @@ def main() -> None:
     # Name the app so QtWebEngine storage lands in ~/.local/share/SJTUClaw
     # instead of a path derived from the script filename.
     qt_app.setApplicationName("SJTUClaw")
+    desktop_config = loadDesktopConfig()
+    # Closing the window hides it instead, so Qt must not treat the last
+    # window going away as the end of the process.
+    qt_app.setQuitOnLastWindowClosed(not desktop_config.close_to_tray)
 
     # 1. Port occupancy check - refuse to stomp on a running WebServer.
     if isPortInUse(HOST, PORT):
         QMessageBox.warning(
             None,
-            "SJTUClaw Desktop",
-            f"端口 {PORT} 已被占用。\n可能已有 WebServer 在运行，请先关闭占用该端口的进程后重试。",
+            t("desktop.portInUseTitle"),
+            t("desktop.portInUseBody", port=PORT),
         )
         sys.exit(1)
 
     # 2. Build the shared Runtime. Config/init errors surface as a dialog
     #    instead of a raw traceback.
-    from app.runtime import buildRuntime, getSessionManager
+    from app.runtime import buildRuntime, getSessionService
     try:
         buildRuntime()
     except Exception as exc:
         QMessageBox.critical(
             None,
-            "SJTUClaw Desktop 启动失败",
-            f"初始化 Runtime 失败：\n{exc}",
+            t("desktop.runtimeFailedTitle"),
+            t("desktop.runtimeFailedBody", error=exc),
         )
         sys.exit(1)
 
-    session_manager: SessionManager = getSessionManager()
+    session_manager: ConversationService = getSessionService()
 
     # 3. Start the WebServer in a background daemon thread.
     server_thread: threading.Thread = threading.Thread(
@@ -329,14 +426,15 @@ def main() -> None:
     if not waitForServer(HOST, PORT, timeout=10.0):
         QMessageBox.warning(
             None,
-            "SJTUClaw Desktop",
-            f"WebServer 未能在端口 {PORT} 上启动，请检查日志后重试。",
+            t("desktop.portInUseTitle"),
+            t("desktop.serverFailedBody", port=PORT),
         )
         sys.exit(1)
 
     # 5. Show the WebGUI.
-    window: DesktopApp = DesktopApp(session_manager)
-    window.show()
+    window: DesktopApp = DesktopApp(session_manager, desktop_config)
+    if not (desktop_config.start_hidden and window.trayAvailable):
+        window.show()
     sys.exit(qt_app.exec())
 
 

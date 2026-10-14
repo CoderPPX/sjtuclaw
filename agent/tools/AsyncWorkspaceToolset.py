@@ -43,7 +43,7 @@ def _authorize(
         name,
         arguments,
         safety,
-        mode=getattr(ctx.deps.owner, "approvalMode", None),
+        mode=ctx.deps.owner.approval_mode,
     )
     if decision.action == "deny":
         raise ToolFailed(decision.reason)

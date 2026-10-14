@@ -190,3 +190,84 @@ def test_renderIndex_uses_fallback_on_config_error(tmp_path, monkeypatch):
     html = Server._renderIndex("webgui")
     assert 'window.__UI_CONFIG__={"default_theme": "dark"' in html
     assert 'window.__UI_ENTRY__="webgui"' in html
+
+
+def test_locale_defaults_to_the_base_language(tmp_path, monkeypatch):
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+    assert loadUiConfig("webgui").default_locale == "en"
+
+
+def test_locale_roundtrips_and_rejects_unknown_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+    cfg = UiConfig.saveUiPreferences("webgui", default_locale="zh_TW")
+    assert cfg.default_locale == "zh_TW"
+    assert json.loads((tmp_path / "webgui.json").read_text(encoding="utf-8"))[
+        "default_locale"] == "zh_TW"
+    assert loadUiConfig("webgui").default_locale == "zh_TW"
+    with pytest.raises(UiConfigError):
+        UiConfig.saveUiPreferences("webgui", default_locale="de")
+
+
+def test_bcp47_preference_is_folded_onto_a_catalog(tmp_path, monkeypatch):
+    # Hand-edited configs are normal here, so a browser-style tag loads rather
+    # than silently dropping the language choice.
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+    (tmp_path / "webgui.json").write_text(json.dumps({
+        "default_theme": "dark",
+        "themes": [{"id": "dark", "name": "Dark", "tone": "dark", "desc": "", "swatches": []}],
+        "default_locale": "zh-Hant",
+    }), encoding="utf-8")
+    assert loadUiConfig("webgui").default_locale == "zh_TW"
+
+
+def test_renderIndex_injects_the_locale(tmp_path, monkeypatch):
+    from app.webserver import Server
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+    (tmp_path / "webgui.json").write_text(json.dumps({
+        "default_theme": "dark",
+        "themes": [{"id": "dark", "name": "Dark", "tone": "dark", "desc": "", "swatches": []}],
+        "default_locale": "zh_CN",
+    }), encoding="utf-8")
+    assert '"default_locale": "zh_CN"' in Server._renderIndex("webgui")
+
+
+def test_locale_change_notifies_only_the_desktop_shell(tmp_path, monkeypatch):
+    """A web page reloads itself; the Qt shell has to be told to rebuild menus."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app import runtime
+    from gateway.ConfigRouter import ConfigRouter
+
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+    notices: list[str] = []
+    monkeypatch.setattr(runtime, "_locale_listener", lambda: notices.append("notified"))
+    app = FastAPI()
+    app.include_router(ConfigRouter().createRouter())
+    client = TestClient(app)
+
+    for entry in ("webserver", "webgui"):
+        response = client.put("/config/ui", json={"entry": entry, "default_locale": "zh_TW"})
+        assert response.status_code == 200, response.text
+    assert notices == ["notified"]
+
+
+def test_listener_failure_does_not_fail_the_save(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app import runtime
+    from gateway.ConfigRouter import ConfigRouter
+
+    monkeypatch.setattr(UiConfig, "CONFIG_DIR", tmp_path)
+
+    def explode() -> None:
+        raise RuntimeError("tray is gone")
+
+    monkeypatch.setattr(runtime, "_locale_listener", explode)
+    app = FastAPI()
+    app.include_router(ConfigRouter().createRouter())
+    client = TestClient(app)
+    response = client.put("/config/ui", json={"entry": "webgui", "default_locale": "en"})
+    assert response.status_code == 200
+    assert loadUiConfig("webgui").default_locale == "en"

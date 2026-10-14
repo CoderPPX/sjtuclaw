@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -32,7 +33,7 @@ def _writeRuntime(shell: object | None) -> None:
     data = {
         "context_compaction_threshold": 4000,
         "keep_recent_turns": 8,
-        "max_tool_calls_per_turn": 5,
+        "max_tool_calls_per_run": 5,
     }
     if shell is not None:
         data["shell"] = shell
@@ -86,6 +87,40 @@ class RuntimeConfigShellTests(unittest.TestCase):
         _writeRuntime("bash")
         rc.reload()
         self.assertEqual(rc.shell, "bash")
+
+
+class RuntimeToolResultCharsTest(unittest.TestCase):
+    """max_tool_result_chars: per-tool-result char cap (default 8000, >= 256)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _load(self, payload: dict) -> RuntimeConfig:
+        path = Path(self.tmp) / "runtime.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        with mock.patch("agent.context.RuntimeConfig.CONFIG_PATH", path):
+            return RuntimeConfig()
+
+    def _base(self) -> dict:
+        return {"context_compaction_threshold": 4000, "keep_recent_turns": 8}
+
+    def test_default_when_absent(self) -> None:
+        self.assertEqual(self._load(self._base()).maxToolResultChars, 8000)
+
+    def test_custom_value_loads(self) -> None:
+        payload = self._base() | {"max_tool_result_chars": 1200}
+        self.assertEqual(self._load(payload).maxToolResultChars, 1200)
+
+    def test_below_minimum_raises(self) -> None:
+        with self.assertRaises(RuntimeConfigError):
+            self._load(self._base() | {"max_tool_result_chars": 100})
+
+    def test_non_integer_raises(self) -> None:
+        with self.assertRaises(RuntimeConfigError):
+            self._load(self._base() | {"max_tool_result_chars": "big"})
 
 
 if __name__ == "__main__":

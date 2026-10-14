@@ -1,10 +1,8 @@
 from typing import Protocol
 
 from agent.providers.Errors import LLMError
-from agent.runtime.Messages import (
-    BaseMessage, SystemMessage, UserMessage, AssistantMessage,
-    ToolCallMessage, ToolResultMessage,
-)
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart, SystemPromptPart
+from agent.conversations.HistoryCodec import userPromptTextAndIds
 
 
 class AuxiliaryLLMClient(Protocol):
@@ -28,7 +26,7 @@ class Summarizer:
     def __init__(self, llm_client: AuxiliaryLLMClient) -> None:
         self._llm_client = llm_client
 
-    def summarize(self, current_summary: str, old_turns: list[BaseMessage]) -> str:
+    def summarize(self, current_summary: str, old_turns: list[ModelMessage]) -> str:
         """Generate a new summary from current summary and old turns.
 
         Args:
@@ -41,26 +39,9 @@ class Summarizer:
         Raises:
             LLMError: If the LLM summarization fails.
         """
-        # Filter out tool messages from old turns
-        filtered_turns = [
-            m for m in old_turns
-            if not isinstance(m, (ToolCallMessage, ToolResultMessage))
-        ]
-
-        # Build summary request using internal messages
-        messages: list[BaseMessage] = [
-            SystemMessage(content=SUMMARIZE_PROMPT),
-        ]
-
-        formatted = self._formatTurns(filtered_turns)
-        if current_summary:
-            messages.append(UserMessage(
-                content=f"已有摘要：\n{current_summary}\n\n新增对话：\n{formatted}"
-            ))
-        else:
-            messages.append(UserMessage(
-                content=f"对话历史：\n{formatted}"
-            ))
+        formatted = self._formatTurns(old_turns)
+        text = f"已有摘要：\n{current_summary}\n\n新增对话：\n{formatted}" if current_summary else f"对话历史：\n{formatted}"
+        messages = [ModelRequest(parts=[SystemPromptPart(content=SUMMARIZE_PROMPT), UserPromptPart(content=text)])]
 
         # Always use streaming transport.  Anthropic-compatible SDKs reject
         # non-streaming requests with large configured max_tokens before the
@@ -81,15 +62,17 @@ class Summarizer:
             raise LLMError("Summary model returned an empty response")
         return content
 
-    def _formatTurns(self, turns: list[BaseMessage]) -> str:
+    def _formatTurns(self, turns: list[ModelMessage]) -> str:
         """Format conversation turns as readable text."""
         lines = []
-        for msg in turns:
-            content = msg.content
-            if isinstance(content, str) and content:
-                lines.append(f"[{msg.role}] {content}")
-            elif isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and "text" in block:
-                        lines.append(f"[{msg.role}] {block['text']}")
+        for message in turns:
+            for part in message.parts:
+                if isinstance(part, TextPart):
+                    lines.append(f"[assistant] {part.content}")
+                elif isinstance(part, UserPromptPart):
+                    text, _ = userPromptTextAndIds(part.content)
+                    if text:
+                        lines.append(f"[user] {text}")
+                elif isinstance(part, SystemPromptPart) and part.content.startswith("[Attachment id="):
+                    lines.append(f"[attachment] {part.content}")
         return "\n".join(lines)

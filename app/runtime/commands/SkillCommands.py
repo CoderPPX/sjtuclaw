@@ -17,7 +17,7 @@ from app.runtime.commands.CommandModels import CommandOutcome, CommandParam, Ski
 from app.runtime.commands.SlashCommand import SlashCommand
 
 
-def buildSkillCommands(skill_registry, usage_tracker) -> list[SlashCommand]:
+def buildSkillCommands(skill_registry, repository) -> list[SlashCommand]:
     def _list(parsed) -> CommandOutcome:
         idx = skill_registry.index()
         if not idx:
@@ -59,7 +59,8 @@ def buildSkillCommands(skill_registry, usage_tracker) -> list[SlashCommand]:
         sid = parsed.session_id
         if not sid:
             return CommandOutcome(kind="error", message="No active session - open a session first.")
-        recs = usage_tracker.listForSession(sid)
+        record = repository.getSync("session", sid)
+        recs = record.skill_usage if record else []
         if not recs:
             return CommandOutcome(kind="result", result={"title": "Skill usage (0)", "lines": ["(no skill usage recorded this session)"]})
         lines = [f"{r.get('skill_name', '?')}  [{r.get('source', '?')}]  {r.get('user_task', '')}" for r in recs]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import anyio
 from pathlib import Path
 from typing import Any, Callable
@@ -15,36 +16,41 @@ from pydantic_ai import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     PartDeltaEvent,
+    RetryPromptPart,
     RunCancelled,
     TextPartDelta,
     BinaryContent,
     TextContent,
+    ToolDenied,
     UsageLimits,
 )
+from pydantic_ai.usage import RunUsage
 from pydantic_ai.capabilities import ToolSearch
 
-from agent.conversations.Conversation import OwnerKey
-from agent.conversations.HistoryCodec import (
-    historyToLegacyMessages,
-    legacyMessagesToHistory,
+from agent.conversations.Conversation import ConversationRecord, OwnerKey
+from agent.conversations.ConversationRepository import (
+    ConversationConflictError,
 )
+from agent.conversations.HistoryCodec import userPromptTextAndIds, historyToJson
+from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart, UserPromptPart, TextPart
 from agent.approval.InteractionBroker import InteractionBroker
 from agent.approval.PermissionPolicy import PermissionPolicy
 from agent.providers.ModelCatalog import ModelCatalog
 from agent.providers.PydanticModelFactory import buildPydanticModel
 from agent.runtime.RunRegistry import RunRegistry
-from agent.runtime.Conversation import Conversation
 from agent.runtime.StreamEvents import (
     AssistantDeltaEvent,
     AssistantDoneEvent,
     AskUserRequiredEvent,
+    ApprovalExpiredEvent,
     ApprovalRequiredEvent,
+    ImageEvent,
     StatusEvent,
     ToolCallEvent,
     ToolResultEvent,
 )
-from agent.runtime.Messages import SystemMessage, UserMessage
 from agent.runtime.RunDeps import PydanticRunDeps
+from agent.attachments.Attachment import imageRefsFromToolMetadata
 from agent.tools.AsyncWorkspaceToolset import buildAsyncWorkspaceToolset
 from agent.tools.AsyncSkillToolset import buildAsyncSkillToolset
 from agent.tools.AsyncAttachmentToolset import buildAsyncAttachmentToolset
@@ -52,87 +58,17 @@ from agent.tools.AsyncInteractionToolset import buildAsyncInteractionToolset
 from agent.tools.AsyncWorkflowToolset import buildAsyncWorkflowToolset
 from agent.tools.AsyncCanvasToolset import buildAsyncCanvasToolset
 from agent.tools.AsyncShuiyuanToolset import buildAsyncShuiyuanToolset
-from agent.tools.AsyncShuiyuanCultureToolset import buildAsyncShuiyuanCultureToolset
 from agent.tools.AsyncSjtuToolset import buildAsyncSjtuToolsets
+from agent.tools.AsyncComfyUIToolset import buildAsyncComfyUIToolset
 from agent.tools.AsyncWebSearchToolset import buildAsyncWebSearchToolset
-from agent.context.Summary import Summary
-
-
-class _RepositoryOwnerView:
-    """Compatibility view while ContextBuilder/tools move to typed deps."""
-
-    def __init__(self, record: Any) -> None:
-        self.record = record
-        self.conversation = Conversation()
-        self.conversation._messages = historyToLegacyMessages(record.history)  # noqa: SLF001
-        self._selected_skill = None
-        self._presented_attachment_ids = set(record.presented_attachment_ids)
-        self._summary = Summary(content=record.summary) if record.summary else None
-
-    @property
-    def sessionId(self) -> str:
-        return self.record.owner_id
-
-    @property
-    def chatId(self) -> str:
-        return self.record.owner_id
-
-    @property
-    def title(self) -> str:
-        return self.record.title
-
-    @title.setter
-    def title(self, value: str) -> None:
-        self.record.title = value
-
-    @property
-    def workspacePath(self) -> str:
-        return self.record.workspace_path or ""
-
-    @property
-    def approvalMode(self) -> str:
-        return self.record.approval_mode
-
-    @property
-    def modelSelection(self) -> dict[str, Any] | None:
-        return self.record.model_selection
-
-    @property
-    def summary(self) -> Summary | None:
-        return self._summary
-
-    @property
-    def compactedUpTo(self) -> int:
-        return self.record.compacted_up_to
-
-    @property
-    def presentedAttachmentIds(self) -> set[str]:
-        return self._presented_attachment_ids
-
-    @property
-    def selectedSkill(self) -> str | None:
-        return self._selected_skill
-
-    @selectedSkill.setter
-    def selectedSkill(self, value: str | None) -> None:
-        self._selected_skill = value
-
-    @property
-    def skillUsageRecords(self) -> list[dict[str, Any]]:
-        return self.record.skill_usage
-
-    def markAttachmentPresented(self, attachment_id: str) -> None:
-        self._presented_attachment_ids.add(attachment_id)
 
 
 class PydanticConversationRunner:
-    """Migration runner using PydanticAI while domain stores are being moved."""
+    """The single native-history conversation execution boundary."""
 
     def __init__(
         self,
         *,
-        session_manager: Any,
-        chat_manager: Any,
         context_builder: Any,
         extra_toolsets: list[Any] | None = None,
         model_catalog: ModelCatalog | None = None,
@@ -140,7 +76,7 @@ class PydanticConversationRunner:
         model_resolver: Callable[[Any], Any] | None = None,
         permission_policy: PermissionPolicy | None = None,
         interaction_broker: InteractionBroker | None = None,
-        repository: Any = None,
+        repository: Any,
         workspace_manager: Any = None,
         shell_manager: Any = None,
         attachment_service: Any = None,
@@ -158,11 +94,10 @@ class PydanticConversationRunner:
         icourse_client: Any = None,
         mysjtu_browser: Any = None,
         web_search_client: Any = None,
+        comfyui_client: Any = None,
         runtime_config: Any = None,
         compaction_manager: Any = None,
     ) -> None:
-        self._sessions = session_manager
-        self._chats = chat_manager
         self._context_builder = context_builder
         self._extra_toolsets = list(extra_toolsets or [])
         self._catalog = model_catalog
@@ -188,6 +123,7 @@ class PydanticConversationRunner:
         self._icourse_client = icourse_client
         self._mysjtu_browser = mysjtu_browser
         self._web_search_client = web_search_client
+        self._comfyui_client = comfyui_client
         self._runtime_config = runtime_config
         self._compaction_manager = compaction_manager
         self._agent = Agent(
@@ -255,7 +191,7 @@ class PydanticConversationRunner:
         if owner is None:
             raise ValueError(f"{owner_type} not found: {owner_id}")
         owner_key = OwnerKey(owner_type=owner_type, owner_id=owner_id)
-        workspace = getattr(owner, "workspacePath", None) if owner_type == "session" else None
+        workspace = owner.workspace_path if owner_type == "session" else None
         token = CancellationToken()
         run_id = str(uuid.uuid4())
         emit = on_event or (lambda _event: None)
@@ -280,145 +216,180 @@ class PydanticConversationRunner:
                     "conversation",
                     {"message": user_message},
                 )
-            emit(StatusEvent(status="Thinking"))
-            present_attachments = getattr(
-                self._context_builder, "presentNewAttachments", None
-            )
-            if callable(present_attachments):
-                present_attachments(owner)
-            scaffold = self._context_builder.build(
-                owner,
-                include_skills=owner_type == "session",
-            )
-            history = legacyMessagesToHistory(owner.conversation.getMessages())
-            instructions = "\n\n".join(
-                message.content
-                for message in scaffold
-                if isinstance(message, SystemMessage) and message.content
-            )
-            deps = PydanticRunDeps(
-                owner_id=owner_id,
-                owner_type=owner_type,
-                owner=owner,
-                permission_policy=self._permission_policy,
-                interaction_broker=self._interaction_broker,
-                run_id=run_id,
-                event_sink=emit,
-                workspace_manager=self._workspace_manager,
-                shell_manager=self._shell_manager,
-                attachment_service=self._attachment_service,
-                document_parser=self._document_parser,
-                download_registry=self._download_registry,
-                skill_registry=self._skill_registry,
-                workflow_registry=self._workflow_registry,
-                workflow_run_store=self._workflow_run_store,
-                canvas_client=self._canvas_client,
-                auxiliary_llm=self._auxiliary_llm,
-                shuiyuan_client=self._shuiyuan_client,
-                jcourse_client=self._jcourse_client,
-                jwxt_client=self._jwxt_client,
-                icourse_client=self._icourse_client,
-                mysjtu_browser=self._mysjtu_browser,
-                web_search_client=self._web_search_client,
-            )
-            if self._workspace_manager is not None and workspace:
-                self._workspace_manager.ensureBound(owner_id, workspace)
-            if skill_name and self._skill_registry is not None:
-                if self._skill_registry.get(skill_name) is not None:
-                    owner.selectedSkill = skill_name
-            selected_model = model or self._resolveModel(owner)
-            prompt = await self._promptWithAttachments(
-                owner,
-                user_message,
-                selected_model,
-            )
-            has_attachments = False
-            if self._attachment_service is not None:
-                try:
-                    has_attachments = bool(
-                        await asyncio.to_thread(
-                            self._attachment_service.list,
-                            owner_id,
-                        )
-                    )
-                except Exception:
-                    has_attachments = False
-
-            def filter_toolset(toolset: Any) -> Any:
-                if allowed_tool_names is None:
-                    return toolset
-                return toolset.filtered(
-                    lambda _ctx, definition: definition.name in allowed_tool_names
-                )
-
-            toolsets = [filter_toolset(toolset) for toolset in self._extra_toolsets]
-
-            def add_toolset(toolset: Any, *, deferred: bool = False) -> None:
-                if deferred:
-                    toolset = toolset.defer_loading()
-                toolsets.insert(0, filter_toolset(toolset))
-
-            if owner_type == "session" and self._workspace_manager is not None:
-                add_toolset(buildAsyncWorkspaceToolset())
-            if owner_type == "session" and self._skill_registry is not None:
-                add_toolset(buildAsyncSkillToolset())
-            if has_attachments:
-                add_toolset(buildAsyncAttachmentToolset(
-                    include_workspace_writes=owner_type == "session"
-                ))
-            if self._interaction_broker is not None:
-                add_toolset(buildAsyncInteractionToolset())
-            if owner_type == "chat":
-                add_toolset(buildAsyncShuiyuanCultureToolset())
-            if self._workflow_registry is not None:
-                add_toolset(
-                    buildAsyncWorkflowToolset(),
-                    deferred=owner_type == "session",
-                )
-            if self._canvas_client is not None:
-                add_toolset(
-                    buildAsyncCanvasToolset(include_writes=owner_type == "session"),
-                    deferred=owner_type == "session",
-                )
-            if self._shuiyuan_client is not None:
-                add_toolset(
-                    buildAsyncShuiyuanToolset(
-                        include_writes=(
-                            owner_type == "session"
-                            or allowed_tool_names is None
-                            or bool(allowed_tool_names & frozenset({
-                                "like_shuiyuan_post",
-                                "react_shuiyuan_post",
-                                "create_shuiyuan_topic",
-                                "reply_shuiyuan",
-                            }))
-                        ),
-                        include_images=(
-                            owner_type == "session"
-                            or allowed_tool_names is None
-                            or "extract_shuiyuan_images" in allowed_tool_names
-                        ),
-                    ),
-                    deferred=owner_type == "session",
-                )
-            for _sjtu_toolset in buildAsyncSjtuToolsets(
-                jcourse_client=self._jcourse_client,
-                jwxt_client=self._jwxt_client,
-                icourse_client=self._icourse_client,
-                mysjtu_browser=self._mysjtu_browser,
-            ):
-                add_toolset(_sjtu_toolset, deferred=owner_type == "session")
-            if self._web_search_client is not None:
-                add_toolset(
-                    buildAsyncWebSearchToolset(),
-                    deferred=owner_type == "session",
-                )
-            if owner_type == "session":
-                for toolset in self._mcp_toolsets:
-                    add_toolset(toolset, deferred=True)
+            prompt = user_message
+            catalog_token = None
+            history = owner.history[owner.compacted_up_to:]
             final_result = None
             deferred_history = None
             try:
+                emit(StatusEvent(status="Thinking"))
+                model_context = self._catalog.resolve(owner.model_selection) if self._catalog is not None else None
+                if model_context is not None:
+                    catalog_token = self._catalog.bind(model_context)
+                    if not model_context.config.capabilities.tools:
+                        allowed_tool_names = frozenset()
+                vision_supported = model_context.config.capabilities.vision if model_context is not None else True
+                # The scaffold reads the attachment store, memory files and skill
+                # definitions off disk. On the one backend loop that stalls every
+                # other stream, so it goes to a worker thread - the same contract
+                # compactOwner follows.
+                def prepareScaffold() -> list[Any]:
+                    present = getattr(
+                        self._context_builder, "presentNewAttachments", None
+                    )
+                    if callable(present):
+                        present(owner)
+                    return self._context_builder.build(
+                        owner,
+                        include_skills=owner_type == "session",
+                    )
+
+                if skill_name:
+                    if owner_type != "session" or self._skill_registry is None or self._skill_registry.get(skill_name) is None:
+                        raise ValueError(f"Skill not available: {skill_name}")
+                    owner.selected_skill = skill_name
+                    self._recordSkillUse(owner, skill_name, "explicit", user_message)
+                scaffold = await asyncio.to_thread(prepareScaffold)
+                instructions = self._instructions(owner, scaffold)
+                history = self._context_builder.boundToolResults(owner.history[owner.compacted_up_to:])
+                deps = PydanticRunDeps(
+                    owner_id=owner_id,
+                    owner_type=owner_type,
+                    owner=owner,
+                    permission_policy=self._permission_policy,
+                    interaction_broker=self._interaction_broker,
+                    run_id=run_id,
+                    event_sink=emit,
+                    tool_result_char_limit=(
+                        self._runtime_config.maxToolResultChars
+                        if self._runtime_config is not None else 8000
+                    ),
+                    workspace_manager=self._workspace_manager,
+                    shell_manager=self._shell_manager,
+                    attachment_service=self._attachment_service,
+                    document_parser=self._document_parser,
+                    download_registry=self._download_registry,
+                    skill_registry=self._skill_registry,
+                    workflow_registry=self._workflow_registry,
+                    workflow_run_store=self._workflow_run_store,
+                    canvas_client=self._canvas_client,
+                    auxiliary_llm=self._auxiliary_llm,
+                    shuiyuan_client=self._shuiyuan_client,
+                    jcourse_client=self._jcourse_client,
+                    jwxt_client=self._jwxt_client,
+                    icourse_client=self._icourse_client,
+                    mysjtu_browser=self._mysjtu_browser,
+                    web_search_client=self._web_search_client,
+                    comfyui_client=self._comfyui_client,
+                )
+                if self._workspace_manager is not None and workspace:
+                    self._workspace_manager.ensureBound(owner_id, workspace)
+                selected_model = model or self._resolveModel(owner)
+                prompt = await self._promptWithAttachments(
+                    owner,
+                    user_message,
+                    vision_supported,
+                )
+                # Register the attachment toolset whenever a service exists, even
+                # with zero stored attachments: gating on list() left a window
+                # where an attachment created mid-run (e.g. an extracted forum
+                # avatar) had no read_attachment exposed on the same turn.
+                attachments_ready = self._attachment_service is not None
+
+                def filter_toolset(toolset: Any) -> Any:
+                    if allowed_tool_names is None:
+                        return toolset
+                    return toolset.filtered(
+                        lambda _ctx, definition: definition.name in allowed_tool_names
+                    )
+
+                tool_schemas: list[dict[str, Any]] = []
+                def collect_schemas(toolset: Any) -> None:
+                    for name, tool in getattr(toolset, "tools", {}).items():
+                        if allowed_tool_names is None or name in allowed_tool_names:
+                            tool_schemas.append({"name": name, "description": tool.description, "parameters": tool.function_schema.json_schema})
+                for toolset in self._extra_toolsets:
+                    collect_schemas(toolset)
+                toolsets = [filter_toolset(toolset) for toolset in self._extra_toolsets]
+
+                def add_toolset(toolset: Any, *, deferred: bool = False) -> None:
+                    collect_schemas(toolset)
+                    if deferred:
+                        toolset = toolset.defer_loading()
+                    toolsets.insert(0, filter_toolset(toolset))
+
+                if owner_type == "session" and self._workspace_manager is not None:
+                    add_toolset(buildAsyncWorkspaceToolset())
+                if owner_type == "session" and self._skill_registry is not None:
+                    add_toolset(buildAsyncSkillToolset())
+                if attachments_ready:
+                    add_toolset(buildAsyncAttachmentToolset(
+                        include_workspace_writes=owner_type == "session"
+                    ))
+                if self._interaction_broker is not None:
+                    add_toolset(buildAsyncInteractionToolset())
+                if self._workflow_registry is not None:
+                    add_toolset(
+                        buildAsyncWorkflowToolset(),
+                        deferred=owner_type == "session",
+                    )
+                if self._canvas_client is not None:
+                    add_toolset(
+                        buildAsyncCanvasToolset(include_writes=owner_type == "session"),
+                        deferred=owner_type == "session",
+                    )
+                if self._shuiyuan_client is not None:
+                    add_toolset(
+                        buildAsyncShuiyuanToolset(
+                            include_writes=(
+                                owner_type == "session"
+                                or allowed_tool_names is None
+                                or bool(allowed_tool_names & frozenset({
+                                    "like_shuiyuan_post",
+                                    "react_shuiyuan_post",
+                                    "create_shuiyuan_topic",
+                                    "reply_shuiyuan",
+                                }))
+                            ),
+                            include_images=(
+                                owner_type == "session"
+                                or allowed_tool_names is None
+                                or "extract_shuiyuan_images" in allowed_tool_names
+                            ),
+                        ),
+                        deferred=owner_type == "session",
+                    )
+                for _sjtu_toolset in buildAsyncSjtuToolsets(
+                    jcourse_client=self._jcourse_client,
+                    jwxt_client=self._jwxt_client,
+                    icourse_client=self._icourse_client,
+                    mysjtu_browser=self._mysjtu_browser,
+                ):
+                    add_toolset(_sjtu_toolset, deferred=owner_type == "session")
+                if self._web_search_client is not None:
+                    add_toolset(
+                        buildAsyncWebSearchToolset(),
+                        deferred=owner_type == "session",
+                    )
+                if self._comfyui_client is not None:
+                    add_toolset(
+                        buildAsyncComfyUIToolset(),
+                        deferred=owner_type == "session",
+                    )
+                if owner_type == "session":
+                    for toolset in self._mcp_toolsets:
+                        add_toolset(toolset, deferred=True)
+                if self._compaction_manager is not None:
+                    outcome = await asyncio.to_thread(self._compaction_manager.compactIfNeeded, owner, scaffold, tool_schemas)
+                    if outcome["failed"]:
+                        raise RuntimeError(f"Context compaction failed: {outcome['error']}")
+                    scaffold = await asyncio.to_thread(self._context_builder.build, owner, owner_type == "session")
+                    instructions = self._instructions(owner, scaffold)
+                    history = self._context_builder.boundToolResults(owner.history[owner.compacted_up_to:])
+                final_result = None
+                deferred_history = None
+                usage = RunUsage()
+                usage_limits = self._usageLimits()
                 while True:
                     with self._agent.parallel_tool_call_execution_mode("sequential"):
                         async with self._agent.run_stream_events(
@@ -433,7 +404,8 @@ class PydanticConversationRunner:
                             deps=deps,
                             toolsets=toolsets,
                             cancellation_token=token,
-                            usage_limits=self._usageLimits(),
+                            usage_limits=usage_limits,
+                            usage=usage,
                             deferred_tool_results=(
                                 deferred_history[1]
                                 if isinstance(deferred_history, tuple)
@@ -456,13 +428,32 @@ class PydanticConversationRunner:
                                     ))
                                     emit(StatusEvent(status="Calling Tool"))
                                 elif isinstance(event, FunctionToolResultEvent):
-                                    content = str(event.part.content)
-                                    emit(ToolResultEvent(
-                                        tool_call_id=event.tool_call_id,
-                                        tool_name=event.part.tool_name,
-                                        result=content,
-                                        is_error=event.part.outcome != "success",
-                                    ))
+                                    part = event.part
+                                    if isinstance(part, RetryPromptPart):
+                                        # Validation failures / ModelRetry surface
+                                        # as a retry prompt: error feedback for the
+                                        # model, not a successful tool return.
+                                        emit(ToolResultEvent(
+                                            tool_call_id=event.tool_call_id,
+                                            tool_name=part.tool_name or "",
+                                            result=str(part.content),
+                                            is_error=True,
+                                        ))
+                                    else:
+                                        emit(ToolResultEvent(
+                                            tool_call_id=event.tool_call_id,
+                                            tool_name=part.tool_name,
+                                            result=str(part.content),
+                                            is_error=part.outcome != "success",
+                                        ))
+                                        for image in imageRefsFromToolMetadata(
+                                            getattr(part, "metadata", None),
+                                        ):
+                                            emit(ImageEvent(
+                                                attachment_id=image["attachment_id"],
+                                                filename=image["filename"],
+                                                mime_type=image["mime_type"],
+                                            ))
                                 elif isinstance(event, AgentRunResultEvent):
                                     final_result = event.result
                     if final_result is None:
@@ -488,6 +479,7 @@ class PydanticConversationRunner:
                                 "options": request.args_as_dict().get("options", []),
                                 "allow_chat": bool(request.args_as_dict().get("allow_chat", True)),
                             },
+                            owner_type=owner_type, owner_id=owner_id,
                         )
                         if self._repository is not None and expected_version is not None:
                             await self._repository.createInteraction(
@@ -527,6 +519,7 @@ class PydanticConversationRunner:
                                 "tool_name": request.tool_name,
                                 "arguments": request.args_as_dict(),
                             },
+                            owner_type=owner_type, owner_id=owner_id,
                         )
                         if self._repository is not None and expected_version is not None:
                             await self._repository.createInteraction(
@@ -541,27 +534,53 @@ class PydanticConversationRunner:
                             tool_name=request.tool_name,
                             arguments=request.args_as_dict(),
                         ))
+                        timeout = self._approvalTimeout()
                         try:
-                            decision = await self._interaction_broker.wait(
-                                interaction.interaction_id
+                            decision = await self._awaitDecision(
+                                interaction.interaction_id, timeout
                             )
-                            if self._repository is not None and expected_version is not None:
-                                await self._repository.resolveInteraction(
-                                    interaction.interaction_id,
-                                    "approved" if bool(
-                                        decision.get("approved", decision)
-                                        if isinstance(decision, dict)
-                                        else decision
-                                    ) else "rejected",
-                                    decision if isinstance(decision, dict) else {"approved": decision},
-                                )
-                            approvals[request.tool_call_id] = bool(
-                                decision.get("approved", decision)
-                                if isinstance(decision, dict)
-                                else decision
-                            )
+                        except TimeoutError:
+                            # Silence is not consent, but it must not be a hang
+                            # either: deny it the way a rejection would and tell
+                            # the frontend its card is no longer actionable.
+                            decision = {
+                                "approved": False,
+                                "reason": f"no answer within {timeout}s",
+                            }
+                            emit(ApprovalExpiredEvent(
+                                approval_id=interaction.interaction_id,
+                                tool_name=request.tool_name,
+                                timeout_seconds=timeout,
+                            ))
                         except asyncio.CancelledError:
-                            approvals[request.tool_call_id] = False
+                            decision = {"approved": False}
+                        approved = bool(
+                            decision.get("approved", decision)
+                            if isinstance(decision, dict)
+                            else decision
+                        )
+                        if self._repository is not None and expected_version is not None:
+                            await self._repository.resolveInteraction(
+                                interaction.interaction_id,
+                                "approved" if approved else "rejected",
+                                decision if isinstance(decision, dict) else {"approved": decision},
+                            )
+                        if approved:
+                            approvals[request.tool_call_id] = True
+                        else:
+                            # Preserve the user's rejection reason so the model
+                            # can adjust; a bare False normalizes to the generic
+                            # "The tool call was denied." with no context.
+                            reason = (
+                                str(decision.get("reason", "")).strip()
+                                if isinstance(decision, dict) else ""
+                            )
+                            approvals[request.tool_call_id] = (
+                                ToolDenied(
+                                    message=f"The user rejected this tool call. Reason: {reason}"
+                                )
+                                if reason else False
+                            )
                     deferred_history = (
                         final_result.all_messages(),
                         DeferredToolResults(
@@ -569,11 +588,11 @@ class PydanticConversationRunner:
                             approvals=approvals,
                         ),
                     )
-                emit(AssistantDoneEvent(text=str(final_result.output)))
                 self._persistHistory(owner, final_result.all_messages())
                 await self._save(owner_type, owner_id, owner, expected_version)
                 if self._repository is not None and expected_version is not None:
                     await self._repository.finishRun(run_id, "completed")
+                emit(AssistantDoneEvent(text=str(final_result.output)))
                 emit(StatusEvent(status="Idle"))
                 return str(final_result.output)
             except RunCancelled as cancelled:
@@ -600,8 +619,20 @@ class PydanticConversationRunner:
                 emit(StatusEvent(status="Idle"))
                 return "(aborted)"
             except Exception as error:
-                # The user message remains recoverable in the existing store;
-                # do not fabricate provider details into the conversation.
+                # Persist the failed turn: the user message and an error
+                # notice stay in native history so reload preserves the error
+                # card. Metadata distinguishes failures from ordinary text.
+                # Persistence failures must not mask the original error.
+                try:
+                    await self._persistFailedTurn(
+                        owner, prompt, str(error)
+                    )
+                    await self._save(owner_type, owner_id, owner, expected_version)
+                except Exception as persist_error:
+                    print(
+                        f"[runner] persisting failed turn errored: {persist_error}",
+                        flush=True,
+                    )
                 if self._repository is not None and expected_version is not None:
                     await self._repository.finishRun(
                         run_id,
@@ -609,6 +640,11 @@ class PydanticConversationRunner:
                         error=str(error),
                     )
                 raise
+            finally:
+                if catalog_token is not None:
+                    self._catalog.reset(catalog_token)
+                if self._interaction_broker is not None:
+                    await self._interaction_broker.cancelRun(run_id)
 
     def abort(self, owner_type: str, owner_id: str) -> bool:
         return self._runs.cancel(
@@ -633,89 +669,107 @@ class PydanticConversationRunner:
             OwnerKey(owner_type=owner_type, owner_id=owner_id)
         ) is not None
 
+    def _approvalTimeout(self) -> int:
+        """Seconds an unanswered approval stays open; <=0 waits forever."""
+        return (
+            self._permission_policy.approvalTimeout
+            if self._permission_policy is not None else 0
+        )
+
+    async def _awaitDecision(self, interaction_id: str, timeout: int) -> Any:
+        """Wait for a decision, giving up at ``timeout``.
+
+        ``wait_for`` cancels the broker's waiter on timeout, which is what drops
+        the pending interaction: a decision arriving afterwards has nothing to
+        resolve and the gateway answers it with a 404.
+        """
+        waiter = self._interaction_broker.wait(interaction_id)
+        if timeout <= 0:
+            return await waiter
+        return await asyncio.wait_for(waiter, timeout)
+
     async def compactOwner(self, owner_type: str, owner_id: str) -> dict[str, Any]:
         if self._compaction_manager is None:
             raise RuntimeError("Compaction is not configured")
         owner, expected_version = await self._load(owner_type, owner_id)
         if owner is None:
             raise ValueError(f"{owner_type} not found: {owner_id}")
-        workspace = getattr(owner, "workspacePath", None) if owner_type == "session" else None
+        workspace = owner.workspace_path if owner_type == "session" else None
         async with self._runs.hold(
             OwnerKey(owner_type=owner_type, owner_id=owner_id),
             workspace,
             wait=False,
         ):
-            context = await asyncio.to_thread(
-                self._context_builder.build,
-                owner,
-                owner_type == "session",
-            )
-            result = await asyncio.to_thread(
-                self._compaction_manager.compactNow,
-                owner,
-                context,
-                [],
-            )
-            if result.get("compacted", 0) > 0:
-                await self._save(owner_type, owner_id, owner, expected_version)
-            return result
+            binding = self._catalog.activate(owner.model_selection) if self._catalog is not None else nullcontext()
+            with binding:
+                context = await asyncio.to_thread(
+                    self._context_builder.build,
+                    owner,
+                    owner_type == "session",
+                )
+                result = await asyncio.to_thread(
+                    self._compaction_manager.compactNow,
+                    owner,
+                    context,
+                    [],
+                )
+                if result.get("compacted", 0) > 0:
+                    await self._save(owner_type, owner_id, owner, expected_version)
+                return result
 
-    async def _load(self, owner_type: str, owner_id: str) -> tuple[Any, int | None]:
-        if self._repository is not None:
-            record = await self._repository.get(owner_type, owner_id)
-            if record is None:
-                # Transitional CLI/Pet callers may still create an owner
-                # through the legacy manager; keep those owners runnable until
-                # every entry point uses the repository create path.
-                if owner_type == "chat" and self._chats is not None:
-                    return self._chats.loadOrGet(owner_id), None
-                if owner_type == "session" and self._sessions is not None:
-                    return self._sessions.loadOrGet(owner_id), None
-                return None, None
-            return _RepositoryOwnerView(record), record.version
-        if owner_type == "chat":
-            return self._chats.loadOrGet(owner_id), 0
-        return self._sessions.loadOrGet(owner_id), 0
+    @staticmethod
+    def _instructions(owner: ConversationRecord, scaffold: list[Any]) -> str:
+        history_ids = {id(message) for message in owner.history}
+        return "\n\n".join(part.content for message in scaffold if id(message) not in history_ids
+                            for part in message.parts if isinstance(part, SystemPromptPart))
 
-    async def _save(
-        self,
-        owner_type: str,
-        owner_id: str,
-        owner: Any,
-        expected_version: int | None,
-    ) -> None:
-        if self._repository is not None and hasattr(owner, "record"):
-            record = owner.record
-            record.history = legacyMessagesToHistory(
-                owner.conversation.getMessages()
-            )
-            record.presented_attachment_ids = sorted(
-                owner.presentedAttachmentIds
-            )
-            record.summary = owner.summary.content if owner.summary else ""
-            record.compacted_up_to = owner.compactedUpTo
-            await self._repository.update(record, expected_version)
-            return
-        manager = self._chats if owner_type == "chat" else self._sessions
-        await asyncio.to_thread(manager.save, owner_id)
+    @staticmethod
+    def _recordSkillUse(owner: ConversationRecord, skill_name: str, source: str, task: str, reason: str = "") -> None:
+        from datetime import datetime, timezone
+        owner.skill_usage.append({"skill_name": skill_name, "source": source, "user_task": task,
+                                 "reason": reason, "created_at": datetime.now(timezone.utc).isoformat()})
+
+    async def _load(self, owner_type: str, owner_id: str) -> tuple[ConversationRecord | None, int | None]:
+        record = await self._repository.get(owner_type, owner_id)
+        if record is not None:
+            record._history_snapshot = historyToJson(record.history)
+        return record, record.version if record is not None else None
+
+    async def _save(self, owner_type: str, owner_id: str, owner: ConversationRecord, expected_version: int) -> None:
+        try:
+            await self._repository.update(owner, expected_version)
+        except ConversationConflictError:
+            fresh = await self._repository.get(owner_type, owner_id)
+            if fresh is None or historyToJson(fresh.history) != owner._history_snapshot:
+                raise
+            # UI metadata updates must not discard a completed turn.
+            fresh.history = owner.history
+            fresh.presented_attachment_ids = owner.presented_attachment_ids
+            fresh.summary = owner.summary
+            fresh.compacted_up_to = owner.compacted_up_to
+            existing = {(item.get("skill_name"), item.get("created_at")) for item in fresh.skill_usage}
+            fresh.skill_usage.extend(item for item in owner.skill_usage if (item.get("skill_name"), item.get("created_at")) not in existing)
+            await self._repository.update(fresh, fresh.version)
 
     async def _promptWithAttachments(
         self,
-        owner: Any,
+        owner: ConversationRecord,
         user_message: str,
-        selected_model: Any,
+        vision_supported: bool,
     ) -> str | list[Any]:
         service = self._attachment_service
         if service is None:
             return user_message
         try:
-            attachments = await asyncio.to_thread(service.list, owner.sessionId)
+            attachments = await asyncio.to_thread(service.list, owner.owner_id)
         except Exception:
             return user_message
         bound: set[str] = set()
-        for message in owner.conversation.getMessages():
-            if isinstance(message, UserMessage):
-                bound.update(message.attachmentIds)
+        for message in owner.history:
+            for part in message.parts:
+                if isinstance(part, UserPromptPart):
+                    _, ids = userPromptTextAndIds(part.content)
+                    bound.update(ids)
         image_attachments = [
             attachment
             for attachment in attachments
@@ -725,60 +779,38 @@ class PydanticConversationRunner:
         if not image_attachments:
             return user_message
 
-        vision = True
-        if self._catalog is not None:
-            try:
-                vision = bool(
-                    self._catalog.resolve(
-                        getattr(owner, "modelSelection", None)
-                    ).config.capabilities.vision
-                )
-            except Exception:
-                vision = True
-        if not vision:
+        if not vision_supported:
             return (
                 user_message
                 + f"\n\n[当前模型不支持视觉输入，{len(image_attachments)} 个图片附件未包含在请求中。]"
             )
 
-        content: list[Any] = [
-            TextContent(
-                content=user_message,
-                metadata={
-                    "attachment_ids": [
-                        attachment.attachment_id for attachment in image_attachments
-                    ]
-                },
-            )
-        ]
+        pixels = []
+        ids = []
         for attachment in image_attachments:
-            data = await asyncio.to_thread(
-                service.loadContent,
-                owner.sessionId,
-                attachment.attachment_id,
-            )
+            data = await asyncio.to_thread(service.loadContent, owner.owner_id, attachment.attachment_id)
             if data:
-                content.append(
-                    BinaryContent(
-                        data=data,
-                        media_type=attachment.mime_type,
-                        identifier=attachment.attachment_id,
-                    )
-                )
-        return content
+                self._context_builder.validateImage(data, attachment.mime_type)
+                ids.append(attachment.attachment_id)
+                pixels.append(BinaryContent(data=data, media_type=attachment.mime_type, identifier=attachment.attachment_id))
+        return [TextContent(content=user_message, metadata={"attachment_ids": ids}), *pixels]
 
     @staticmethod
-    def _persistHistory(owner: Any, history: list[Any]) -> None:
-        legacy = historyToLegacyMessages(history)
-        # Conversation is still the legacy persistence boundary in this phase.
-        owner.conversation._messages = legacy  # noqa: SLF001
+    def _persistHistory(owner: ConversationRecord, history: list[Any]) -> None:
+        # all_messages contains the active window plus this run; retain the
+        # archived prefix exactly, including native capability/provider parts.
+        owner.history = [*owner.history[:owner.compacted_up_to], *history]
 
-    def _resolveModel(self, owner: Any) -> Any:
+    async def _persistFailedTurn(self, owner: ConversationRecord, prompt: Any, error_text: str) -> None:
+        owner.history.extend([ModelRequest(parts=[UserPromptPart(content=prompt)]),
+                              ModelResponse(parts=[TextPart(content=error_text)], metadata={"error": True})])
+
+    def _resolveModel(self, owner: ConversationRecord) -> Any:
         if self._model_resolver is not None:
             return self._model_resolver(owner)
         if self._catalog is None:
             raise RuntimeError("A PydanticAI model or ModelCatalog is required")
-        context = self._catalog.resolve(getattr(owner, "modelSelection", None))
+        context = self._catalog.currentContext()
         config = context.config
         effort = context.options.effort
         reasoning = config.reasoning

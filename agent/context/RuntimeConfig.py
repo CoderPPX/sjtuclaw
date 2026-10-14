@@ -24,6 +24,9 @@ class RuntimeConfig:
         except json.JSONDecodeError as e:
             raise RuntimeConfigError(f"{CONFIG_PATH} is not valid JSON: {e}")
 
+        self._apply(data)
+
+    def _apply(self, data: dict) -> None:
         if not isinstance(data, dict):
             raise RuntimeConfigError(f"{CONFIG_PATH} must be a JSON object")
 
@@ -68,12 +71,16 @@ class RuntimeConfig:
             )
         self._max_tool_result_context_tokens = tool_result_budget
 
-        max_per_turn = data.get("max_tool_calls_per_turn", 5)
-        if not isinstance(max_per_turn, int) or max_per_turn < 1:
+        # Per-tool-result character cap enforced inside tools that serialize
+        # structured payloads (e.g. the Shuiyuan toolset's _truncate). Char-level
+        # guard at the tool layer; max_tool_result_context_tokens is the
+        # token-level budget across a whole request.
+        tool_result_chars = data.get("max_tool_result_chars", 8000)
+        if not isinstance(tool_result_chars, int) or tool_result_chars < 256:
             raise RuntimeConfigError(
-                "'max_tool_calls_per_turn' must be a positive integer"
+                "'max_tool_result_chars' must be an integer >= 256"
             )
-        self._max_tool_calls_per_turn = max_per_turn
+        self._max_tool_result_chars = tool_result_chars
 
         # Shell is optional: when absent, ShellManager auto-discovers the
         # platform default. When present it must name a shell actually
@@ -130,9 +137,15 @@ class RuntimeConfig:
             raise RuntimeConfigError(f"'{name}' must be a non-negative integer")
         return value
 
+    @classmethod
+    def validate(cls, data: dict) -> None:
+        candidate = object.__new__(cls)
+        candidate._apply(data)
+
     def reload(self) -> None:
-        """Re-read config/runtime.json from disk (used by Settings)."""
-        self.__init__()
+        """Publish an entire validated snapshot; failed reload keeps old values."""
+        candidate = RuntimeConfig()
+        self.__dict__.update(candidate.__dict__)
 
     @property
     def contextCompactionThreshold(self) -> int:
@@ -153,13 +166,9 @@ class RuntimeConfig:
         return self._max_tool_result_context_tokens
 
     @property
-    def maxToolCallsPerTurn(self) -> int:
-        """Max tool calls executed per single LLM turn (README §5.8: default 5).
-
-        The agent loop has no total iteration cap; only the per-turn batch is
-        bounded.
-        """
-        return self._max_tool_calls_per_turn
+    def maxToolResultChars(self) -> int:
+        """Per-tool-result character cap enforced inside serializing tools."""
+        return self._max_tool_result_chars
 
     @property
     def shell(self) -> str | None:

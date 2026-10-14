@@ -4,7 +4,7 @@ Optional config: when absent, no MCP servers are loaded (the runtime starts
 normally, like Shuiyuan without an API key). Each server describes a transport
 (stdio / sse / streamable_http) and a per-server safety override for the tools
 it contributes (default ``shell`` - external commands are untrusted, so MCP
-tool calls go through the ApprovalManager unless explicitly downgraded).
+tool calls go through the PermissionPolicy unless explicitly downgraded).
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import json
 
 MCP_CONFIG_PATH = Path("config/mcp.json")
 
-# Valid safety levels for MCP tools (mirror agent.tools.ToolDefinition).
+# Valid safety levels for MCP tools (mirror agent.approval.Safety).
 _VALID_SAFETY = ("read_only", "write", "shell")
 _VALID_TRANSPORTS = ("stdio", "sse", "streamable_http")
 

@@ -50,13 +50,16 @@ def buildAsyncSkillToolset() -> FunctionToolset:
                 "select_skill",
                 {"skill_name": skill_name, "reason": reason},
                 "shell",
-                mode=getattr(ctx.deps.owner, "approvalMode", None),
+                mode=ctx.deps.owner.approval_mode,
             )
             if decision.action == "deny":
                 raise ToolFailed(decision.reason)
             if decision.action == "approval" and not ctx.tool_call_approved:
                 raise ApprovalRequired(metadata={"reason": decision.reason})
-        ctx.deps.owner.selectedSkill = skill_name
+        ctx.deps.owner.selected_skill = skill_name
+        from datetime import datetime, timezone
+        ctx.deps.owner.skill_usage.append({"skill_name": skill_name, "source": "auto", "reason": reason,
+            "created_at": datetime.now(timezone.utc).isoformat()})
         return skill.toContextBlock()
 
     @toolset.tool
@@ -124,6 +127,14 @@ def buildAsyncSkillToolset() -> FunctionToolset:
         factory = _SCRIPT_INTERPRETERS.get(script.suffix.lower())
         if factory is None:
             raise ToolFailed(f"Unsupported script type: {script.suffix or '(no extension)'}")
+        policy = ctx.deps.permission_policy
+        if policy is not None:
+            arguments = {"skill_name": skill_name, "script_path": script_path, "args": args}
+            decision = policy.decide("run_skill_script", arguments, "shell", mode=ctx.deps.owner.approval_mode)
+            if decision.action == "deny":
+                raise ToolFailed(decision.reason)
+            if decision.action == "approval" and not ctx.tool_call_approved:
+                raise ApprovalRequired(metadata={"reason": decision.reason})
         process = await asyncio.create_subprocess_exec(
             *factory(script), *args,
             cwd=skill_dir,

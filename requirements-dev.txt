@@ -1,0 +1,3 @@
+-r requirements.txt
+pytest
+reportlab  # document-parser test fixtures

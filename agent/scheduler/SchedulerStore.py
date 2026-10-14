@@ -1,4 +1,6 @@
+import hashlib
 import json
+import os
 from pathlib import Path
 
 from agent.scheduler.SchedulerTask import SchedulerTask
@@ -7,10 +9,19 @@ from agent.persistence import atomicWriteJson, readJsonFile
 
 TASKS_DIR = Path("data/tasks")
 
+#: Fire markers kept per task. Each scheduled fire leaves one behind, so a
+#: minute-granularity cron task would otherwise accumulate 1440 a day.
+KEPT_FIRES = 4
+
 
 class SchedulerStoreError(Exception):
     """Raised when task persistence operations fail."""
     pass
+
+
+def _slotDigest(slot: str) -> str:
+    """Filesystem-safe handle for a fire slot; ISO timestamps are not one."""
+    return hashlib.sha1(slot.encode("utf-8")).hexdigest()[:16]
 
 
 class SchedulerStore:
@@ -51,6 +62,43 @@ class SchedulerStore:
                 path.unlink()
             except OSError as e:
                 raise SchedulerStoreError(f"Failed to delete task: {e}")
+        for marker in self._fireDir.glob(f"{task_id}-*"):
+            marker.unlink(missing_ok=True)
+
+    @property
+    def _fireDir(self) -> Path:
+        return self._dir / "fires"
+
+    def claimFire(self, task_id: str, slot: str) -> bool:
+        """Claim one scheduled fire of ``task_id`` across every process.
+
+        Each process runs its own scheduler over the shared ``data/tasks``, so a
+        cron task would otherwise fire once per running app and duplicate its
+        external side effects. ``slot`` identifies the fire - the cron minute, or
+        a one-shot's scheduled instant - which makes the claim exactly as
+        fine-grained as cron and needs no leader election or lease timeout.
+        """
+        marker = self._fireDir / f"{task_id}-{_slotDigest(slot)}"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            return False
+        self._pruneFires(task_id)
+        return True
+
+    def _pruneFires(self, task_id: str) -> None:
+        """Keep only the newest markers so a per-minute task cannot grow forever."""
+
+        def mtime(path: Path) -> float:
+            try:
+                return path.stat().st_mtime
+            except OSError:
+                return 0.0  # a peer just deleted it; any order is fine
+
+        markers = sorted(self._fireDir.glob(f"{task_id}-*"), key=mtime, reverse=True)
+        for stale in markers[KEPT_FIRES:]:
+            stale.unlink(missing_ok=True)
 
     def list(self) -> list[SchedulerTask]:
         """List all persisted tasks."""

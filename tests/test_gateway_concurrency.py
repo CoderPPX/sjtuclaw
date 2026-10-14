@@ -21,8 +21,6 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from agent.chats.ChatManager import ChatManager  # noqa: E402
-from agent.chats.ChatStore import ChatStore  # noqa: E402
 from gateway.ChatRouter import createChatRouter  # noqa: E402
 
 
@@ -79,21 +77,6 @@ class GatewayImplementationCharacterizationTest(unittest.TestCase):
         )
 
 
-class RunningOwnerMutationCharacterizationTest(unittest.TestCase):
-    def test_delete_running_chat_is_rejected(self) -> None:
-        """Deleting a live owner must not detach the object under an active run."""
-        with tempfile.TemporaryDirectory() as tmp:
-            manager = ChatManager(ChatStore(Path(tmp)))
-            chat = manager.new("live")
-            runtime = mock.Mock()
-            runtime.isOwnerBusy.return_value = True
-
-            app = FastAPI()
-            app.include_router(createChatRouter(manager, agent_runtime=runtime))
-            response = TestClient(app).delete(f"/chats/{chat.chatId}")
-
-            self.assertEqual(response.status_code, 409)
-            self.assertIsNotNone(manager.loadOrGet(chat.chatId))
 
 
 if __name__ == "__main__":

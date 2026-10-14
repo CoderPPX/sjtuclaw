@@ -1,70 +1,34 @@
-"""Gateway ask_user router.
-
-- /asks: list pending agent->user questions and collect the user's answer
-  (POST /asks/{id}/answer).
-
-The Gateway only displays asks and records the user's answer; the suspended
-runtime thread polls the file store and resumes once the answer lands (HTTP
-writes state; the blocked thread polls it — same transport as /approvals).
-"""
-
-from __future__ import annotations
-
+"""Answer native pending questions; there is no file polling transport."""
 from typing import Any
-
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-
-from agent.ask.AskManager import AskManager
-
+from agent.approval.InteractionBroker import InteractionBroker
+from gateway.InteractionResponses import interactionResponse
 
 class AnswerPayload(BaseModel):
     answer: str
 
 
-def createAskRouter(ask_manager: AskManager, interaction_broker=None) -> APIRouter:
+def createAskRouter(broker: InteractionBroker, repository: Any) -> APIRouter:
     router = APIRouter(prefix="/asks", tags=["asks"])
-
     @router.get("")
     async def listAsks() -> list[dict[str, Any]]:
-        result = [ask.toDict() for ask in ask_manager.listPending()]
-        if interaction_broker is not None:
-            for interaction in await interaction_broker.pending():
-                if interaction.kind == "ask_user":
-                    result.append({
-                        "ask_id": interaction.interaction_id,
-                        "session_id": interaction.run_id,
-                        "tool_call_id": interaction.tool_call_id,
-                        "question": interaction.payload.get("question", ""),
-                        "options": interaction.payload.get("options", []),
-                        "allow_chat": interaction.payload.get("allow_chat", True),
-                        "status": "pending",
-                    })
-        return result
-
+        return [interactionResponse(item) for item in await repository.listInteractions("ask_user") if item["status"] == "pending"]
     @router.get("/{ask_id}")
     async def getAsk(ask_id: str) -> dict[str, Any]:
-        ask = ask_manager.get(ask_id)
-        if ask is None:
-            raise HTTPException(status_code=404, detail="Ask not found")
-        return ask.toDict()
-
+        for item in await repository.listInteractions("ask_user"):
+            if item["interaction_id"] == ask_id:
+                return interactionResponse(item)
+        raise HTTPException(status_code=404, detail="Ask not found")
     @router.post("/{ask_id}/answer")
     async def answer(ask_id: str, payload: AnswerPayload) -> dict[str, Any]:
-        try:
-            ask = ask_manager.answer(ask_id, payload.answer)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-        if ask is None:
-            if interaction_broker is not None and await interaction_broker.resolve(
-                ask_id, payload.answer
-            ):
-                return {
-                    "ask_id": ask_id,
-                    "status": "answered",
-                    "answer": payload.answer,
-                }
-            raise HTTPException(status_code=404, detail="Ask not found")
-        return ask.toDict()
-
+        item = await broker.get(ask_id, "ask_user")
+        if item is None:
+            raise HTTPException(status_code=404, detail="Question is no longer pending")
+        value = payload.answer.strip()
+        if not value or (not item.payload.get("allow_chat", True) and value not in item.payload.get("options", [])):
+            raise HTTPException(status_code=400, detail="Invalid answer")
+        if not await broker.resolve(ask_id, value):
+            raise HTTPException(status_code=409, detail="Question already answered")
+        return {"ask_id": ask_id, "status": "answered", "answer": value}
     return router

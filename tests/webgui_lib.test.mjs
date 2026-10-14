@@ -5,23 +5,35 @@ import { readFile } from "node:fs/promises";
 import { katex as markdownItKatex } from "@mdit/plugin-katex";
 
 import {
+  approvalImageIds,
   contextId,
   ownerKey,
   ownerQuery,
   selectedContextForMode,
+  selectionAfterDelete,
   localDateTimeToIso,
 } from "../app/webgui/lib/context.js";
-import { ApiError, parseSSE } from "../app/webgui/lib/api.js";
+import { ApiError, errorMessage, parseSSE } from "../app/webgui/lib/api.js";
+import { clearPending, restorePending } from "../app/webgui/lib/runs.js";
 import { activateMathWithModule, clearMarkdownCaches, renderAssistantMarkdown, renderPreviewMarkdown } from "../app/webgui/lib/markdown.js";
 import { groupToolRuns, msgReducer } from "../app/webgui/lib/messages.js";
 import { COMPOSER_LIMITS, resizeComposerTextarea } from "../app/webgui/lib/composer.js";
 import { EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "../app/webgui/lib/models.js";
+import { DEFAULT_LOCALE, LOCALES, LOCALE_LABELS, currentLocale, normalizeLocale, setLocale, t, tOr } from "../app/webgui/lib/i18n.js";
 
 // KaTeX is now a lazily-loaded chunk (Phase 1). Unit tests run in Node where
 // the browser chunk URL cannot resolve, so activate the real plugin module
 // directly before any math assertions.
 test.before(() => {
   activateMathWithModule({ markdownItKatex });
+});
+
+test("approvalImageIds normalizes model-supplied attachment id lists", () => {
+  assert.deepEqual(approvalImageIds({ attachment_ids: [" a ", "b", "", 3] }), ["a", "b", "3"]);
+  assert.deepEqual(approvalImageIds({ attachment_ids: "not-an-array" }), []);
+  assert.deepEqual(approvalImageIds({}), []);
+  assert.deepEqual(approvalImageIds(null), []);
+  assert.deepEqual(approvalImageIds({ attachment_ids: ["1", "2", "3", "4", "5", "6"] }), ["1", "2", "3", "4"]);
 });
 
 test("context helpers keep Chat and Session namespaces separate", () => {
@@ -332,4 +344,88 @@ test("provider catalog validation catches invalid defaults and reasoning budgets
   catalog.providers.p.models.m.reasoning.budgets.high = 4096;
   catalog.default.model_name = "missing";
   assert.match(validateCatalogDraft(catalog), /available default/);
+});
+
+test("locale helper normalizes tags and falls back like the Python catalog", () => {
+  assert.deepEqual(LOCALES, ["en", "zh_CN", "zh_TW"]);
+  assert.equal(DEFAULT_LOCALE, "en");
+  assert.deepEqual(Object.keys(LOCALE_LABELS), LOCALES);
+  for (const [tag, expected] of [
+    ["zh-TW", "zh_TW"], ["zh-HK", "zh_TW"], ["zh-Hant", "zh_TW"],
+    ["zh", "zh_CN"], ["zh_CN", "zh_CN"], ["en-GB", "en"],
+    ["fr", "en"], ["", "en"], [undefined, "en"], [null, "en"], [42, "en"],
+  ]) {
+    assert.equal(normalizeLocale(tag), expected, String(tag));
+  }
+  assert.equal(setLocale("zh_TW"), "zh_TW");
+  assert.equal(currentLocale(), "zh_TW");
+  assert.equal(t("nav.newChat"), "新對話");
+  // An unknown key surfaces as itself rather than blanking the screen, and a
+  // placeholder is only substituted when the caller actually supplies it.
+  assert.equal(t("no.such.key"), "no.such.key");
+  assert.ok(t("tray.unavailable").includes("{backend}"));
+  assert.ok(t("tray.unavailable", { backend: "Fake" }).includes("Fake"));
+  assert.ok(!t("tray.unavailable", { backend: "Fake" }).includes("{backend}"));
+  // Config-supplied ids get a translation when the catalog carries one and keep
+  // the author's own label otherwise.
+  setLocale("zh_CN");
+  assert.equal(tOr("settings.accent.rose", "Rose"), "玫红");
+  assert.equal(tOr("settings.accent.chartreuse", "Chartreuse"), "Chartreuse");
+  assert.equal(setLocale("en"), "en");
+  assert.equal(t("nav.newChat"), "New chat");
+  assert.equal(tOr("settings.theme.dark", "Nocturne"), "Dark");
+});
+
+test("pending cards round-trip only for the request they belong to", () => {
+  const approval = { approval_id: "a1", tool_name: "shell" };
+  const ask = { ask_id: "q1", question: "which one?" };
+  const parked = { "chat:c1": { status: "approval", pendingApproval: approval } };
+
+  assert.deepEqual(clearPending(parked, "chat:c1", "approval", "a1")["chat:c1"],
+    { status: "streaming", pendingApproval: null });
+  // A decision about a request the run has already moved past must not hide the
+  // newer one, and an unknown owner changes nothing.
+  assert.equal(clearPending(parked, "chat:c1", "approval", "stale"), parked);
+  assert.equal(clearPending(parked, "chat:other", "approval", "a1"), parked);
+
+  // The run is still parked server-side, so a failed submit returns the card -
+  // with the status that kind of card parks in.
+  const cleared = clearPending(parked, "chat:c1", "approval", "a1");
+  assert.deepEqual(restorePending(cleared, "chat:c1", "approval", approval)["chat:c1"],
+    { status: "approval", pendingApproval: approval });
+  const asked = restorePending(cleared, "chat:c1", "ask", ask);
+  assert.equal(asked["chat:c1"].status, "ask");
+  assert.equal(asked["chat:c1"].pendingAsk, ask);
+  // ...unless a newer request took its place in the meantime.
+  assert.equal(restorePending(asked, "chat:c1", "approval", approval), asked);
+});
+
+test("deleting a context drops only the selection that still points at it", () => {
+  const selected = { chat: "c1", session: "s1" };
+  assert.deepEqual(selectionAfterDelete(selected, "chat", "c1"), { chat: "", session: "s1" });
+  // The user opened another chat while the DELETE was in flight: their choice
+  // survives, and the state object is not replaced at all.
+  const moved = { chat: "c2", session: "s1" };
+  assert.equal(selectionAfterDelete(moved, "chat", "c1"), moved);
+  assert.equal(selectionAfterDelete(null, "chat", "c1"), null);
+});
+
+test("clearing a conversation always names the owner it belongs to", async () => {
+  // Both context-switch wipes this session fixed were a view-level "set" landing
+  // on whichever owner the view had moved to by the time an await resolved. An
+  // empty set must say whose conversation it is clearing.
+  const source = await readFile(new URL("../app/webgui/app.jsx", import.meta.url), "utf8");
+  const offenders = source.match(/dispatchMsg\(\s*\{\s*type:\s*"set"/g) || [];
+  assert.deepEqual(offenders, [], "use dispatchOwnerMsg(ownerKey(mode, id), ...)");
+});
+
+test("errors show the server's sentence, never the transport noise", () => {
+  const rejected = new ApiError("A Chat with this title already exists",
+    { code: "http_409", status: 409 });
+  assert.equal(errorMessage(rejected, "Couldn't save."), "A Chat with this title already exists");
+  // fetch() rejects with "Failed to fetch" - true for the user, useless to them.
+  const offline = new ApiError("Failed to fetch", { code: "network_error", status: 0 });
+  assert.equal(errorMessage(offline, "Couldn't save."), "Couldn't save.");
+  assert.equal(errorMessage(new Error("boom"), "Couldn't save."), "Couldn't save.");
+  assert.equal(errorMessage(undefined, "Couldn't save."), "Couldn't save.");
 });

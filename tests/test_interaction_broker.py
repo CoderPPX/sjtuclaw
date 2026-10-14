@@ -21,7 +21,7 @@ from agent.approval.PermissionsConfig import (  # noqa: E402
     PermissionsConfig,
     Rule,
 )
-from agent.tools.ToolDefinition import (  # noqa: E402
+from agent.approval.Safety import (  # noqa: E402
     SAFETY_EXTERNAL_WRITE,
     SAFETY_READ_ONLY,
     SAFETY_WORKSPACE_WRITE,
@@ -71,7 +71,7 @@ class InteractionBrokerTest(unittest.IsolatedAsyncioTestCase):
         broker = InteractionBroker()
         interaction = await broker.create(
             "run-1", "approval", "call-1", {"tool_name": "write"}
-        )
+        , owner_type="chat", owner_id="chat-1")
         waiting = asyncio.create_task(broker.wait(interaction.interaction_id))
         await asyncio.sleep(0)
         self.assertTrue(
@@ -82,9 +82,9 @@ class InteractionBrokerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_run_cancels_all_pending_interactions(self) -> None:
         broker = InteractionBroker()
-        first = await broker.create("run-1", "approval", "call-1", {})
-        second = await broker.create("run-1", "ask_user", "call-2", {})
-        other = await broker.create("run-2", "approval", "call-3", {})
+        first = await broker.create("run-1", "approval", "call-1", {}, owner_type="chat", owner_id="chat-1")
+        second = await broker.create("run-1", "ask_user", "call-2", {}, owner_type="chat", owner_id="chat-1")
+        other = await broker.create("run-2", "approval", "call-3", {}, owner_type="chat", owner_id="chat-1")
         first_wait = asyncio.create_task(broker.wait(first.interaction_id))
         second_wait = asyncio.create_task(broker.wait(second.interaction_id))
         await asyncio.sleep(0)

@@ -24,7 +24,7 @@ if _PROJECT_ROOT not in sys.path:
 
 import uvicorn
 
-from app.runtime import buildRuntime, getSessionManager
+from app.runtime import buildRuntime, getSessionService
 from app.webserver.Server import createWebServerApp
 
 DEFAULT_HOST = "0.0.0.0"
@@ -43,10 +43,10 @@ def parseArgs(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = parseArgs(argv if argv is not None else sys.argv[1:])
 
-    # Build the shared Runtime once (PydanticAI runner + SessionManager + tools +
+    # Build the shared Runtime once (PydanticAI runner + ConversationService + tools +
     # skills + scheduler). The WebServer shares this with the Gateway routers.
     buildRuntime()
-    app = createWebServerApp(getSessionManager(), None, dev=args.dev)
+    app = createWebServerApp(getSessionService(), dev=args.dev)
 
     log_level = "info" if args.dev else "warning"
     print(f"SJTUClaw WebServer → http://localhost:{args.port}  (dev={args.dev})", file=sys.stderr)

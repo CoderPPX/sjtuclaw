@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 
@@ -21,6 +22,7 @@ class ShuiyuanClient:
     """Minimal Discourse API client using a User API Key."""
 
     def __init__(self, config: ShuiyuanConfig, timeout: float = 15.0) -> None:
+        self._config: ShuiyuanConfig = config
         self._site: str = config.site_url.rstrip("/")
         self._headers: dict[str, str] = {"User-Api-Key": config.api_key}
         if config.api_username:
@@ -36,6 +38,11 @@ class ShuiyuanClient:
         """Record the post a read call focused on, for later reply threading."""
         if topic_id > 0 and post_number > 0:
             self._reply_targets[topic_id] = post_number
+
+    @property
+    def site(self) -> str:
+        """Configured site origin, e.g. ``https://shuiyuan.sjtu.edu.cn``."""
+        return self._site
 
     def replyTarget(self, topic_id: int) -> int:
         """Return the recorded focus post_number for ``topic_id`` (0 if none)."""
@@ -142,6 +149,20 @@ class ShuiyuanClient:
     def getUser(self, username: str) -> dict:
         """Get a user's profile."""
         return self._get(f"/users/{username}.json")
+
+    @property
+    def avatarSize(self) -> int:
+        """Configured default avatar size (Discourse supports 8-1000)."""
+        return int(self._config.avatar_size)
+
+    def avatarUrl(self, avatar_template: str, size: int) -> str:
+        """Resolve a Discourse avatar_template into an absolute download URL.
+
+        Discourse serves avatars from the user JSON's ``avatar_template`` by
+        replacing its ``{size}`` placeholder; relative paths resolve against
+        the forum site, absolute (CDN) URLs pass through untouched.
+        """
+        return urljoin(self._site + "/", avatar_template.replace("{size}", str(size)))
 
     def listCategories(self) -> dict:
         """List forum categories."""
@@ -270,6 +291,35 @@ class ShuiyuanClient:
         if reply_to_post_number > 0:
             data["reply_to_post_number"] = reply_to_post_number
         return self._post("/posts.json", data=data)
+
+    def uploadImage(self, content: bytes, filename: str, mime_type: str) -> dict:
+        """Upload an image for composer use; returns the Discourse upload dict.
+
+        POST /uploads.json (multipart/form-data, ``type=composer``). The reply
+        and topic tools embed the returned ``short_url`` (``upload://…``) as
+        image markdown, which Discourse resolves server-side.
+        """
+        url = f"{self._site}/uploads.json"
+        try:
+            with compatibleProxyEnvironment():
+                resp = httpx.post(
+                    url,
+                    files={"file": (filename, content, mime_type or "application/octet-stream")},
+                    data={"type": "composer"},
+                    headers=self._headers,
+                    timeout=self._timeout,
+                )
+            if resp.status_code == 401:
+                raise ShuiyuanApiError("API key invalid or expired (401)")
+            if resp.status_code == 429:
+                raise ShuiyuanApiError("Rate limited (429) - try later")
+            resp.raise_for_status()
+            data = resp.json()
+        except httpx.HTTPError as e:
+            raise ShuiyuanApiError(f"Request failed: {e}") from e
+        if not isinstance(data, dict) or not data.get("short_url"):
+            raise ShuiyuanApiError("upload response missing short_url")
+        return data
 
     def _get(self, path: str, params: dict | None = None) -> dict:
         url = f"{self._site}{path}"

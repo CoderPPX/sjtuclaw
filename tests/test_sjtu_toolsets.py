@@ -146,7 +146,7 @@ class SjtuHotReloadTests(unittest.TestCase):
     def test_update_sjtu_clients_swaps_attributes(self) -> None:
         from agent.runtime.ConversationRunner import PydanticConversationRunner
         runner = PydanticConversationRunner(
-            session_manager=None, chat_manager=None, context_builder=None
+            repository=object(), context_builder=None
         )
         self.assertIsNone(runner._jcourse_client)
         fake = object()

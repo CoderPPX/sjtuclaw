@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,7 +21,6 @@ from agent.attachments.Attachment import SOURCE_FILE_COMMAND  # noqa: E402
 from agent.attachments.FileReader import FileReadError  # noqa: E402
 from agent.context.ContextBuilder import ContextBuilder  # noqa: E402
 from agent.context.RuntimeConfig import RuntimeConfig  # noqa: E402
-from agent.sessions.Session import Session  # noqa: E402
 from app.runtime.commands.CommandRegistry import CommandRegistry  # noqa: E402
 from app.runtime.commands.Completer import PathCompleter  # noqa: E402
 from app.runtime.commands.FileCommands import buildFileCommands  # noqa: E402
@@ -70,6 +70,65 @@ class AttachmentServicePersistenceTest(unittest.TestCase):
         a = self.idx.createAttachment("s1", b"x", "f.txt", "text/plain", "web_upload")
         self.idx.delete("s1", a.attachment_id)
         self.assertEqual(AttachmentIndex(self.store).list("s1"), [])
+
+
+class ConcurrentAttachmentWritersTest(unittest.TestCase):
+    """The desktop app and a second webserver share one attachments directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._orig = AS.ATTACHMENTS_ROOT
+        AS.ATTACHMENTS_ROOT = Path(self.tmp)
+        self.store = AttachmentStore()
+
+    def tearDown(self):
+        AS.ATTACHMENTS_ROOT = self._orig
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_each_writer_still_sees_the_others_uploads(self) -> None:
+        here = AttachmentIndex(self.store)
+        peer = AttachmentIndex(self.store)
+        mine = here.createAttachment("s1", b"one", "one.txt", "text/plain", "web_upload")
+        theirs = peer.createAttachment("s1", b"two", "two.txt", "text/plain", "web_upload")
+        # The peer wrote last; its snapshot must not have dropped our entry.
+        self.assertEqual(
+            sorted(a.filename for a in here.list("s1")), ["one.txt", "two.txt"])
+        self.assertEqual(
+            sorted(a.filename for a in AttachmentIndex(self.store).list("s1")),
+            ["one.txt", "two.txt"])
+        self.assertEqual(here.loadContent("s1", mine.attachment_id), b"one")
+        self.assertEqual(here.loadContent("s1", theirs.attachment_id), b"two")
+
+    def test_deleting_one_upload_leaves_the_peers_alone(self) -> None:
+        here = AttachmentIndex(self.store)
+        peer = AttachmentIndex(self.store)
+        mine = here.createAttachment("s1", b"one", "one.txt", "text/plain", "web_upload")
+        theirs = peer.createAttachment("s1", b"two", "two.txt", "text/plain", "web_upload")
+        here.delete("s1", mine.attachment_id)
+        remaining = AttachmentIndex(self.store).list("s1")
+        self.assertEqual([a.filename for a in remaining], ["two.txt"])
+        self.assertEqual(peer.loadContent("s1", theirs.attachment_id), b"two")
+
+    def test_parallel_uploads_all_land(self) -> None:
+        indexes = [AttachmentIndex(self.store) for _ in range(4)]
+        errors: list[BaseException] = []
+
+        def upload(worker: int, batch: int) -> None:
+            try:
+                for index in range(batch):
+                    indexes[worker % len(indexes)].createAttachment(
+                        "s1", b"x", f"w{worker}-{index}.txt", "text/plain", "web_upload")
+            except BaseException as error:  # noqa: BLE001 - surfaced below
+                errors.append(error)
+
+        threads = [threading.Thread(target=upload, args=(worker, 6))
+                   for worker in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(AttachmentIndex(self.store).list("s1")), 24)
 
 
 # ── LocalFileReader ──────────────────────────────────────────────────────────
@@ -194,155 +253,12 @@ class FileCompletionTest(unittest.TestCase):
 
 # ── ContextBuilder attachment injection ──────────────────────────────────────
 
-class ContextBuilderAttachmentTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self._orig = AS.ATTACHMENTS_ROOT
-        AS.ATTACHMENTS_ROOT = Path(self.tmp)
-        self.store = AttachmentStore()
-        self.idx = AttachmentIndex(self.store)
-        self.cb = ContextBuilder(RuntimeConfig())
-        self.cb.setAttachmentService(self.idx)
-        self.session = Session(workspace_path=self.tmp)
-
-    def tearDown(self):
-        AS.ATTACHMENTS_ROOT = self._orig
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def _presentations(self):
-        # Presentations start with "[Attachment id="; the always-on manifest
-        # starts with "[Attachments]" - keep them distinct.
-        return [m for m in self.cb.build(self.session) if (m.content or "").startswith("[Attachment id=")]
-
-    def test_small_text_inlined(self):
-        self.idx.createAttachment(self.session.sessionId, b"hello note", "n.txt", "text/plain", "web_upload")
-        self.cb.presentNewAttachments(self.session)
-        ps = self._presentations()
-        self.assertEqual(len(ps), 1)
-        self.assertIn("n.txt", ps[0].content)
-        self.assertIn("hello note", ps[0].content)  # inlined
-
-    def test_large_file_metadata_only(self):
-        self.idx.createAttachment(self.session.sessionId, b"x" * 20000, "big.txt", "text/plain", "web_upload")
-        self.cb.presentNewAttachments(self.session)
-        ps = self._presentations()
-        self.assertEqual(len(ps), 1)
-        self.assertIn("big.txt", ps[0].content)
-        self.assertNotIn("xxxxxxxxxx", ps[0].content)  # not inlined (over cap)
-        self.assertIn("read_attachment", ps[0].content)  # non-inlined -> hint surfaced
-
-    def test_presented_once_not_reinlined(self):
-        # An attachment is presented exactly once; a second call must not append
-        # another presentation (so compaction, not re-inlining, bounds context).
-        self.idx.createAttachment(self.session.sessionId, b"hi", "n.txt", "text/plain", "web_upload")
-        self.cb.presentNewAttachments(self.session)
-        self.cb.presentNewAttachments(self.session)
-        ps = [m for m in self.session.conversation.getMessages() if (m.content or "").startswith("[Attachment id=")]
-        self.assertEqual(len(ps), 1)
-
-    def test_no_attachments_no_presentation(self):
-        self.assertEqual(self._presentations(), [])
-
-    def test_manifest_always_present_and_lists_ids(self):
-        # The ephemeral [Attachments] manifest is injected every build (even
-        # before/without once-only presentation) so the model always knows the
-        # attachment ids and how to read them.
-        a = self.idx.createAttachment(self.session.sessionId, b"hi", "n.txt", "text/plain", "web_upload")
-        msgs = self.cb.build(self.session)
-        manifest = [m for m in msgs if (m.content or "").startswith("[Attachments]")]
-        self.assertEqual(len(manifest), 1)
-        self.assertIn(a.attachment_id, manifest[0].content)
-        self.assertIn("read_attachment", manifest[0].content)
-
-    def test_manifest_absent_when_no_attachments(self):
-        msgs = self.cb.build(self.session)
-        self.assertFalse(any((m.content or "").startswith("[Attachments]") for m in msgs))
-
-    def test_presentation_precedes_user_message(self):
-        # presentNewAttachments is called before the user message is appended
-        # (AgentRuntime._prepare), so the presentation precedes the question.
-        self.idx.createAttachment(self.session.sessionId, b"hi", "n.txt", "text/plain", "web_upload")
-        self.cb.presentNewAttachments(self.session)
-        self.session.conversation.appendUser("summarize n.txt")
-        contents = [m.content or "" for m in self.cb.build(self.session)]
-        pidx = next(i for i, c in enumerate(contents) if c.startswith("[Attachment id="))
-        uidx = next(i for i, c in enumerate(contents) if c == "summarize n.txt")
-        self.assertLess(pidx, uidx)
 
 
-class ReadAttachmentToolTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self._orig = AS.ATTACHMENTS_ROOT
-        AS.ATTACHMENTS_ROOT = Path(self.tmp)
-        from agent.tools.WorkspaceTools import ReadAttachmentTool
-        from agent.tools.ToolCall import ToolCall
-        self.ToolCall = ToolCall
-        self.idx = AttachmentIndex(AttachmentStore())
-        self.tool = ReadAttachmentTool(self.idx)
-        self.sid = "s1"
-
-    def tearDown(self):
-        AS.ATTACHMENTS_ROOT = self._orig
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def _call(self, aid):
-        tc = self.ToolCall(tool_call_id="x", tool_name="read_attachment",
-                           arguments={"attachment_id": aid}, session_id=self.sid)
-        return self.tool.execute(tc)
-
-    def test_text_attachment_decoded(self):
-        a = self.idx.createAttachment(self.sid, b"hello", "n.txt", "text/plain", "web_upload")
-        r = self._call(a.attachment_id)
-        self.assertIn("hello", r.result)
-        self.assertFalse(r.isError)
-
-    def test_binary_attachment_summary(self):
-        a = self.idx.createAttachment(self.sid, b"\x00\x01\x02", "b.bin", "application/octet-stream", "web_upload")
-        r = self._call(a.attachment_id)
-        self.assertIn("binary", r.result)
-
-    def test_not_found(self):
-        r = self._call("nope")
-        self.assertTrue(r.isError)
 
 
-class ApprovalSafetyLevelTest(unittest.TestCase):
-    def test_approval_driven_by_safety_level(self):
-        from agent.approval.ApprovalManager import ApprovalManager
-        from agent.tools.ToolDefinition import (
-            SAFETY_EXTERNAL_WRITE,
-            SAFETY_READ_ONLY,
-            SAFETY_WORKSPACE_WRITE,
-            SAFETY_SHELL,
-        )
-        am = ApprovalManager()
-        self.assertFalse(am.requiresApproval(SAFETY_READ_ONLY))
-        self.assertTrue(am.requiresApproval(SAFETY_WORKSPACE_WRITE))
-        self.assertTrue(am.requiresApproval(SAFETY_EXTERNAL_WRITE))
-        self.assertTrue(am.requiresApproval(SAFETY_SHELL))
 
 
-class SessionDeleteCascadeTest(unittest.TestCase):
-    def test_delete_calls_cleaners(self):
-        from agent.sessions.SessionManager import SessionManager
-
-        class FakeCleaner:
-            def __init__(self):
-                self.deleted = []
-
-            def deleteForSession(self, sid):
-                self.deleted.append(sid)
-
-        sm = SessionManager()
-        c1, c2 = FakeCleaner(), FakeCleaner()
-        sm.registerSessionCleaner(c1)
-        sm.registerSessionCleaner(c2)
-        tmp = tempfile.mkdtemp()
-        sess = sm.new(tmp, "T")
-        sm.delete(sess.sessionId)
-        self.assertEqual(c1.deleted, [sess.sessionId])
-        self.assertEqual(c2.deleted, [sess.sessionId])
 
 
 class AttachmentIndexDeleteSessionTest(unittest.TestCase):

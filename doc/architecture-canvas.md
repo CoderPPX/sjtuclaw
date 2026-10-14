@@ -59,7 +59,7 @@ empty or `YOUR_`-prefixed tokens.
 
 ## CanvasTools
 
-Eight `Tool` subclasses (mirror `ShuiyuanTools`):
+Eight `Tool` subclasses:
 
 | Tool | safety | params | action |
 |---|---|---|---|

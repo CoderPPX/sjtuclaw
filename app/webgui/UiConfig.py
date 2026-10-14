@@ -10,7 +10,7 @@ Each file::
 
     {"default_theme": "<id>", "themes": [{id,name,tone,desc,swatches}, ...],
      "default_accent": "green", "accents": [{id,name,color,desc}, ...],
-     "revision": 0}
+     "default_locale": "en", "revision": 0}
 
 Actual theme colors stay in ``app/webgui/app.css`` (``[data-theme="light"]``
 and ``[data-theme="dark"]`` blocks); accent tokens are selected independently
@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.persistence import atomicWriteJson, jsonFileLock
+from app.i18n.Locale import DEFAULT_LOCALE, LOCALES, normalizeLocale
 
 CONFIG_DIR: Path = Path("config")
 VALID_ENTRIES: tuple[str, ...] = ("webgui", "webserver")
@@ -64,6 +65,7 @@ class UiConfig:
     themes: list[UiTheme]
     default_accent: str
     accents: list[UiAccent]
+    default_locale: str = DEFAULT_LOCALE
     revision: int = 0
 
 
@@ -104,6 +106,7 @@ def defaultUiConfig() -> UiConfig:
         themes=_defaultThemes(),
         default_accent="green",
         accents=_defaultAccents(),
+        default_locale=DEFAULT_LOCALE,
         revision=0,
     )
 
@@ -137,6 +140,7 @@ def saveUiPreferences(
     *,
     default_theme: str | None = None,
     default_accent: str | None = None,
+    default_locale: str | None = None,
     expected_revision: int | None = None,
 ) -> UiConfig:
     """Persist one or both UI preferences into the entry's config file.
@@ -160,12 +164,16 @@ def saveUiPreferences(
             raise UiConfigError(f"Invalid theme for {entry}: {default_theme!r}")
         if default_accent is not None and default_accent not in {a.id for a in current.accents}:
             raise UiConfigError(f"Invalid accent for {entry}: {default_accent!r}")
+        if default_locale is not None and default_locale not in LOCALES:
+            raise UiConfigError(f"Invalid locale for {entry}: {default_locale!r}")
 
         data = asdict(current)
         if default_theme is not None:
             data["default_theme"] = default_theme
         if default_accent is not None:
             data["default_accent"] = default_accent
+        if default_locale is not None:
+            data["default_locale"] = default_locale
         data["revision"] = current.revision + 1
         atomicWriteJson(path, data)
     return loadUiConfig(entry)
@@ -238,6 +246,7 @@ def loadUiConfig(entry: str) -> UiConfig:
     default_accent = raw.get("default_accent", accents[0].id)
     if not isinstance(default_accent, str) or default_accent not in {a.id for a in accents}:
         return defaultUiConfig()
+    default_locale = normalizeLocale(raw.get("default_locale", DEFAULT_LOCALE))
     raw_revision = raw.get("revision", 0)
     revision = raw_revision if isinstance(raw_revision, int) and raw_revision >= 0 else 0
     return UiConfig(
@@ -245,5 +254,6 @@ def loadUiConfig(entry: str) -> UiConfig:
         themes=themes,
         default_accent=default_accent,
         accents=accents,
+        default_locale=default_locale,
         revision=revision,
     )

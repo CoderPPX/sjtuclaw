@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, HTTPException, UploadFile, File, Query
 from fastapi.responses import FileResponse
 
@@ -43,7 +45,10 @@ def createAttachmentRouter(
         content = await file.read()
         # Unified funnel: web/paste/drag all become an Attachment via createAttachment.
         try:
-            att = attachment_index.createAttachment(
+            # Writing bytes plus a locked index read-modify-write is real disk
+            # work; the backend has one event loop shared by every stream.
+            att = await asyncio.to_thread(
+                attachment_index.createAttachment,
                 session_id=owner_id,
                 content=content,
                 filename=file.filename,
@@ -61,10 +66,8 @@ def createAttachmentRouter(
         chat_id: str | None = Query(None),
     ) -> list[AttachmentResponse]:
         owner_id, owner_kind = resolveOwnerId(session_id, chat_id)
-        return [
-            _toResponse(attachment, owner_id, owner_kind)
-            for attachment in attachment_index.list(owner_id)
-        ]
+        attachments = await asyncio.to_thread(attachment_index.list, owner_id)
+        return [_toResponse(attachment, owner_id, owner_kind) for attachment in attachments]
 
     @router.get("/{attachment_id}")
     async def getAttachment(
@@ -74,10 +77,10 @@ def createAttachmentRouter(
         inline: bool = Query(False, description="Render supported files in the browser instead of downloading."),
     ) -> FileResponse:
         owner_id, _ = resolveOwnerId(session_id, chat_id)
-        att = attachment_index.get(owner_id, attachment_id)
+        att = await asyncio.to_thread(attachment_index.get, owner_id, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="Attachment not found")
-        path = attachment_store.getPath(owner_id, attachment_id)
+        path = await asyncio.to_thread(attachment_store.getPath, owner_id, attachment_id)
         if path is None:
             raise HTTPException(status_code=404, detail="Attachment file not found")
         return FileResponse(
@@ -94,11 +97,11 @@ def createAttachmentRouter(
         attachment_id: str = "",
     ) -> dict[str, bool]:
         owner_id, _ = resolveOwnerId(session_id, chat_id)
-        att = attachment_index.get(owner_id, attachment_id)
+        att = await asyncio.to_thread(attachment_index.get, owner_id, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="Attachment not found")
         try:
-            attachment_index.delete(owner_id, attachment_id)
+            await asyncio.to_thread(attachment_index.delete, owner_id, attachment_id)
         except AttachmentStoreError as e:
             raise HTTPException(status_code=500, detail=str(e))
         return {"ok": True}

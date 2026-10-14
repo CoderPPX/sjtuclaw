@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from dataclasses import dataclass, field
 import asyncio
 from collections.abc import AsyncIterator
@@ -144,7 +145,7 @@ class RunRegistry:
         lease: RunLease | None = None
         try:
             if workspace_path:
-                workspace_key = str(workspace_path)
+                workspace_key = str(Path(workspace_path).expanduser().resolve())
                 workspace_lock = await self._lockFor(
                     self._workspace_locks, workspace_key
                 )

@@ -19,6 +19,8 @@ class PendingInteraction:
     interaction_id: str
     run_id: str
     kind: str
+    owner_type: str
+    owner_id: str
     tool_call_id: str
     payload: dict[str, Any]
     future: asyncio.Future[Any]
@@ -37,6 +39,7 @@ class InteractionBroker:
         kind: str,
         tool_call_id: str,
         payload: dict[str, Any],
+        *, owner_type: str, owner_id: str,
     ) -> PendingInteraction:
         if kind not in {"approval", "ask_user"}:
             raise ValueError(f"Unsupported interaction kind: {kind}")
@@ -45,6 +48,8 @@ class InteractionBroker:
             interaction_id=str(uuid.uuid4()),
             run_id=run_id,
             kind=kind,
+            owner_type=owner_type,
+            owner_id=owner_id,
             tool_call_id=tool_call_id,
             payload=dict(payload),
             future=loop.create_future(),
@@ -69,15 +74,6 @@ class InteractionBroker:
             interaction.future.set_result(value)
             return True
         return False
-
-    def resolveFromThread(self, interaction_id: str, value: Any) -> bool:
-        """Resolve a Future from a CLI/GUI thread without creating a new loop."""
-        interaction = self._pending.get(interaction_id)
-        if interaction is None or interaction.future.done():
-            return False
-        loop = interaction.future.get_loop()
-        loop.call_soon_threadsafe(interaction.future.set_result, value)
-        return True
 
     async def reject(self, interaction_id: str, error: BaseException) -> bool:
         interaction = await self._get(interaction_id, required=False)
@@ -105,6 +101,12 @@ class InteractionBroker:
         if run_id is None:
             return values
         return [item for item in values if item.run_id == run_id]
+
+    async def get(self, interaction_id: str, kind: str) -> PendingInteraction | None:
+        interaction = await self._get(interaction_id, required=False)
+        if interaction is None or interaction.kind != kind or interaction.future.done():
+            return None
+        return interaction
 
     async def _get(
         self,

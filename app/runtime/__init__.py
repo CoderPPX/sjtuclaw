@@ -1,7 +1,6 @@
 """Runtime bridge - singleton runtime accessible from all entry points.
 
-Owns the process-wide singletons (PydanticAI runner, managers, stores) and the
-tool registry. Entry points call buildRuntime() once and then use the getters.
+Owns the process-wide singletons (PydanticAI runner, repository, services) and optional integrations. Entry points call buildRuntime() once and then use the getters.
 """
 
 from __future__ import annotations
@@ -18,8 +17,7 @@ from agent.providers.ModelLoader import loadModelCatalog
 from agent.providers.ModelCatalog import ModelCatalog
 from agent.providers.PydanticCatalogClient import PydanticCatalogClient
 from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
-from agent.sessions.SessionManager import SessionManager
-from agent.chats.ChatManager import ChatManager
+from agent.conversations.ConversationService import ConversationService
 from agent.context.ContextBuilder import ContextBuilder
 from agent.context.RuntimeConfig import RuntimeConfig
 from agent.context.TokenEstimator import TokenEstimator
@@ -39,27 +37,24 @@ from agent.integrations.sjtu.JwxtClient import JwxtClient
 from agent.integrations.sjtu.IcourseClient import IcourseClient
 from agent.integrations.sjtu.MysjtuBridge import MysjtuBridge
 from agent.integrations.search import loadSearchConfig, createSearchProvider
+from agent.integrations.comfyui import loadComfyUIConfig
+from agent.integrations.comfyui.ComfyUIClient import ComfyUIClient
 from agent.integrations.IntegrationRegistry import IntegrationManifest, IntegrationRegistry
 from agent.skills.SkillRegistry import SkillRegistry
 from agent.workspace.WorkspaceManager import WorkspaceManager
-from agent.approval.ApprovalManager import ApprovalManager
-from agent.ask.AskManager import AskManager
+from agent.approval.PermissionRules import PermissionRules
 from agent.approval.PermissionsConfig import loadPermissionsConfig
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.DownloadRegistry import DownloadRegistry
 from gateway.LocalFileReader import LocalFileReader
-from app.runtime.commands import CommandRegistry, PathCompleter, buildSessionCommands
+from app.runtime.commands import CommandRegistry, PathCompleter
 from app.runtime.commands.MemoryCommands import buildMemoryCommands
 from app.runtime.commands.TaskCommands import buildTaskCommands
 from app.runtime.commands.CompactCommands import buildCompactCommands
 from app.runtime.commands.SkillCommands import buildSkillCommands
-from app.runtime.commands.ExitCommands import buildExitCommand
 from app.runtime.commands.FileCommands import buildFileCommands
 from app.runtime.commands.ApprovalCommands import buildApprovalCommands
-try:
-    from agent.runtime.ConversationRunner import PydanticConversationRunner
-except ImportError:  # legacy test environments may not have the new extra yet
-    PydanticConversationRunner = None  # type: ignore[assignment,misc]
+from agent.runtime.ConversationRunner import PydanticConversationRunner
 from agent.runtime.RunRegistry import RunRegistry
 from agent.conversations.ConversationRepository import ConversationRepository
 from agent.approval.InteractionBroker import InteractionBroker
@@ -70,12 +65,11 @@ from agent.workflows.ShuiyuanDeepSearchWorkflow import ShuiyuanDeepSearchWorkflo
 from agent.workflows.WorkflowConfig import loadWorkflowConfig
 from agent.workflows.RunStore import RunStore
 from agent.integrations.mcp.PydanticMCP import buildPydanticMcpToolsets
-from agent.skills.SkillUsageTracker import SkillUsageTracker
 
 
 # ── Global singletons ──────────────────────────────────────────────────────
-_session_manager: SessionManager | None = None
-_chat_manager: ChatManager | None = None
+_session_manager: ConversationService | None = None
+_chat_manager: ConversationService | None = None
 _memory_store: MemoryStore | None = None
 _skill_registry: SkillRegistry | None = None
 _workspace_manager: WorkspaceManager | None = None
@@ -84,7 +78,7 @@ _attachment_store: AttachmentStore | None = None
 _attachment_index: AttachmentIndex | None = None
 _download_registry: DownloadRegistry | None = None
 _preview_service: DocumentPreviewService | None = None
-_approval_manager: ApprovalManager | None = None
+_permission_rules: PermissionRules | None = None
 _scheduler_manager: SchedulerManager | None = None
 _context_builder: ContextBuilder | None = None
 _runtime_config: RuntimeConfig | None = None
@@ -94,7 +88,6 @@ _model_catalog: ModelCatalog | None = None
 _integration_registry: IntegrationRegistry | None = None
 _workflow_registry: WorkflowRegistry | None = None
 _workflow_run_store: RunStore | None = None
-_ask_manager: AskManager | None = None
 _interaction_broker: InteractionBroker | None = None
 _pydantic_runner: PydanticConversationRunner | None = None
 _sjtu_config: SjtuConfig | None = None
@@ -103,10 +96,9 @@ _jwxt_client: Any | None = None
 _icourse_client: Any | None = None
 _mysjtu_browser: Any | None = None
 _conversation_repository: ConversationRepository | None = None
-_usage_tracker: SkillUsageTracker | None = None
 
 
-def buildRuntime(interactive: bool = False) -> None:
+def buildRuntime() -> None:
     """Initialize the Runtime with HTTPX-compatible proxy settings."""
     import os
     worker_count = os.environ.get("WEB_CONCURRENCY", "1")
@@ -119,23 +111,17 @@ def buildRuntime(interactive: bool = False) -> None:
     except ValueError as error:
         raise RuntimeError("WEB_CONCURRENCY must be an integer") from error
     with compatibleProxyEnvironment():
-        _buildRuntime(interactive)
+        _buildRuntime()
 
 
-def _buildRuntime(interactive: bool = False) -> None:
-    """Initialize all runtime components once.
-
-    interactive=True puts the ApprovalManager into CLI mode: write/shell tools
-    and autonomous skill use prompt via input() inline (README §8.6). The
-    default (False) is web/Gateway mode, where approvals block on the
-    /approvals API (README §8.5).
-    """
+def _buildRuntime() -> None:
+    """Initialize the single native backend and optional integrations once."""
     global _session_manager, _chat_manager, _memory_store, _skill_registry
     global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry, _preview_service
-    global _approval_manager, _scheduler_manager, _ask_manager
+    global _permission_rules, _scheduler_manager
     global _interaction_broker, _pydantic_runner, _conversation_repository
     global _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
-    global _integration_registry, _workflow_registry, _workflow_run_store, _usage_tracker
+    global _integration_registry, _workflow_registry, _workflow_run_store
     global _sjtu_config, _jcourse_client, _jwxt_client, _icourse_client, _mysjtu_browser
 
     if _pydantic_runner is not None:
@@ -170,14 +156,7 @@ def _buildRuntime(interactive: bool = False) -> None:
     )
     _download_registry = DownloadRegistry()
     _permissions_config = loadPermissionsConfig()
-    _approval_manager = ApprovalManager(permissions_config=_permissions_config)
-    # interactive=True (CLI): approvals prompt inline via input().
-    # interactive=False (web/Gateway): approvals block on the /approvals API.
-    _approval_manager.interactive = interactive
-    _ask_manager = AskManager()
-    # Same interactive flag: CLI prompts the question inline via input();
-    # web/Gateway leaves the ask pending and blocks on the /asks API.
-    _ask_manager.interactive = interactive
+    _permission_rules = PermissionRules(_permissions_config)
 
     _integration_registry = IntegrationRegistry()
     _workflow_registry = WorkflowRegistry()
@@ -282,6 +261,29 @@ def _buildRuntime(interactive: bool = False) -> None:
         register_tools=_registerSearch,
     ))
 
+    # ComfyUI image generation - enabled when config/comfyui.json binds at
+    # least one workflow template (API-format JSON + binding manifest).
+    # Client construction never touches the network; connections happen per
+    # generate_image call.
+    _comfyui_config = loadComfyUIConfig()
+    _comfyui_client = (
+        ComfyUIClient(_comfyui_config) if _comfyui_config is not None else None
+    )
+
+    def _registerComfyui(_toolsets: Any) -> str:
+        assert _comfyui_client is not None
+        return (
+            f"comfyui ready ({len(_comfyui_config.templates)} template(s): "
+            f"{sorted(_comfyui_config.templates)})"
+        )
+
+    _integration_registry.register(IntegrationManifest(
+        name="comfyui",
+        capabilities=frozenset({"comfyui.generate"}),
+        enabled=lambda: _comfyui_client is not None,
+        register_tools=_registerComfyui,
+    ))
+
     activation = _integration_registry.activateAll(None)
     if _shuiyuan_client is None:
         print("[runtime] Shuiyuan API key not configured; run 'python -m app.shuiyuan' to set up.")
@@ -300,43 +302,48 @@ def _buildRuntime(interactive: bool = False) -> None:
             "[runtime] web_search not configured; set 'api_key' in config/search.json",
             file=sys.stderr,
         )
+    if _comfyui_client is None:
+        print(
+            "[runtime] comfyui not configured; add templates to config/comfyui.json "
+            "(see config/comfyui.example.json)",
+            file=sys.stderr,
+        )
     for _name, _message in activation.items():
         if _message:
             print(f"[runtime] {_message}", file=sys.stderr)
 
     _conversation_repository = ConversationRepository()
     _conversation_repository.initializeSync()
-    _conversation_repository.abandonRunningSync()
+    # Crash recovery only: a run older than the longest a turn may take cannot
+    # belong to any live process, including a second one on this data directory.
+    _runTimeout = _runtime_config.agentRunTimeoutSeconds
+    _conversation_repository.abandonRunningSync(
+        olderThanSeconds=(_runTimeout if _runTimeout > 0 else 86400) + 300,
+    )
     _conversation_repository.migrateLegacyTreeSync(
         Path("data/sessions"),
         Path("data/chats"),
     )
 
-    _session_manager = SessionManager(
+    _session_manager = ConversationService(
+        _conversation_repository, "session",
         model_selection_factory=lambda: _model_catalog.defaultSelection,
-        repository=_conversation_repository,
     )
-    _chat_manager = ChatManager(
+    _chat_manager = ConversationService(
+        _conversation_repository, "chat",
         model_selection_factory=lambda: _model_catalog.defaultSelection,
-        repository=_conversation_repository,
     )
     _memory_store = MemoryStore()
 
-    if PydanticConversationRunner is None:
-        raise RuntimeError(
-            "pydantic-ai-slim is required to build the PydanticAI backend"
-        )
     _interaction_broker = InteractionBroker()
     _pydantic_runner = PydanticConversationRunner(
-        session_manager=_session_manager,
-        chat_manager=_chat_manager,
         context_builder=cb,
         model_catalog=_model_catalog,
         run_registry=RunRegistry(rc.maxConcurrentRuns),
         permission_policy=PermissionPolicy(
             _permissions_config,
-            session_allow=_approval_manager.sessionAllowRules,
-            session_deny=_approval_manager.sessionDenyRules,
+            session_allow=_permission_rules.session_allow,
+            session_deny=_permission_rules.session_deny,
         ),
         interaction_broker=_interaction_broker,
         repository=_conversation_repository,
@@ -357,31 +364,25 @@ def _buildRuntime(interactive: bool = False) -> None:
         icourse_client=_icourse_client,
         mysjtu_browser=_mysjtu_browser,
         web_search_client=_web_search_client,
+        comfyui_client=_comfyui_client,
         runtime_config=rc,
+        compaction_manager=cm,
     )
-
-    _usage_tracker = SkillUsageTracker()
 
     _scheduler_manager = SchedulerManager(
-        None,
+        _pydantic_runner,
         _session_manager,
         chat_manager=_chat_manager,
-        conversation_runner=_pydantic_runner,
     )
-    _scheduler_manager.start()
     # Cascade session-scoped data on session delete (attachments, shells,
     # approvals, skill-usage, scheduler tasks) - README §2.5 lifecycle.
-    _session_manager.registerSessionCleaner(_attachment_index)
-    _session_manager.registerSessionCleaner(_shell_manager)
-    _session_manager.registerSessionCleaner(_approval_manager)
-    _session_manager.registerSessionCleaner(_ask_manager)
-    _session_manager.registerSessionCleaner(_usage_tracker)
-    _session_manager.registerSessionCleaner(_scheduler_manager)
+    _session_manager.registerCleaner(_attachment_index)
+    _session_manager.registerCleaner(_shell_manager)
+    _session_manager.registerCleaner(_scheduler_manager)
     # Chat has no workspace, shell, or skill state. Attachments, approvals, and
     # Chat-owned scheduled tasks are the owner-scoped stores it can create.
-    _chat_manager.registerChatCleaner(_attachment_index)
-    _chat_manager.registerChatCleaner(_approval_manager)
-    _chat_manager.registerChatCleaner(_scheduler_manager)
+    _chat_manager.registerCleaner(_attachment_index)
+    _chat_manager.registerCleaner(_scheduler_manager)
 
     # Slash Command framework (Runtime-owned). PathCompleter is backed by the
     # Gateway's LocalDirectoryLister (server-side FS access only). Commands are
@@ -393,42 +394,34 @@ def _buildRuntime(interactive: bool = False) -> None:
     import os
     home_dir = os.path.expanduser("~")
     cwd = os.getcwd()
-    path_completer = PathCompleter(LocalDirectoryLister(), home_dir, cwd)  # dirs-only for --workspace
     file_path_completer = PathCompleter(LocalDirectoryLister(), home_dir, cwd, dirs_only=False)  # files for /file
     file_reader = LocalFileReader()
     # Let ContextBuilder list + inline the session's attachments (AttachmentService).
     cb.setAttachmentService(_attachment_index)
     _command_registry = CommandRegistry()
-    from app.runtime.commands.Completer import SessionNameCompleter
-    session_completer = SessionNameCompleter(_session_manager)
-    _command_registry.registerAll(buildSessionCommands(path_completer, session_completer))
     _command_registry.registerAll(buildMemoryCommands(_memory_store))
     _command_registry.registerAll(buildTaskCommands(_scheduler_manager))
     _command_registry.registerAll(buildCompactCommands(
-        _session_manager,
-        cm,
-        chat_manager=_chat_manager,
         conversation_runner=_pydantic_runner,
+        scheduler_manager=_scheduler_manager,
     ))
-    _command_registry.registerAll(buildSkillCommands(_skill_registry, _usage_tracker))
-    _command_registry.registerAll(buildExitCommand())
+    _command_registry.registerAll(buildSkillCommands(_skill_registry, _conversation_repository))
     _command_registry.registerAll(buildFileCommands(file_reader, _attachment_index, file_path_completer))
     _command_registry.registerAll(buildApprovalCommands())
 
     # Commands that have UI alternatives in the WebGUI — disabled from the
     # slash-command popup (still dispatchable via the Gateway API).
-    _HIDDEN_COMMANDS = {"approval", "session new", "session rename", "session delete",
-                         "session switch", "session list"}
+    _HIDDEN_COMMANDS = {"approval"}
     for cmd in _command_registry._commands:
         if cmd.name in _HIDDEN_COMMANDS:
             cmd.hidden = True
 
 
-def getSessionManager() -> SessionManager:
+def getSessionService() -> ConversationService:
     assert _session_manager is not None
     return _session_manager
 
-def getChatManager() -> ChatManager:
+def getChatService() -> ConversationService:
     assert _chat_manager is not None
     return _chat_manager
 
@@ -464,13 +457,9 @@ def getPreviewService() -> DocumentPreviewService:
     assert _preview_service is not None
     return _preview_service
 
-def getApprovalManager() -> ApprovalManager:
-    assert _approval_manager is not None
-    return _approval_manager
-
-def getAskManager() -> AskManager:
-    assert _ask_manager is not None
-    return _ask_manager
+def getPermissionRules() -> PermissionRules:
+    assert _permission_rules is not None
+    return _permission_rules
 
 def getInteractionBroker() -> InteractionBroker:
     assert _interaction_broker is not None
@@ -547,6 +536,24 @@ def getSjtuLoginOpener() -> Any:
     """Return the registered opener, or None (webserver-only mode)."""
     return _sjtu_login_opener
 
+#: The desktop shell registers this so a language chosen in the web Settings
+#: can rebuild its native tray menu; a plain browser session has none.
+_locale_listener: Any = None
+
+def setLocaleListener(callback: Any) -> None:
+    """Register the desktop locale-change listener (late-bound, desktop only)."""
+    global _locale_listener
+    _locale_listener = callback
+
+def notifyLocaleChanged() -> None:
+    """Tell the desktop shell its persisted locale changed. Never raises."""
+    if _locale_listener is None:
+        return
+    try:
+        _locale_listener()
+    except Exception:
+        pass
+
 def reloadSjtu() -> str:
     """Re-read config/sjtu.json and swap the SJTU integration clients live.
 
@@ -619,17 +626,12 @@ def getRuntimeConfig() -> RuntimeConfig:
     return _runtime_config
 
 
-def buildGatewayApp(session_manager: SessionManager, agent_runtime=None):
-    """Build the Gateway FastAPI app wired with all Runtime singletons.
-
-    Single source of dependency-wiring for both entry points (webserver,
-    desktop). ``agent_runtime`` is retained only as a compatibility argument;
-    chat execution is owned by the PydanticAI runner.
-    """
+def buildGatewayApp(session_manager: ConversationService):
+    """Wire the same repository/runner into browser and desktop entry points."""
     from gateway.GatewayServer import createGatewayApp
     from app.runtime.commands.IntentExecutor import IntentExecutor
     return createGatewayApp(
-        session_manager, agent_runtime,
+        session_manager,
         getAttachmentStore(), getAttachmentIndex(),
         context_builder=getContextBuilder(),
         runtime_config=getRuntimeConfig(),
@@ -640,14 +642,13 @@ def buildGatewayApp(session_manager: SessionManager, agent_runtime=None):
         sjtu_login_opener=getSjtuLoginOpener,
         workspace_manager=getWorkspaceManager(),
         download_registry=getDownloadRegistry(),
-        approval_manager=getApprovalManager(),
-        ask_manager=getAskManager(),
+        permission_rules=getPermissionRules(),
         command_registry=getCommandRegistry(),
-        intent_executor=IntentExecutor(session_manager, getChatManager(), approval_manager=getApprovalManager()),
+        intent_executor=IntentExecutor(session_manager, getChatService(), permission_rules=getPermissionRules()),
         scheduler_manager=getSchedulerManager(),
         preview_service=getPreviewService(),
         skill_registry=getSkillRegistry(),
-        chat_manager=getChatManager(),
+        chat_manager=getChatService(),
         workflow_registry=getWorkflowRegistry(),
         workflow_run_store=getWorkflowRunStore(),
         pydantic_runner=getPydanticRunner(),

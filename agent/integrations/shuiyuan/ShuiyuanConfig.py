@@ -19,6 +19,7 @@ class ShuiyuanConfig:
     api_key: str = ""
     api_username: str = ""
     client_id: str = ""
+    avatar_size: int = 240
 
     @property
     def hasApiKey(self) -> bool:
@@ -35,11 +36,16 @@ def loadShuiyuanConfig() -> ShuiyuanConfig:
         return ShuiyuanConfig()
     if not isinstance(raw, dict):
         return ShuiyuanConfig()
+    try:
+        avatar_size = int(raw.get("avatar_size", 240))
+    except (TypeError, ValueError):
+        avatar_size = 240
     return ShuiyuanConfig(
         site_url=str(raw.get("site_url", "https://shuiyuan.sjtu.edu.cn")),
         api_key=str(raw.get("api_key", "")),
         api_username=str(raw.get("api_username", "")),
         client_id=str(raw.get("client_id", "")),
+        avatar_size=avatar_size,
     )
 
 
@@ -51,6 +57,7 @@ def saveShuiyuanConfig(config: ShuiyuanConfig) -> None:
             "api_key": config.api_key,
             "api_username": config.api_username,
             "client_id": config.client_id,
+            "avatar_size": config.avatar_size,
         }, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )

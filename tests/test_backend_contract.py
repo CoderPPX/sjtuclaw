@@ -7,6 +7,7 @@ continue to provide.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 import sys
@@ -20,16 +21,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from agent.chats.ChatManager import ChatManager  # noqa: E402
-from agent.chats.ChatStore import ChatStore  # noqa: E402
-from agent.runtime.Messages import (  # noqa: E402
-    AssistantMessage,
-    ToolCallMessage,
-    ToolResultMessage,
-    UserMessage,
-)
 from agent.runtime.StreamEvents import (  # noqa: E402
     ApprovalAutoApprovedEvent,
+    ApprovalExpiredEvent,
     ApprovalRequiredEvent,
     AskUserRequiredEvent,
     AssistantDeltaEvent,
@@ -40,8 +34,9 @@ from agent.runtime.StreamEvents import (  # noqa: E402
     ToolResultEvent,
 )
 from gateway.GatewaySchemas import ChatRequest  # noqa: E402
-from gateway.GatewayServer import _serializeEvent, createGatewayApp  # noqa: E402
-from gateway.SessionRouter import serializeMessage  # noqa: E402
+from gateway.GatewayServer import (  # noqa: E402
+    _serializeEvent, _stopAbandonedRun, createGatewayApp,
+)
 
 
 class RequestContractTest(unittest.TestCase):
@@ -69,51 +64,6 @@ class RequestContractTest(unittest.TestCase):
             )
 
 
-class MessageProjectionContractTest(unittest.TestCase):
-    def test_public_message_projection_preserves_tool_pairing_fields(self) -> None:
-        messages = [
-            UserMessage(content="read README"),
-            AssistantMessage(content="I will inspect it."),
-            ToolCallMessage(
-                content="",
-                tool_call_id="call-1",
-                tool_name="read_file",
-                arguments={"path": "README.md"},
-            ),
-            ToolResultMessage(
-                content="",
-                tool_call_id="call-1",
-                tool_name="read_file",
-                result="contents",
-                is_error=False,
-            ),
-        ]
-
-        projected = [serializeMessage(message) for message in messages]
-
-        self.assertEqual(projected[0], {
-            "type": "user",
-            "role": "user",
-            "content": "read README",
-        })
-        self.assertEqual(projected[1]["type"], "assistant")
-        self.assertEqual(projected[2], {
-            "type": "tool_call",
-            "role": "assistant",
-            "content": "",
-            "tool_name": "read_file",
-            "arguments": {"path": "README.md"},
-            "tool_call_id": "call-1",
-        })
-        self.assertEqual(projected[3], {
-            "type": "tool_result",
-            "role": "tool",
-            "content": "contents",
-            "tool_name": "read_file",
-            "result": "contents",
-            "is_error": False,
-            "tool_call_id": "call-1",
-        })
 
 
 class RuntimeEventSerializationContractTest(unittest.TestCase):
@@ -163,6 +113,19 @@ class RuntimeEventSerializationContractTest(unittest.TestCase):
                     "tool_name": "run_command",
                     "arguments": {"command": "git status"},
                     "risk_hint": "shell command",
+                },
+            ),
+            (
+                ApprovalExpiredEvent(
+                    approval_id="approval-1",
+                    tool_name="run_command",
+                    timeout_seconds=300,
+                ),
+                {
+                    "type": "approval_expired",
+                    "approval_id": "approval-1",
+                    "tool_name": "run_command",
+                    "timeout_seconds": 300,
                 },
             ),
             (
@@ -218,51 +181,51 @@ class RuntimeEventSerializationContractTest(unittest.TestCase):
                 json.dumps(_serializeEvent(event), ensure_ascii=False)
 
 
-class GatewaySseContractTest(unittest.TestCase):
-    def test_stream_endpoint_emits_utf8_sse_frames_and_terminal_done(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            chat_manager = ChatManager(ChatStore(Path(tmp)))
-            chat = chat_manager.new("SSE contract")
-            runtime = mock.Mock()
-            class _Runner:
-                async def runStream(self, _owner_type, _owner_id, _message, on_event=None, **_kwargs):
-                    if on_event is not None:
-                        on_event(AssistantDeltaEvent(text="你好"))
-                        on_event(AssistantDoneEvent(text="你好"))
-                    return "你好"
+class AbandonedRunTest(unittest.IsolatedAsyncioTestCase):
+    """A stream the client walked away from must not keep running."""
 
-                def abort(self, _owner_type, _owner_id):
-                    return True
+    @staticmethod
+    async def _sleepingTask():
+        started = asyncio.Event()
+        task = asyncio.create_task(AbandonedRunTest._sleep(started))
+        await started.wait()
+        return task
 
-                def isBusy(self, _owner_type, _owner_id):
-                    return False
+    @staticmethod
+    async def _sleep(started: asyncio.Event) -> None:
+        started.set()
+        await asyncio.sleep(30)
 
-            runner = _Runner()
-            app = createGatewayApp(
-                mock.Mock(),
-                runtime,
-                chat_manager=chat_manager,
-                pydantic_runner=runner,
-            )
+    async def test_a_registered_run_is_aborted_by_owner(self) -> None:
+        runner = mock.Mock(abort=mock.Mock(return_value=True))
+        task = await self._sleepingTask()
+        try:
+            self.assertTrue(_stopAbandonedRun(runner, task, "chat", "c1"))
+            runner.abort.assert_called_once_with("chat", "c1")
+            self.assertFalse(task.cancelled())
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
 
-            response = TestClient(app).post(
-                "/chat/stream",
-                json={"chat_id": chat.chatId, "message": "hello", "stream": True},
-            )
+    async def test_an_unregistered_run_is_cancelled_directly(self) -> None:
+        # Still loading its owner, so nothing is registered under that key and
+        # abort-by-owner finds nothing to stop.
+        runner = mock.Mock(abort=mock.Mock(return_value=False))
+        task = await self._sleepingTask()
+        self.assertTrue(_stopAbandonedRun(runner, task, "chat", "c1"))
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(task.cancelled())
 
-            self.assertEqual(response.status_code, 200)
-            self.assertIn("text/event-stream", response.headers["content-type"])
-            frames = [
-                line.removeprefix("data: ")
-                for line in response.text.splitlines()
-                if line.startswith("data: ")
-            ]
-            self.assertEqual(
-                [json.loads(frame)["type"] for frame in frames],
-                ["text", "done"],
-            )
-            self.assertEqual(json.loads(frames[0])["text"], "你好")
-            self.assertEqual(json.loads(frames[1])["full_text"], "你好")
+    async def test_a_finished_run_is_left_alone(self) -> None:
+        runner = mock.Mock(abort=mock.Mock(return_value=False))
+        task = asyncio.create_task(asyncio.sleep(0))
+        await task
+        self.assertFalse(_stopAbandonedRun(runner, task, "chat", "c1"))
+        runner.abort.assert_not_called()
+
+
 
 
 if __name__ == "__main__":

@@ -176,84 +176,14 @@ class CommandIntent:
         return {"kind": self.kind}
 
 
-class CreateSessionIntent(CommandIntent):
-    """``/session new [--workspace P] [--name T]``.
-
-    ``workspace`` is None when not provided -> frontend opens the existing
-    WorkspaceDialog (pre-filling ``name`` if given). When ``workspace`` is
-    present the frontend creates directly via ``POST /sessions``.
-    """
-
-    kind = "create_session"
-
-    def __init__(self, workspace: str | None = None, name: str | None = None) -> None:
-        self.workspace = workspace
-        self.name = name
-
-    def toDict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "workspace": self.workspace, "name": self.name}
 
 
-class ListSessionsIntent(CommandIntent):
-    """``/session list`` with the caller's selected session, if any."""
-
-    kind = "list_sessions"
-
-    def __init__(self, current_session_id: str | None = None) -> None:
-        self.current_session_id = current_session_id
-
-    def toDict(self) -> dict[str, Any]:
-        return {
-            "kind": self.kind,
-            "current_session_id": self.current_session_id,
-        }
 
 
-class SwitchSessionIntent(CommandIntent):
-    """Resolve a session by name, or by id only when ``by_id`` is true."""
-
-    kind = "switch_session"
-
-    def __init__(self, selector: str, by_id: bool = False) -> None:
-        self.selector = selector
-        self.by_id = by_id
-
-    def toDict(self) -> dict[str, Any]:
-        return {
-            "kind": self.kind,
-            "selector": self.selector,
-            "by_id": self.by_id,
-        }
 
 
-class RenameSessionIntent(CommandIntent):
-    """``/session rename <sessionId> <title>`` -> frontend PATCHes the title."""
-
-    kind = "rename_session"
-
-    def __init__(self, session_id: str, title: str) -> None:
-        self.session_id = session_id
-        self.title = title
-
-    def toDict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "session_id": self.session_id, "title": self.title}
 
 
-class DeleteSessionIntent(CommandIntent):
-    """Resolve and delete a session by name, or by id with ``--id``."""
-
-    kind = "delete_session"
-
-    def __init__(self, selector: str, by_id: bool = False) -> None:
-        self.selector = selector
-        self.by_id = by_id
-
-    def toDict(self) -> dict[str, Any]:
-        return {
-            "kind": self.kind,
-            "selector": self.selector,
-            "by_id": self.by_id,
-        }
 
 
 class SetPermissionModeIntent(CommandIntent):
@@ -269,14 +199,6 @@ class SetPermissionModeIntent(CommandIntent):
         return {"kind": self.kind, "mode": self.mode}
 
 
-class ExitIntent(CommandIntent):
-    """``/exit`` -> the frontend exits. CLI quits the app; web shows a
-    'close the tab' message (a web tab cannot/should not exit the server)."""
-
-    kind = "exit"
-
-    def toDict(self) -> dict[str, Any]:
-        return {"kind": self.kind}
 
 
 class SkillRunIntent(CommandIntent):

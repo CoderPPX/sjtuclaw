@@ -1,0 +1,37 @@
+{
+  "base_url": "http://127.0.0.1:8188",
+  "timeout_seconds": 300,
+  "poll_interval_seconds": 2,
+  "max_reference_images": 4,
+  "max_batch_size": 8,
+  "default_template": "qwen_edit",
+  "templates": {
+    "qwen_edit": {
+      "path": "config/qwen-image-edit.json",
+      "description": "Qwen-Image-Edit 2.1: reference-image editing plus pure txt2img via a mode switch. Reference images plug into TextEncodeQwenImage21's autogrow input; the dotted prefix 'images.image_' is what ComfyUI's executor re-nests into the images dict (a flat 'image_1' key reaches execute() un-nested and fails with 'unexpected keyword argument'). mode_switch values must be real booleans: the switch input is BOOLEAN and the string \"False\" is truthy in Python. sampler.fixed pins sampling semantics (Qwen-Image-Edit edits via conditioning and requires denoise=1.0) above model arguments.",
+      "bindings": {
+        "prompt": {"node": "459:474", "input": "prompt"},
+        "negative": {"node": "459:474", "input": "negative_prompt"},
+        "refs": {
+          "node": "459:474",
+          "input_prefix": "images.image_",
+          "max": 16,
+          "resolution_input": "resolution"
+        },
+        "sampler": {"node": "459:458", "fixed": {"cfg": 1.0, "denoise": 1.0}},
+        "latent": {
+          "node": "459:456",
+          "batch_input": "batch_size",
+          "mode_switch": {
+            "node": "459:468",
+            "input": "switch",
+            "with_refs": false,
+            "without_refs": true
+          }
+        },
+        "output": {"node": "461"}
+      },
+      "strip_nodes": ["472"]
+    }
+  }
+}

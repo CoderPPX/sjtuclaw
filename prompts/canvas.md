@@ -1,6 +1,6 @@
 # Canvas / 作业场景安全边界
 
-本文件记录 Canvas、课程作业、实验压缩包和作业附件相关的 prompt 规则。运行时生效版本见 `config/system_prompt.md`。
+本文件记录 Canvas、课程作业、实验压缩包和作业附件相关的 prompt 规则。运行时生效版本见 `agent/context/system_prompt.md`。
 
 ## 阶段边界硬规则
 

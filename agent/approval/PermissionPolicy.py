@@ -37,8 +37,16 @@ class PermissionPolicy:
         session_deny: list[Rule] | None = None,
     ) -> None:
         self._config = config or PermissionsConfig()
-        self._session_allow = list(session_allow or [])
-        self._session_deny = list(session_deny or [])
+        # Held by reference, not copied: PermissionRules appends session rules
+        # to these very lists, and the reason it hands them over is so "always
+        # allow this" applies to the next tool call in the same process.
+        self._session_allow = session_allow if session_allow is not None else []
+        self._session_deny = session_deny if session_deny is not None else []
+
+    @property
+    def approvalTimeout(self) -> int:
+        """Seconds an unanswered approval stays open; <=0 waits forever."""
+        return self._config.timeout_seconds
 
     def decide(
         self,

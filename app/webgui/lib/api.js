@@ -44,6 +44,19 @@ export async function requestJson(path, options = {}) {
   return response.json();
 }
 
+/**
+ * The sentence to show for a failed request.
+ *
+ * A server-authored `detail` is written for users, so it stands alone. A
+ * transport failure is not ("Failed to fetch" tells a user nothing), so the
+ * caller's sentence is shown and the detail belongs in the console. Never
+ * concatenate the two: that is how "Couldn't check your sign-in status.
+ * Failed to fetch" reached the screen.
+ */
+export function errorMessage(error, fallback) {
+  return error?.name === "ApiError" && error.status ? error.message : fallback;
+}
+
 /** Parse newline-delimited Server-Sent Events without losing the final frame. */
 export async function* parseSSE(reader) {
   const decoder = new TextDecoder();

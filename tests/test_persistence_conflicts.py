@@ -15,92 +15,35 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from agent.chats.Chat import Chat  # noqa: E402
-from agent.chats.ChatStore import ChatStore, ChatStoreError  # noqa: E402
-from agent.runtime.Messages import AssistantMessage, UserMessage  # noqa: E402
+from agent.persistence import atomicWriteText  # noqa: E402
 
 
-class PersistenceConflictCharacterizationTest(unittest.TestCase):
-    def test_roundtrip_preserves_chat_metadata_and_history(self) -> None:
+
+
+class AtomicWriteTextTest(unittest.TestCase):
+    def test_parallel_writers_never_publish_a_partial_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            store = ChatStore(Path(tmp))
-            chat = Chat(chat_id="chat-1", title="baseline")
-            chat.conversation.addMessage(UserMessage(content="hello"))
-            store.save(chat)
+            directory = Path(tmp)
+            path = directory / "system_prompt.md"
+            payloads = [f"worker {i}\n" + ("x" * 4096 + "\n") * 64 for i in range(8)]
+            errors: list[BaseException] = []
 
-            loaded = store.load("chat-1")
-            self.assertEqual(loaded.title, "baseline")
-            self.assertEqual(
-                [message.content for message in loaded.conversation.getMessages()],
-                ["hello"],
-            )
-
-    def test_stale_snapshot_cannot_silently_overwrite_newer_history(self) -> None:
-        """Stale JSON writers must fail with an explicit revision conflict."""
-        with tempfile.TemporaryDirectory() as tmp:
-            store = ChatStore(Path(tmp))
-            initial = Chat(chat_id="chat-1", title="baseline")
-            initial.conversation.addMessage(UserMessage(content="hello"))
-            store.save(initial)
-
-            stale = store.load("chat-1")
-            latest = store.load("chat-1")
-            stale.title = "renamed from stale object"
-            latest.conversation.addMessage(AssistantMessage(content="new reply"))
-
-            store_module = importlib.import_module("agent.chats.ChatStore")
-            original_lock = store_module.jsonFileLock
-            stale_ready = threading.Event()
-            allow_stale = threading.Event()
-            stale_thread_id: dict[str, int] = {}
-            writer_error: list[BaseException] = []
-
-            @contextmanager
-            def interleaving_lock(path, *, exclusive=True):
-                if (
-                    exclusive
-                    and threading.get_ident() == stale_thread_id.get("id")
-                ):
-                    stale_ready.set()
-                    if not allow_stale.wait(2):
-                        raise AssertionError("stale writer was not released")
-                with original_lock(path, exclusive=exclusive):
-                    yield
-
-            def save_stale() -> None:
-                stale_thread_id["id"] = threading.get_ident()
+            def write(payload: str) -> None:
                 try:
-                    store.save(stale)
-                except BaseException as error:  # noqa: BLE001
-                    writer_error.append(error)
+                    atomicWriteText(path, payload)
+                except BaseException as error:  # surfaced by the assertion below
+                    errors.append(error)
 
-            with mock.patch.object(
-                store_module,
-                "jsonFileLock",
-                interleaving_lock,
-            ):
-                writer = threading.Thread(target=save_stale)
-                writer.start()
-                self.assertTrue(stale_ready.wait(2))
+            threads = [threading.Thread(target=write, args=(payload,))
+                       for payload in payloads]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
 
-                # The newer object reaches disk before the stale writer.
-                store.save(latest)
-                allow_stale.set()
-                writer.join(2)
-                self.assertFalse(writer.is_alive())
-
-            loaded = store.load("chat-1")
-            contents = [
-                message.content
-                for message in loaded.conversation.getMessages()
-            ]
-            self.assertIn(
-                "new reply",
-                contents,
-                "stale JSON snapshot silently erased newer history",
-            )
-            self.assertEqual(len(writer_error), 1)
-            self.assertIsInstance(writer_error[0], ChatStoreError)
+            self.assertEqual(errors, [])
+            self.assertIn(path.read_text(encoding="utf-8"), payloads)
+            self.assertEqual([p.name for p in directory.iterdir()], ["system_prompt.md"])
 
 
 if __name__ == "__main__":

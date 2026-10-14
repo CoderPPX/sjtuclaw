@@ -1,11 +1,11 @@
 # SJTUClaw
 
-SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期记忆、上下文压缩、工具调用、工作区权限、附件、定时任务和 Skills 组织在 PydanticAI backend 中，并提供 CLI、Web Gateway、桌宠和飞书入口。
+SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期记忆、上下文压缩、工具调用、工作区权限、附件、定时任务和 Skills 组织在 PydanticAI backend 中，面向 PC 浏览器与 Qt WebGUI 提供统一 Web Gateway。CLI 已移除；pet 和 feishu 源码保留，但不检查或适配新版接口兼容性。
 
 ## 功能概览
 
 - Session：绑定一个工作区，可读写文件、运行 shell，并通过 approval 控制高风险操作。
-- Chat：不绑定工作区，只保留对话、附件、Shuiyuan/Canvas 只读能力和轻量定时任务。
+- Chat：不绑定工作区，支持对话、附件、允许的校园/搜索/生图能力和定时任务；外部写操作仍受审批策略约束。
 - Memory：跨 Session 的长期记忆，支持 `/memory add/list/delete`。
 - Compaction：Session/Chat 按完整 turn 和实际 token 预算自动压缩，也可使用 `/compact` 手动压缩；完整历史仍保留在本地。
 - Scheduler：支持 cron 周期任务和 ISO-8601 一次性任务，任务结果写回所属 Session 或 Chat。
@@ -30,13 +30,12 @@ cd sjtuclaw
 python3 -m pip install --break-system-packages -r requirements.txt
 ```
 
-复制并填写运行所需配置（至少包括模型、运行时、文档解析和提示词配置）：
+复制并填写运行所需配置（至少包括模型、运行时、文档解析和人格设定）：
 
 ```bash
 cp config/models.example.json config/models.json
 cp config/runtime.example.json config/runtime.json
 cp config/documents.example.json config/documents.json
-cp config/system_prompt.example.md config/system_prompt.md
 cp config/soul.example.md config/soul.md
 ```
 
@@ -48,7 +47,7 @@ cp config/soul.example.md config/soul.md
 python -m app.webserver --host 0.0.0.0 --port 8000
 ```
 
-然后访问 `http://<服务器地址>:8000`。本地终端使用 `python -m app.cli`；首次启动不会自动创建 Session，需要手动创建或切换。修改 Web UI 源码后再执行 `npm install` 和 `./scripts/build-webgui.sh`。
+然后访问 `http://<服务器地址>:8000`。Qt 桌面入口使用 `python -m app.webgui`；Session 通过侧栏创建并选择真实工作区。修改 Web UI 源码后再执行 `npm install` 和 `./scripts/build-webgui.sh`。
 
 ## 配置
 
@@ -59,23 +58,22 @@ python -m app.webserver --host 0.0.0.0 --port 8000
 其他配置：
 
 - `config/permissions.json`：审批模式、规则和超时。
-- `config/system_prompt.md`、`config/soul.md`：由示例复制的本地系统提示和人格设定，启动 Runtime 时必需。
+- `config/soul.md`：由示例复制的本地人格设定，启动 Runtime 时必需。系统提示词不是配置项，它随代码放在 `agent/context/system_prompt.md`。
 - `config/shuiyuan.json`：水源 API 配置。
-- `config/feishu.json`：飞书机器人配置。
+- `config/feishu.json`：保留的飞书源码配置，不属于当前兼容性验收范围。
 - `config/workflows/shuiyuan-deepsearch.json`：DeepSearch 的查询、主题、并发和总调用上限；即使被调大，代码仍保留安全上限。
 
 ## 启动
 
 Backend 使用单进程 FastAPI + asyncio Agent runs；不要使用多个 Uvicorn worker。不同 Session/Chat 可以并发，同一 owner 串行，同一 Workspace 的 Session run 串行。
 
-CLI：
+Qt WebGUI：
 
 ```bash
-python -m app.cli
-python -m app.cli --workspace /path/to/workspace --name Demo
+python -m app.webgui
 ```
 
-Web Gateway（默认监听 `127.0.0.1:8000`）：
+WebServer（默认监听 `0.0.0.0:8000`）：
 
 ```bash
 python -m app.webserver
@@ -83,12 +81,7 @@ python -m app.webserver
 
 浏览器打开 <http://127.0.0.1:8000>。Gateway 会统一调用已有 Session/Chat Runtime，不会在前端单独调用 LLM。
 
-桌宠和飞书：
-
-```bash
-python -m app.pet
-python -m app.feishu
-```
+`app/pet`、`app/feishu` 为保留的旧入口源码，不属于当前运行兼容性与测试范围。
 
 首次使用水源时运行：
 
@@ -98,7 +91,7 @@ python -m app.shuiyuan
 
 ## 数据目录
 
-运行数据默认位于 `data/`，包括 `sjtuclaw.db`（Session/Chat/history/run/interactions）、attachments、tasks、approvals、memory 和日志。它们均不应提交到 Git。旧的 `data/sessions/*.json` 与 `data/chats/*.json` 会作为只读来源迁移，不会被启动迁移删除。删除 Session 会清理其附件、审批、Skill 记录和关联定时任务；删除 Chat 会清理其附件、审批和关联定时任务；取消任务则保留任务和执行历史，仅停止未来触发。
+运行数据默认位于 `data/`，包括 `sjtuclaw.db`（原生 Session/Chat history、run、interaction）、attachments、tasks、memory 和日志。它们均不应提交到 Git。旧的 `data/sessions/*.json` 与 `data/chats/*.json` 会作为只读来源迁移，不会被启动迁移删除。删除 Session 会清理其附件、审批、Skill 记录和关联定时任务；删除 Chat 会清理其附件、审批和关联定时任务；取消任务则保留任务和执行历史，仅停止未来触发。
 
 ## Web UI 使用
 
@@ -110,7 +103,7 @@ Web 界面支持：
 4. 创建 cron/一次性任务，查看状态、下一次触发时间和运行历史，取消未来触发。
 5. 查看当前仓库实际扫描到的 Skills，并在 Session 中选择 Skill。
 
-Chat 模式不提供工作区文件读写、shell 或 Skill；Chat 定时任务也继承相同工具边界。Session 模式才提供完整工作区工具。
+Chat 模式不提供工作区文件读写、shell 或 Session Skill；定时任务使用同一 runner，并关闭交互等待。Session 模式才提供完整工作区工具。
 
 ### DeepSearch
 
@@ -127,17 +120,18 @@ Chat 模式不提供工作区文件读写、shell 或 Skill；Chat 定时任务�
 
 ### 架构演进
 
-详细设计、迁移边界和未来 Integration 接入协议见 [`prompts/architecture.md`](prompts/architecture.md)。PydanticAI backend 的完整迁移执行规范见 [`prompts/pydantic-backend.md`](prompts/pydantic-backend.md)。核心边界是：PydanticAI 管理 Agent loop/provider/tool calling/stream/cancellation，Integration 管理外部 API，Tool 声明 capability，Skill 描述方法和依赖，Workflow 管理多阶段任务，CLI/Web/飞书只消费 Runtime 结果。
+详细设计、迁移边界和未来 Integration 接入协议见 [`prompts/architecture.md`](prompts/architecture.md)。PydanticAI backend 的完整迁移执行规范见 [`prompts/pydantic-backend.md`](prompts/pydantic-backend.md)。核心边界是：PydanticAI 管理 Agent loop/provider/tool calling/stream/cancellation，Integration 管理外部 API，Tool 声明 capability，Skill 描述方法和依赖，Workflow 管理多阶段任务，PC WebGUI/Gateway 只消费统一 Runtime 结果。
 
 DeepSearch 的代码硬约束和验证规则见 [`prompts/shuiyuan-deepsearch-hardening.md`](prompts/shuiyuan-deepsearch-hardening.md)。
 
 ## 开发和测试
 
-运行完整测试：
+运行支持范围内的完整测试（需要 pytest；测试在临时目录中隔离用户数据，只复制版本化示例和 Skill 资源）：
 
 ```bash
-python -m unittest discover -s tests -v
-python -m compileall -q agent app gateway tests
+python -m pip install --break-system-packages -r requirements-dev.txt
+python scripts/test-backend.py -q
+python -m compileall -q agent app/runtime app/webgui app/webserver gateway tests
 ```
 
 修改 Web UI 后重新构建：
@@ -157,7 +151,7 @@ git status --short
 
 ```text
 agent/       Runtime、Session/Chat、Context、Memory、Tools、Skills、Scheduler
-app/         CLI、WebServer、WebGUI、桌宠、飞书、水源入口
+app/         WebServer、PC WebGUI、保留的 pet/feishu、辅助授权入口
 gateway/     HTTP API、附件、审批、任务和 Skill 路由
 config/      示例配置和本地运行配置
 skills/      可扫描的 SKILL.md 扩展
@@ -178,3 +172,9 @@ tests/       Python unittest 测试
 
 - [Skill 目录](skills/)
 - [水源交接说明](prompts/shuiyuan/)
+
+## 当前核心架构
+
+生产只保留 `PydanticConversationRunner`；会话服务直接使用 SQLite repository，无 JSON 写入 fallback 或全局 current owner。模型原生 history 直接存储，UI 投影仅用于展示。权限规则由 `PermissionRules` 管理，审批/提问通过 `InteractionBroker` 与 repository 记录。旧 JSON 与 schema v1 数据由独立的只读导入/升级逻辑迁移，原数据文件保留。
+
+详见 [当前架构](doc/architecture-current.md)。历史 Step 文档与旧 API 参考属于演进记录，不代表当前内部接口。WebGUI 验证范围为 PC 浏览器，不要求移动端兼容。

@@ -4,8 +4,6 @@ anyio>=4.7,<5
 httpx[socks]
 PyYAML
 
-textual
-rich
 
 fastapi
 uvicorn
@@ -21,7 +19,6 @@ pdfplumber
 pypdfium2
 python-docx
 openpyxl
-reportlab  # test-only: generates sample PDFs for document-parser tests
 
 # Feishu bot entry point (app.feishu)
 lark-oapi

@@ -97,8 +97,22 @@ def readJsonFile(path: Path) -> Any:
 
 
 def atomicWriteText(path: Path, text: str, encoding: str = "utf-8") -> None:
-    """Atomically write text to ``path`` (temp file + os.replace)."""
+    """Atomically write text to ``path`` (temp file + os.replace).
+
+    The temp name is unique because a fixed one is not: two processes writing
+    the same target - the desktop app and a webserver saving a prompt - would
+    otherwise overwrite each other's half-written temp before either rename.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding=encoding)
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)

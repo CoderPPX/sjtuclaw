@@ -35,7 +35,7 @@ def buildPydanticModel(config: Any, settings: dict[str, Any]) -> Any:
         An OpenAIChatModel or AnthropicModel ready for Agent(...).
     """
     # Proxy env is normalized while the provider constructs its httpx client
-    # (same failure LLMClient._initClient guards against). socks:// ALL_PROXY
+    # Unsupported socks:// ALL_PROXY
     # without socksio crashes httpx at construction; the guard hides it for the
     # duration and restores it afterwards.
     with compatibleProxyEnvironment():

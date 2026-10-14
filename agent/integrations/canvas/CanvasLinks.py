@@ -17,7 +17,7 @@ import re
 from html import unescape
 from typing import Any
 
-from agent.runtime.Messages import SystemMessage, UserMessage
+from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart
 
 
 ALLOWED_LINK_ROLES = {
@@ -211,15 +211,10 @@ def classifyCanvasLinksWithLLM(
             "\"confidence\":0.0,\"reason\":\"short reason\"}]}"
         ),
     }
-    messages = [
-        SystemMessage(
-            "You classify Canvas assignment links. Output strict JSON only. "
-            "Never invent candidate IDs or file IDs."
-        ),
-        UserMessage(json.dumps(prompt, ensure_ascii=False)),
-    ]
+    messages = [ModelRequest(parts=[SystemPromptPart(content="You classify Canvas assignment links. Output strict JSON only. Never invent candidate IDs or file IDs."),
+                                  UserPromptPart(content=json.dumps(prompt, ensure_ascii=False))])]
     parts: list[str] = []
-    for delta in llm_client.chatStream(messages, tool_definitions=None):
+    for delta in llm_client.chatStream(messages):
         if getattr(delta, "type", "") == "text" and getattr(delta, "text", ""):
             parts.append(delta.text)
     payload = _jsonFromText("".join(parts))

@@ -1,21 +1,21 @@
-"""Tray controller: selects the platform backend and wires tray actions.
+"""Tray controller: the pet's menu, on the shared desktop tray backend.
 
-If the selected backend is unavailable (GNOME/Win32/macOS TODO stubs, or no SNI
-host), the controller logs and silently falls back - the pet window's right-
-click menu still provides settings/quit.
+Availability and the fallback message live in ``app.desktop.tray.Tray``; when
+there is no tray the pet window's right-click menu still offers settings/quit.
 """
 
 from __future__ import annotations
 
-import sys
 from typing import Callable
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QApplication, QStyle
 
+from app.desktop.Text import t
+from app.desktop.tray.Tray import Tray
+from app.desktop.tray.TrayBackend import TrayEntry, TrayItem, TraySeparator
 from app.pet.PetSprite import PetSprite
-from app.pet.tray.Factory import selectTrayBackend
 
 
 def makePetIcon(size: int = 64) -> QIcon:
@@ -40,38 +40,40 @@ class TrayController:
         on_settings: Callable[[], None],
         on_quit: Callable[[], None],
     ) -> None:
-        self._backend = selectTrayBackend()
-        self._available = False
-        try:
-            self._available = self._backend.isAvailable()
-        except Exception:
-            self._available = False
-        if self._available:
-            self._backend.start(makePetIcon(), on_toggle, on_settings, on_quit)
-        else:
-            hint = getattr(self._backend, "unavailable_hint", "")
-            print(
-                f"[pet] 托盘后端 '{self._backend.name}' 不可用或未实现。{hint}"
-                " 回退到宠物窗口右键菜单（设置/退出）。",
-                file=sys.stderr,
-            )
+        self._on_toggle = on_toggle
+        self._on_settings = on_settings
+        self._on_quit = on_quit
+        self._tray = Tray(
+            icon=makePetIcon(),
+            tooltip=t("pet.tooltip"),
+            menu=self._menu(True),
+            on_activate=on_toggle,
+        )
+
+    def _menu(self, pet_visible: bool) -> list[TrayEntry]:
+        return [
+            TrayItem(t("pet.hide") if pet_visible else t("pet.show"), self._on_toggle),
+            TrayItem(t("pet.settings"), self._on_settings),
+            TraySeparator(),
+            TrayItem(t("tray.quit"), self._on_quit),
+        ]
 
     @property
     def available(self) -> bool:
-        return self._available
+        return self._tray.available
 
     @property
     def backendName(self) -> str:
-        return self._backend.name
+        return self._tray.backendName
 
     def updateVisibility(self, pet_visible: bool) -> None:
-        if self._available:
-            self._backend.setVisibility(pet_visible)
+        self._tray.updateMenu(self._menu(pet_visible))
+        self._tray.updateTooltip(
+            t("pet.tooltip" if pet_visible else "pet.tooltipHidden")
+        )
 
     def showMessage(self, title: str, body: str) -> None:
-        if self._available:
-            self._backend.showMessage(title, body)
+        self._tray.notify(title, body)
 
     def shutdown(self) -> None:
-        if self._available:
-            self._backend.shutdown()
+        self._tray.shutdown()

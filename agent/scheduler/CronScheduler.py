@@ -16,6 +16,10 @@ from agent.scheduler.SchedulerTask import SchedulerTask
 
 logger = logging.getLogger(__name__)
 
+#: ``(task, slot)`` - ``slot`` identifies the scheduled fire so concurrent
+#: processes can claim it once; None marks a hand-triggered run.
+TriggerCallback = Callable[[SchedulerTask, str | None], None]
+
 
 class CronScheduler(Scheduler):
     """Unix cron-based scheduler using APScheduler.
@@ -24,8 +28,8 @@ class CronScheduler(Scheduler):
     scheduling. All cron details are encapsulated here.
     """
 
-    def __init__(self, trigger_callback: Callable[[SchedulerTask], None]) -> None:
-        self._trigger_callback: Callable[[SchedulerTask], None] = trigger_callback
+    def __init__(self, trigger_callback: TriggerCallback) -> None:
+        self._trigger_callback: TriggerCallback = trigger_callback
         self._scheduler: BackgroundScheduler = BackgroundScheduler()
         self._tasks: dict[str, SchedulerTask] = {}
 
@@ -99,8 +103,8 @@ class CronScheduler(Scheduler):
         task = self._tasks.get(task_id)
         if task:
             threading.Thread(
-                target=self._triggerTask,
-                args=(task,),
+                target=self._fire,
+                args=(task, None),
                 daemon=True,
             ).start()
 
@@ -121,6 +125,28 @@ class CronScheduler(Scheduler):
             return None
 
     def _triggerTask(self, task: SchedulerTask) -> None:
-        """Internal: called by APScheduler when a job triggers."""
+        """Called by APScheduler at the fire time, on its worker thread."""
         logger.info(f"Triggering task: {task.name} ({task.taskId[:8]})")
-        self._trigger_callback(task)
+        self._fire(task, self._fireSlot(task))
+
+    def _fire(self, task: SchedulerTask, slot: str | None) -> None:
+        """Hand one trigger to the manager, tagged with the slot that fired it.
+
+        ``slot`` lets concurrent processes claim the same fire exactly once;
+        a manual "run now" has no slot and so is never deduplicated.
+        """
+        self._trigger_callback(task, slot)
+
+    @staticmethod
+    def _fireSlot(task: SchedulerTask) -> str:
+        """Identify the fire every process must agree on.
+
+        A one-shot already carries its instant. A recurring job is identified by
+        the cron minute it belongs to: APScheduler's default one-second misfire
+        grace means a fire cannot slip into the neighbouring minute, and a
+        truncated timestamp keeps the slot as coarse as the expression itself.
+        """
+        if task.isOneShot:
+            return str(task.runAt)
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        return now.isoformat()

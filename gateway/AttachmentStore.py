@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Callable
 import json
 import os
 import shutil
@@ -6,8 +6,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent.attachments.Attachment import Attachment, SOURCE_WEB_UPLOAD
-from agent.persistence import atomicWriteJson
+from agent.attachments.Attachment import Attachment
+from agent.persistence import atomicWriteJson, jsonFileLock
 
 
 ATTACHMENTS_ROOT = Path("data/sessions")
@@ -73,16 +73,18 @@ class AttachmentStore:
 class AttachmentIndex:
     """Tracks attachment metadata per session; implements AttachmentService.
 
-    Metadata is persisted to ``data/sessions/<sid>/attachments/index.json`` so
-    attachments survive restarts (the bytes themselves are persisted by
-    AttachmentStore). This is the single funnel for all file-input sources:
-    web upload / paste / drag-drop / /file all go through ``createAttachment``.
+    Metadata lives in ``data/sessions/<sid>/attachments/index.json`` and is read
+    from disk on every access. The desktop app and a second webserver share this
+    directory, and an in-memory copy would either hide the other's uploads or -
+    worse - write its own stale snapshot back over them. Reading each time also
+    keeps the index off the event loop's hot path entirely.
+
+    All paths are the single funnel for file input: web upload / paste /
+    drag-drop / /file all go through ``createAttachment``.
     """
 
     def __init__(self, attachment_store: AttachmentStore) -> None:
         self._store = attachment_store
-        self._metadata: dict[str, dict[str, dict[str, Any]]] = {}  # session_id -> attachment_id -> meta
-        self._loadAll()
 
     # ── AttachmentService ────────────────────────────────────────────────
     def createAttachment(
@@ -96,101 +98,94 @@ class AttachmentIndex:
     ) -> Attachment:
         """Persist content + metadata and return the new Attachment."""
         attachment_id = self._store.save(session_id, filename, content)
-        meta = self._addMeta(session_id, attachment_id, filename, mime_type, len(content), source, original_path)
+        meta = {
+            "attachment_id": attachment_id,
+            "filename": filename,
+            "mime_type": mime_type,
+            "size": len(content),
+            "source": source,
+            "original_path": original_path,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
         try:
-            self._persist(session_id)
+            self._mutate(session_id, lambda metas: metas.update({attachment_id: meta}))
         except OSError:
-            # Persist failed: roll back so memory and disk stay consistent
-            # (no orphaned bytes, no phantom metadata).
-            self._metadata.get(session_id, {}).pop(attachment_id, None)
+            # No index entry means no attachment anyone can find: drop the bytes.
             self._store.delete(session_id, attachment_id)
-            raise AttachmentStoreError(f"Failed to persist attachment metadata for {session_id}")
+            raise AttachmentStoreError(
+                f"Failed to persist attachment metadata for {session_id}"
+            )
         return Attachment.fromDict(meta)
 
     def list(self, session_id: str) -> list[Attachment]:
-        return [Attachment.fromDict(m) for m in self._metadata.get(session_id, {}).values()]
+        return [
+            Attachment.fromDict(meta)
+            for meta in self._read(self._indexPath(session_id)).values()
+        ]
 
     def get(self, session_id: str, attachment_id: str) -> Attachment | None:
-        meta = self._metadata.get(session_id, {}).get(attachment_id)
+        meta = self._read(self._indexPath(session_id)).get(attachment_id)
         return Attachment.fromDict(meta) if meta else None
 
     def loadContent(self, session_id: str, attachment_id: str) -> bytes | None:
         return self._store.load(session_id, attachment_id)
 
     def delete(self, session_id: str, attachment_id: str) -> None:
-        # Remove metadata + persist FIRST, then delete bytes. A persist failure
-        # leaves bytes+meta both present (consistent) rather than a phantom
-        # attachment whose bytes are gone but metadata survives a restart.
-        meta = self._metadata.get(session_id, {}).pop(attachment_id, None)
-        if meta is None:
+        # Metadata first, then bytes: a failure in between leaves an attachment
+        # that still resolves rather than one whose bytes are gone but whose
+        # index entry survived a restart.
+        if attachment_id not in self._read(self._indexPath(session_id)):
             return
         try:
-            self._persist(session_id)
-        except OSError:
-            # Roll back the in-memory removal so state stays consistent.
-            self._metadata.setdefault(session_id, {})[attachment_id] = meta
-            raise AttachmentStoreError(f"Failed to persist attachment deletion for {session_id}")
+            self._mutate(
+                session_id, lambda metas: metas.pop(attachment_id, None)
+            )
+        except OSError as error:
+            raise AttachmentStoreError(
+                f"Failed to persist attachment deletion for {session_id}: {error}"
+            )
         self._store.delete(session_id, attachment_id)
 
     def deleteForSession(self, session_id: str) -> None:
         """Remove ALL of a session's attachments (metadata + bytes)."""
-        self._metadata.pop(session_id, None)
         session_dir = self._store._sessionDir(session_id)
         if session_dir.exists():
             shutil.rmtree(session_dir, ignore_errors=True)
 
     # ── internals ───────────────────────────────────────────────────────
-    def _addMeta(
-        self,
-        session_id: str,
-        attachment_id: str,
-        filename: str,
-        mime_type: str,
-        size: int,
-        source: str,
-        original_path: str | None,
-    ) -> dict[str, Any]:
-        meta = {
-            "attachment_id": attachment_id,
-            "filename": filename,
-            "mime_type": mime_type,
-            "size": size,
-            "source": source,
-            "original_path": original_path,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
-        self._metadata.setdefault(session_id, {})[attachment_id] = meta
-        return meta
-
     def _indexPath(self, session_id: str) -> Path:
         return ATTACHMENTS_ROOT / session_id / "attachments" / INDEX_FILENAME
 
-    def _persist(self, session_id: str) -> None:
-        """Atomically write this session's metadata to index.json.
+    def _mutate(
+        self,
+        session_id: str,
+        change: Callable[[dict[str, dict[str, Any]]], None],
+    ) -> None:
+        """Read-modify-write one session's index under its cross-process lock.
 
-        Raises OSError on failure (callers roll back); never silently drops.
-        Atomic via temp file + os.replace (in atomicWriteJson), so a crash
-        mid-write cannot leave a truncated/corrupt index.json.
+        The lock is what makes a peer's concurrent upload survive: without it
+        both sides read the old index and the last writer silently deletes the
+        other's entry.
         """
         path = self._indexPath(session_id)
-        metas = list(self._metadata.get(session_id, {}).values())
-        atomicWriteJson(path, metas, indent=2)
+        with jsonFileLock(path):
+            metas = self._read(path)
+            change(metas)
+            atomicWriteJson(path, list(metas.values()), indent=2)
 
-    def _loadAll(self) -> None:
-        """Load every session's index.json on startup."""
-        if not ATTACHMENTS_ROOT.exists():
-            return
-        for sess_dir in ATTACHMENTS_ROOT.iterdir():
-            if not sess_dir.is_dir():
-                continue
-            idx = sess_dir / "attachments" / INDEX_FILENAME
-            if not idx.exists():
-                continue
-            try:
-                metas = json.loads(idx.read_text(encoding="utf-8"))
-                if isinstance(metas, list):
-                    self._metadata[sess_dir.name] = {
-                        m["attachment_id"]: m for m in metas if isinstance(m, dict) and "attachment_id" in m
-                    }
-            except (json.JSONDecodeError, KeyError, OSError):
-                continue
+    @staticmethod
+    def _read(path: Path) -> dict[str, dict[str, Any]]:
+        """One session's metadata by attachment id; a missing index is empty."""
+        if not path.exists():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, list):
+            return {}
+        return {
+            str(meta["attachment_id"]): meta
+            for meta in raw
+            if isinstance(meta, dict) and "attachment_id" in meta
+        }

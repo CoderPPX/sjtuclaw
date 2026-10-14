@@ -1,11 +1,15 @@
 """Config router — read/write the user-editable config files:
-config/models.json, config/runtime.json, config/system_prompt.md, config/soul.md,
-and the per-entry WebGUI appearance files.
+config/models.json, config/runtime.json, config/soul.md, and the per-entry
+WebGUI appearance files.
 
 These endpoints let the Settings UI persist changes to the real config files.
-Writes take effect immediately for ContextBuilder (soul/system_prompt) and
-RuntimeConfig (runtime.json) via reload(); model changes apply on next
-LLM client construction (see runtime bridge).
+Writes take effect immediately for ContextBuilder (soul) and RuntimeConfig
+(runtime.json) via reload(); model changes apply on next LLM client
+construction (see runtime bridge).
+
+The system prompt is deliberately absent: it ships with the code
+(agent/context/system_prompt.md), because it names real tools and carries the
+homework-safety boundaries.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from agent.context.RuntimeConfig import RuntimeConfig, RuntimeConfigError
 from agent.persistence import atomicWriteJson, atomicWriteText
 from agent.providers.ModelCatalog import ModelCatalog, ModelCatalogError
 from agent.providers.ModelConfig import ModelReference, ProviderConfig
@@ -26,7 +31,6 @@ from app.webgui.UiConfig import UiConfigConflict, UiConfigError, loadUiConfig, s
 CONFIG_DIR = Path("config")
 MODELS_PATH = CONFIG_DIR / "models.json"
 RUNTIME_PATH = CONFIG_DIR / "runtime.json"
-SYSTEM_PROMPT_PATH = CONFIG_DIR / "system_prompt.md"
 SOUL_PATH = CONFIG_DIR / "soul.md"
 
 
@@ -41,7 +45,8 @@ class RuntimeConfigPayload(BaseModel):
     keep_recent_turns: int = 8
     compaction_target_ratio: float = 0.8
     max_tool_result_context_tokens: int = 8192
-    max_tool_calls_per_turn: int = 5
+    max_tool_result_chars: int = 8000
+    max_tool_calls_per_run: int = Field(default=64, ge=1, strict=True)
     shell: str | None = None
 
 
@@ -53,7 +58,6 @@ class ShellOption(BaseModel):
 
 
 class PersonalizeConfig(BaseModel):
-    system_prompt: str = ""
     soul: str = ""
 
 
@@ -63,6 +67,7 @@ class UiPreferencesConfig(BaseModel):
     entry: Literal["webgui", "webserver"] = "webserver"
     default_theme: str | None = None
     default_accent: str | None = None
+    default_locale: str | None = None
     expected_revision: int | None = None
 
 
@@ -119,20 +124,18 @@ class ConfigRouter:
 
         @router.put("/runtime", response_model=RuntimeConfigPayload)
         async def putRuntime(cfg: RuntimeConfigPayload) -> RuntimeConfigPayload:
-            self._writeJson(RUNTIME_PATH, cfg.model_dump())
+            previous = self._readJson(RUNTIME_PATH, {})
+            merged = {**previous, **cfg.model_dump()}
+            merged.pop("max_tool_calls_per_turn", None)
+            try:
+                RuntimeConfig.validate(merged)
+            except RuntimeConfigError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+            self._writeJson(RUNTIME_PATH, merged)
             if self._runtime_config is not None:
-                try:
-                    self._runtime_config.reload()
-                except Exception as e:
-                    # Bad runtime config (e.g. a shell not installed on this
-                    # platform) must not be silently swallowed - surface it so
-                    # the UI can tell the user what went wrong.
-                    raise HTTPException(status_code=400, detail=str(e))
-                if cfg.shell is not None and self._shell_reloader is not None:
-                    try:
-                        self._shell_reloader()
-                    except Exception:
-                        pass
+                self._runtime_config.reload()
+            if self._shell_reloader is not None and previous.get("shell") != cfg.shell:
+                self._shell_reloader()
             return cfg
 
         @router.get("/shells", response_model=list[ShellOption])
@@ -143,14 +146,10 @@ class ConfigRouter:
 
         @router.get("/personalize", response_model=PersonalizeConfig)
         async def getPersonalize() -> PersonalizeConfig:
-            return PersonalizeConfig(
-                system_prompt=self._readText(SYSTEM_PROMPT_PATH),
-                soul=self._readText(SOUL_PATH),
-            )
+            return PersonalizeConfig(soul=self._readText(SOUL_PATH))
 
         @router.put("/personalize", response_model=PersonalizeConfig)
         async def putPersonalize(cfg: PersonalizeConfig) -> PersonalizeConfig:
-            atomicWriteText(SYSTEM_PROMPT_PATH, cfg.system_prompt)
             atomicWriteText(SOUL_PATH, cfg.soul)
             if self._context_builder is not None:
                 try:
@@ -171,7 +170,8 @@ class ConfigRouter:
         @router.put("/ui")
         async def putUi(cfg: UiPreferencesConfig) -> dict[str, Any]:
             """Persist UI preferences without accepting unknown values."""
-            if cfg.default_theme is None and cfg.default_accent is None:
+            if cfg.default_theme is None and cfg.default_accent is None \
+                    and cfg.default_locale is None:
                 raise HTTPException(status_code=400, detail="At least one UI preference is required")
             try:
                 from dataclasses import asdict
@@ -179,8 +179,14 @@ class ConfigRouter:
                     cfg.entry,
                     default_theme=cfg.default_theme,
                     default_accent=cfg.default_accent,
+                    default_locale=cfg.default_locale,
                     expected_revision=cfg.expected_revision,
                 )
+                if cfg.default_locale is not None and cfg.entry == "webgui":
+                    # The web page reloads itself; only the Qt shell needs a
+                    # nudge to rebuild its native menus in the new language.
+                    from app.runtime import notifyLocaleChanged
+                    notifyLocaleChanged()
                 return asdict(result)
             except UiConfigConflict as e:
                 raise HTTPException(status_code=409, detail=str(e)) from e

@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
+from typing import Literal
 
 
 @dataclass
 class AuxiliaryStreamDelta:
-    type: str
+    type: Literal["text", "done"]
     text: str = ""
-    tool_call_id: str = ""
-    tool_name: str = ""
-    arguments: dict[str, Any] = field(default_factory=dict)
     stop_reason: str = "end_turn"

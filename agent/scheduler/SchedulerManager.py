@@ -11,7 +11,7 @@ from agent.scheduler.SchedulerTask import SchedulerTask
 from agent.scheduler.SchedulerStore import SchedulerStore
 from agent.scheduler.SchedulerRunStore import SchedulerRunStore
 from agent.scheduler.CronScheduler import CronScheduler
-from agent.sessions.SessionManager import SessionManager
+from agent.conversations.ConversationService import ConversationService
 
 
 logger = logging.getLogger(__name__)
@@ -26,18 +26,14 @@ class SchedulerManager:
 
     def __init__(
         self,
-        agent_runtime,
-        session_manager: SessionManager,
+        conversation_runner,
+        session_manager: ConversationService,
         chat_manager=None,
         tasks_dir: "Path | None" = None,
-        conversation_runner=None,
     ) -> None:
         self._store: SchedulerStore = SchedulerStore(root=tasks_dir)
-        self._runs: SchedulerRunStore = SchedulerRunStore()
-        # Compatibility fallback for embedders that have not migrated yet.
-        # The application bootstrap always supplies conversation_runner.
-        self._agent_runtime = agent_runtime
-        self._session_manager: SessionManager = session_manager
+        self._runs: SchedulerRunStore = SchedulerRunStore(root=tasks_dir / "runs" if tasks_dir is not None else None)
+        self._session_manager: ConversationService = session_manager
         self._chat_manager = chat_manager
         self._conversation_runner = conversation_runner
         # APScheduler invokes callbacks from its worker threads. PydanticAI
@@ -48,11 +44,9 @@ class SchedulerManager:
         self._loop_lock = threading.RLock()
         self._pending_pydantic: dict[str, SchedulerTask] = {}
         self._submitted_pydantic: set[str] = set()
-        self._standalone_loop_thread: threading.Thread | None = None
-        self._owns_event_loop = False
 
-        def on_trigger(task: SchedulerTask) -> None:
-            self._handleTrigger(task)
+        def on_trigger(task: SchedulerTask, slot: str | None = None) -> None:
+            self._handleTrigger(task, slot)
 
         self._scheduler: Scheduler = CronScheduler(on_trigger)
         self._restoreTasks()
@@ -68,7 +62,7 @@ class SchedulerManager:
     def bindEventLoop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Bind Pydantic scheduled runs to the process' backend event loop.
 
-        The method is called from FastAPI/CLI startup after the loop exists.
+        The method is called from FastAPI startup after the loop exists.
         Tasks that fired before startup are drained here instead of creating a
         private loop in the APScheduler worker thread.
         """
@@ -87,54 +81,41 @@ class SchedulerManager:
             if loop is None or self._event_loop is loop:
                 self._event_loop = None
 
-    def startStandaloneLoop(self) -> None:
-        """Start a persistent loop for synchronous entry points.
-
-        Web and Textual bind their own application loop. Feishu/Pet do not
-        expose one, so they use this single owned loop for both scheduler and
-        Pydantic runs instead of creating one loop per request.
-        """
-        with self._loop_lock:
-            if self._event_loop is not None and self._event_loop.is_running():
-                return
-            if self._standalone_loop_thread is not None:
-                return
-            ready = threading.Event()
-
-            def runLoop() -> None:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                with self._loop_lock:
-                    self._event_loop = loop
-                    self._owns_event_loop = True
-                ready.set()
-                loop.run_forever()
-                loop.close()
-
-            self._standalone_loop_thread = threading.Thread(
-                target=runLoop,
-                name="sjtuclaw-runtime-loop",
-                daemon=True,
-            )
-            self._standalone_loop_thread.start()
-        if not ready.wait(2):
-            raise RuntimeError("Runtime event loop did not start")
-
     def submitCoroutine(self, coroutine) -> concurrent.futures.Future:
         """Submit a coroutine to the bound runtime loop from a sync thread."""
         with self._loop_lock:
             loop = self._event_loop
         if loop is None or loop.is_closed() or not loop.is_running():
+            coroutine.close()
             raise RuntimeError("SchedulerManager has no running runtime event loop")
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is loop:
+            # The caller is about to block on this future. Waiting inside the
+            # loop we submit to deadlocks it, because the coroutine could never
+            # be scheduled - await it there instead.
+            coroutine.close()
+            raise RuntimeError(
+                "already on the runtime event loop; await the coroutine instead"
+            )
         return asyncio.run_coroutine_threadsafe(coroutine, loop)
 
-    def _handleTrigger(self, task: SchedulerTask) -> None:
+    def _handleTrigger(
+        self, task: SchedulerTask, slot: str | None = None
+    ) -> None:
         """Dispatch a scheduled task without creating a per-trigger event loop."""
-        if self._conversation_runner is None:
-            # Legacy compatibility path is synchronous by contract.
-            self._handleLegacyTrigger(task)
+        if slot is not None and not self._store.claimFire(task.taskId, slot):
+            # Another process on this data directory already owns this fire.
+            # Every process restores every task into its own scheduler, so
+            # without this a scheduled turn - and the external writes it makes -
+            # would run once per running app.
+            logger.info(
+                "Task %s fire %s belongs to another process",
+                task.name, slot,
+            )
             return
-
         task_id = task.taskId
         with self._loop_lock:
             if task_id in self._submitted_pydantic or task_id in self._pending_pydantic:
@@ -267,62 +248,12 @@ class SchedulerManager:
             "error": error,
         })
 
-    def _handleLegacyTrigger(self, task: SchedulerTask) -> None:
-        """Run the pre-Pydantic synchronous compatibility implementation."""
-        started = datetime.now(timezone.utc)
-        reply, error = "", ""
-
-        def markQueued() -> None:
-            task.status = "queued"
-            self._store.save(task)
-
-        def markRunning() -> None:
-            task.status = "running"
-            self._store.save(task)
-
-        markRunning()
-        try:
-            if task.ownerType == "chat":
-                if self._chat_manager is None:
-                    raise RuntimeError("chat manager is not configured")
-                chat = self._chat_manager.loadOrGet(task.ownerId)
-                if chat is None:
-                    raise RuntimeError(f"chat {task.ownerId} not found")
-                reply = self._agent_runtime.runChatUnattendedStream(
-                    task.ownerId, task.prompt,
-                    on_queued=markQueued, on_started=markRunning,
-                ) or ""
-            else:
-                session = self._session_manager.loadOrGet(task.sessionId)
-                if session is None:
-                    raise RuntimeError(f"session {task.sessionId} not found")
-                reply = self._agent_runtime.runUnattendedStream(
-                    task.sessionId, task.prompt,
-                    on_queued=markQueued, on_started=markRunning,
-                ) or ""
-            task.status = "completed"
-        except Exception as e:
-            error = str(e)
-            task.status = "failed"
-            logger.error(f"Scheduled task {task.name} failed: {e}")
-        finally:
-            self._finishTrigger(task, started, reply, error)
-
     def start(self) -> None:
         self._scheduler.start()
 
     def stop(self) -> None:
         self._scheduler.stop()
-        with self._loop_lock:
-            loop = self._event_loop if self._owns_event_loop else None
-            thread = self._standalone_loop_thread if self._owns_event_loop else None
-            self._event_loop = None if loop is not None else self._event_loop
-            self._standalone_loop_thread = None if thread is not None else self._standalone_loop_thread
-            self._owns_event_loop = False if loop is not None else self._owns_event_loop
-        if loop is not None and not loop.is_closed():
-            loop.call_soon_threadsafe(loop.stop)
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2)
+        self.unbindEventLoop()
 
     def createTask(
         self,

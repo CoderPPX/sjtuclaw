@@ -19,29 +19,6 @@ from app.runtime.commands.CommandModels import Completion, Completer
 from app.runtime.commands.DirectoryLister import DirectoryLister
 
 
-class SessionNameCompleter:
-    """Completes session titles for ``/session switch <name>``.
-
-    Lists in-memory sessions (all are loaded at startup) whose title matches
-    the partial, prefix-insensitive. The short id is shown as detail so the
-    user can disambiguate duplicate names.
-    """
-
-    def __init__(self, session_manager) -> None:
-        self._sm = session_manager
-
-    def complete(self, partial: str) -> list[Completion]:
-        out: list[Completion] = []
-        p = (partial or "").lower()
-        try:
-            sessions = self._sm.list()
-        except Exception:
-            return out
-        for s in sessions:
-            title = s.title or ""
-            if title.lower().startswith(p):
-                out.append(Completion(label=title, insert=title, detail=s.sessionId[:8]))
-        return out
 
 
 def _splitRel(text: str) -> tuple[str, str]:

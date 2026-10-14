@@ -6,17 +6,11 @@ from typing import Any, Iterator
 
 from pydantic_ai import Agent, BinaryContent
 
-from agent.conversations.HistoryCodec import legacyMessagesToHistory
 from agent.providers.Errors import LLMError
 from agent.providers.ModelCatalog import ModelCatalog
 from agent.providers.PydanticModelFactory import buildPydanticModel
 from agent.providers.AuxiliaryTypes import AuxiliaryStreamDelta
-from agent.runtime.Messages import (
-    AssistantMessage,
-    BaseMessage,
-    SystemMessage,
-    UserMessage,
-)
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, SystemPromptPart, UserPromptPart, TextPart
 
 
 class PydanticCatalogClient:
@@ -35,37 +29,34 @@ class PydanticCatalogClient:
 
     def chatStream(
         self,
-        messages: list[BaseMessage],
-        tool_definitions=None,
-        options=None,
+        messages: list[ModelMessage],
     ) -> Iterator[AuxiliaryStreamDelta]:
-        del tool_definitions, options
         try:
             model, settings = self._model()
             agent = Agent(model, output_type=str)
-            history = legacyMessagesToHistory(messages)
             with agent.run_stream_sync(
-                message_history=history,
+                message_history=messages,
                 model_settings=settings,
             ) as result:
-                for text in result.stream_text():
+                for text in result.stream_text(delta=True):
                     if text:
                         yield AuxiliaryStreamDelta(type="text", text=text)
-                yield AuxiliaryStreamDelta(type="done", stop_reason="end_turn")
+                stop = "max_tokens" if result.response.finish_reason == "length" else "end_turn"
+                yield AuxiliaryStreamDelta(type="done", stop_reason=stop)
         except Exception as error:
             raise LLMError(f"PydanticAI auxiliary request failed: {error}") from error
 
     def chatDict(self, messages: list[dict[str, Any]]) -> str:
-        internal: list[BaseMessage] = []
+        internal: list[ModelMessage] = []
         for message in messages:
             role = message.get("role", "user")
             content = str(message.get("content", ""))
             if role == "system":
-                internal.append(SystemMessage(content=content))
+                internal.append(ModelRequest(parts=[SystemPromptPart(content=content)]))
             elif role == "assistant":
-                internal.append(AssistantMessage(content=content))
+                internal.append(ModelResponse(parts=[TextPart(content=content)]))
             else:
-                internal.append(UserMessage(content=content))
+                internal.append(ModelRequest(parts=[UserPromptPart(content=content)]))
         chunks = [delta.text for delta in self.chatStream(internal) if delta.type == "text"]
         return "".join(chunks)
 
@@ -75,9 +66,7 @@ class PydanticCatalogClient:
         prompt: str,
         mime: str,
         max_tokens: int | None = None,
-        options=None,
     ) -> str:
-        del options
         try:
             model, settings = self._model()
             if max_tokens is not None:

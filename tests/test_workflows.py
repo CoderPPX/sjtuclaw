@@ -11,12 +11,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanApiError
-from agent.runtime.CapabilityPolicy import CapabilityPolicy
 from agent.integrations.IntegrationRegistry import IntegrationManifest, IntegrationRegistry
-from agent.tools.ToolRegistry import ToolRegistry
-from agent.tools.WorkflowTools import RunWorkflowTool
-from agent.tools.ToolCall import ToolCall
-from agent.tools.ToolDefinition import SAFETY_EXTERNAL_WRITE, SAFETY_READ_ONLY, ToolDefinition
+from agent.approval.Safety import SAFETY_EXTERNAL_WRITE, SAFETY_READ_ONLY
 from agent.workflows.Workflow import WorkflowAborted, WorkflowContext, WorkflowSpec
 from agent.workflows.WorkflowRegistry import WorkflowRegistry
 from agent.workflows.WorkflowRunner import WorkflowRunner
@@ -54,28 +50,7 @@ class _LLM:
 
 
 class CapabilityPolicyTest(unittest.TestCase):
-    def test_restricted_context_and_capability(self):
-        read = ToolDefinition(
-            "search_shuiyuan", safety_level=SAFETY_READ_ONLY,
-            capabilities={"shuiyuan.read"}, contexts={"session", "chat"},
-        )
-        write = ToolDefinition(
-            "reply_shuiyuan", safety_level=SAFETY_EXTERNAL_WRITE,
-            capabilities={"shuiyuan.write"}, contexts={"session"},
-        )
-        policy = CapabilityPolicy("chat", frozenset({"shuiyuan.read"}))
-        self.assertTrue(policy.allows(read))
-        self.assertFalse(policy.allows(write))
 
-    def test_integration_registry_activates_optional_manifest_once(self):
-        registry = IntegrationRegistry(); tools = ToolRegistry(); calls = []
-        registry.register(IntegrationManifest(
-            name="demo", capabilities=frozenset({"demo.read"}),
-            register_tools=lambda value: calls.append(value) or "ready",
-        ))
-        self.assertEqual(registry.activate("demo", tools), "ready")
-        self.assertIsNone(registry.activate("demo", tools))
-        self.assertEqual(len(calls), 1)
 
     def test_read_only_workflow_cannot_register_write_capability(self):
         with self.assertRaises(ValueError):
@@ -124,18 +99,6 @@ class WorkflowRunnerTest(unittest.TestCase):
                 body = "".join(chunk.decode() if isinstance(chunk, bytes) else chunk for chunk in stream.iter_bytes())
             self.assertIn('"type": "run.completed"', body)
 
-    def test_generic_tool_rejects_write_workflow(self):
-        registry = WorkflowRegistry()
-        registry.register(WorkflowSpec(
-            "write", "write", capabilities=frozenset({"shuiyuan.write"}),
-            read_only=False,
-            run=lambda value, ctx: value,
-        ))
-        result = RunWorkflowTool(registry).execute(ToolCall(
-            tool_name="run_workflow", arguments={"workflow_id": "write", "input": {}},
-        ))
-        self.assertTrue(result.isError)
-        self.assertIn("read-only", result.result)
 
     def test_gateway_rejects_write_workflow(self):
         registry = WorkflowRegistry()

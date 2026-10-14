@@ -21,10 +21,43 @@ SOURCE_PASTE = "paste"
 SOURCE_DRAG_DROP = "drag_drop"
 SOURCE_MODEL_GENERATED = "model_generated"
 SOURCE_FORUM_IMAGE = "shuiyuan_image"
+SOURCE_FORUM_AVATAR = "shuiyuan_avatar"
+SOURCE_DIFFUSION = "comfyui_image"
 SOURCES = (
     SOURCE_WEB_UPLOAD, SOURCE_FILE_COMMAND, SOURCE_PASTE, SOURCE_DRAG_DROP,
-    SOURCE_MODEL_GENERATED, SOURCE_FORUM_IMAGE,
+    SOURCE_MODEL_GENERATED, SOURCE_FORUM_IMAGE, SOURCE_FORUM_AVATAR,
+    SOURCE_DIFFUSION,
 )
+
+
+def imageRefsFromToolMetadata(metadata: Any) -> list[dict[str, Any]]:
+    """Extract renderable image references from a tool's return metadata.
+
+    Tools that persist attachments report them through ``ToolReturn.metadata``
+    because the model-facing ``return_value`` is character-truncated. PydanticAI
+    keeps metadata out of the prompt but inside the history part, so this is the
+    one source both the live event stream and a reloaded conversation read from.
+    """
+    if not isinstance(metadata, dict):
+        return []
+    raw = metadata.get("images")
+    if not isinstance(raw, list):
+        return []
+    refs: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        attachment_id = str(entry.get("attachment_id", "")).strip()
+        mime_type = str(entry.get("mime_type", "")).strip()
+        if not attachment_id or not mime_type.startswith("image/"):
+            continue
+        refs.append({
+            "attachment_id": attachment_id,
+            "filename": str(entry.get("filename", "") or attachment_id),
+            "mime_type": mime_type,
+            "size": int(entry.get("size", 0) or 0),
+        })
+    return refs
 
 
 class Attachment:

@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createRoot } from "react-dom/client";
-import { API, parseSSE, requestJson } from "./lib/api.js";
+import { API, errorMessage, parseSSE, requestJson } from "./lib/api.js";
 import {
-  contextId, ownerKey, ownerQuery, selectedContextForMode, isNativePreview, short, fmtTime, fmtTaskTime,
+  approvalImageIds, contextId, ownerKey, ownerQuery, selectedContextForMode, selectionAfterDelete,
+  isNativePreview, short, fmtTime, fmtTaskTime,
   WEEKDAYS, pad2, localDateInputValue, localTimeInputValue, isoWithLocalOffset,
   localDateTimeToIso,
 } from "./lib/context.js";
@@ -10,8 +11,12 @@ import { renderAssistantMarkdown, renderPreviewMarkdown, whenMathReady } from ".
 import {
   asCopyText, isLongToolText,
   groupToolRuns, toolGroupCopyText,
+  dropRedundantAttachmentChips, groupImageRuns,
 } from "./lib/messages.js";
 import { resizeComposerTextarea } from "./lib/composer.js";
+import { clearPending, restorePending } from "./lib/runs.js";
+// `t` is already taken by theme/option lambdas throughout this file, so the translator is aliased.
+import { t as tr, tOr, setLocale as applyLocale, normalizeLocale, currentLocale, LOCALES, LOCALE_LABELS } from "./lib/i18n.js";
 import { DEFAULT_EFFORT, EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "./lib/models.js";
 import { useConversationState } from "./hooks/useConversationState.js";
 function Icon({ name, size=18 }) {
@@ -149,21 +154,53 @@ function ConversationAttachment({ att, meta, ownerId, ownerType, onPreview }) {
         {meta && <span className="attach-record-meta">{meta}</span>}
       </button>
       <div className="attach-record-actions">
-        {canPreview && <button type="button" className="attach-record-open" onClick={()=>onPreview && onPreview(att)}>Preview ↗</button>}
-        {downloadUrl && <a className="attach-download" href={downloadUrl} download={att.filename} title={"Download "+att.filename} aria-label={"Download "+att.filename}>↓</a>}
+        {canPreview && <button type="button" className="attach-record-open" onClick={()=>onPreview && onPreview(att)}>{tr("preview.open")} ↗</button>}
+        {downloadUrl && <a className="attach-download" href={downloadUrl} download={att.filename} title={tr("common.download", {filename: att.filename})} aria-label={tr("common.download", {filename: att.filename})}>↓</a>}
       </div>
     </div>
   );
 }
 
 /* ── Step component ──────────────────────────────────────────────── */
+function imageAttachmentOf(msg) {
+  return {
+    attachment_id: msg.attachment_id,
+    filename: msg.filename || "generated",
+    mime_type: msg.mime_type || "image/png",
+  };
+}
+
+function ImageTile({ att, ownerId, ownerType, onPreviewImage }) {
+  const url = API + "/attachments/" + att.attachment_id + "?" + ownerQuery(ownerType, ownerId);
+  return (
+    <div className="conversation-image">
+      <button type="button" className="conversation-image-preview" onClick={()=>onPreviewImage && onPreviewImage(att)} title={tr("preview.image")}>
+        <img src={url + "&inline=true"} alt={att.filename}/>
+      </button>
+      <a className="conversation-image-download" href={url} download={att.filename} title={tr("common.download", {filename: att.filename})}>↓</a>
+    </div>
+  );
+}
+
+function ImageGroup({ group, ownerId, ownerType, onPreviewImage }) {
+  const images = group.images.map(imageAttachmentOf);
+  return (
+    <StepFrame kind="image" copyText={images.map(att => att.filename).join("\n")}>
+      <div className="conversation-image-grid">
+        {images.map(att => <ImageTile key={att.attachment_id} att={att} ownerId={ownerId}
+          ownerType={ownerType} onPreviewImage={onPreviewImage}/>)}
+      </div>
+    </StepFrame>
+  );
+}
+
 function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
   const t = msg.type;
   if (t === "user") return <StepFrame kind="user" copyText={msg.content}><div className="user-prompt">{msg.content}</div></StepFrame>;
   if (t === "assistant") return (
     <StepFrame kind="assistant" streaming={streaming} copyText={msg.content||""}>
       <div className="paper">
-        <div className="paper-body" dangerouslySetInnerHTML={{__html: renderAssistantMarkdown(msg.content||"", {streaming})+(streaming?"<span class='streaming-cursor'></span>":"")}}/>
+        <div className="paper-body" dangerouslySetInnerHTML={{__html: renderAssistantMarkdown(msg.content||"", {streaming, attachmentQuery: ownerQuery(ownerType, ownerId)})+(streaming?"<span class='streaming-cursor'></span>":"")}}/>
       </div>
     </StepFrame>);
   if (t === "tool_call") {
@@ -175,17 +212,9 @@ function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
     return <StepFrame kind="tool_result" copyText={result}><ToolDisclosure kind="result" toolName={msg.tool_name} text={result} isError={msg.is_error}/></StepFrame>;
   }
   if (t === "image") {
-    const att = {attachment_id:msg.attachment_id, filename:msg.filename||"generated", mime_type:msg.mime_type||"image/png"};
-    const inlineUrl = API+"/attachments/"+msg.attachment_id+"?"+ownerQuery(ownerType, ownerId)+"&inline=true";
-    const downloadUrl = API+"/attachments/"+msg.attachment_id+"?"+ownerQuery(ownerType, ownerId);
     return (
-      <StepFrame kind="image" copyText={att.filename}>
-        <div className="conversation-image">
-          <button type="button" className="conversation-image-preview" onClick={()=>onPreviewImage && onPreviewImage(att)} title="Preview image">
-            <img src={inlineUrl} alt={att.filename}/>
-          </button>
-          <a className="conversation-image-download" href={downloadUrl} download={att.filename} title={"Download "+att.filename}>↓</a>
-        </div>
+      <StepFrame kind="image" copyText={msg.filename||"generated"}>
+        <ImageTile att={imageAttachmentOf(msg)} ownerId={ownerId} ownerType={ownerType} onPreviewImage={onPreviewImage}/>
       </StepFrame>);
   }
   if (t === "error") return <StepFrame kind="error" copyText={msg.content}><div className="error-card"><span className="err-label">Something went wrong</span>{msg.content}</div></StepFrame>;
@@ -227,6 +256,7 @@ function StreamingCursor() {
 
 const MemoizedStep = React.memo(Step);
 const MemoizedToolGroup = React.memo(ToolGroup);
+const MemoizedImageGroup = React.memo(ImageGroup);
 
 // Coalesce streaming renders to at most one per interval (prompts/markdown.md
 // §16). 32ms measured as the smallest interval that cuts burst render_count
@@ -367,7 +397,7 @@ function taskFilterQuery(targetMode, ownerId) {
 
 // Phase 3: rich per-tool rendering of what the approval will do (replaces the
 // raw JSON dump). riskHint comes from the backend (agent.approval.RiskHint).
-function ApprovalDetails({ tool_name, arguments: args, riskHint: hint }) {
+function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType, ownerId }) {
   const a = args || {};
   if (tool_name === "run_command") {
     return (<div className="ad">
@@ -406,11 +436,26 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint }) {
   }
   if (tool_name === "reply_shuiyuan") {
     const dice = a.dice_nums && a.dice_max;
+    const images = approvalImageIds(a);
     return (<div className="ad">
       <div className="ad-meta">reply to topic {a.topic_id || "?"}</div>
       {dice
         ? <div className="ad-meta">🎲 dice: {a.dice_nums}d{a.dice_max}</div>
         : <pre className="ad-code">{truncateLines(a.raw || "", 15)}</pre>}
+      {images.length > 0 && (
+        <div className="ad-images">
+          {images.map(id => {
+            const url = API + "/attachments/" + encodeURIComponent(id)
+              + "?" + ownerQuery(ownerType, ownerId) + "&inline=true";
+            return (
+              <a key={id} href={url} target="_blank" rel="noreferrer" title="open full image">
+                <img src={url} alt="" loading="lazy"
+                     onError={e => { e.currentTarget.parentElement.style.display = "none"; }} />
+              </a>
+            );
+          })}
+        </div>
+      )}
       {hint && <div className="ad-meta">↳ {hint}</div>}
     </div>);
   }
@@ -420,10 +465,10 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint }) {
 function Hero({ onStart }) { return (
   <div className="empty session-empty">
     <section className="hero-copy session-hero-copy">
-      <h1 className="hero-thesis">What are we <em>working on?</em></h1>
+      <h1 className="hero-thesis">{tr("hero.sessionQ1")} <em>{tr("hero.sessionQ2")}</em></h1>
       <div className="session-hero-actions">
         <button className="hero-primary" onClick={onStart}>
-          <span>Choose a workspace</span>
+          <span>{tr("hero.chooseWorkspace")}</span>
           <span className="hero-primary-icon" aria-hidden="true">↗</span>
         </button>
       </div>
@@ -433,7 +478,7 @@ function Hero({ onStart }) { return (
 function ChatHero() { return (
   <div className="empty chat-empty">
     <section className="hero-copy chat-hero-copy">
-      <h1 className="hero-thesis">Ask anything.</h1>
+      <h1 className="hero-thesis">{tr("hero.askAnything")}</h1>
     </section>
   </div>);}
 
@@ -454,42 +499,40 @@ function ModelNameInput({value, onCommit}) {
     }}/>;
 }
 
-function ProvidersTab() {
+function ProvidersTab({ flash, notice }) {
   const [cfg, setCfg] = useState(null);
   const [draft, setDraft] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [flash, setFlash] = useState("");
   const [reveal, setReveal] = useState({});
 
   const load = useCallback(async () => {
     try {
-      const response = await fetch(API+"/config/models");
-      if (!response.ok) throw new Error("Couldn't load providers.");
-      const value = await response.json();
+      const value = await requestJson("/config/models");
       setCfg(value);
       setDraft(JSON.parse(JSON.stringify(value)));
-    } catch(e) { setFlash("Couldn't load models."); }
-  }, []);
+    } catch(e) {
+      console.error(e);
+      flash(tr("settings.loadFailed"));
+    }
+  }, [flash]);
   useEffect(() => { load(); }, [load]);
 
   const save = async () => {
     if (!draft) return;
-    const validationError = validateCatalogDraft(draft);
-    if (validationError) { setFlash(validationError); return; }
+    // Belt and braces: the button is disabled and the reason is shown inline,
+    // so this must not also raise a toast for the same problem.
+    if (validateCatalogDraft(draft)) return;
     setSaving(true);
     try {
-      const response = await fetch(API+"/config/models", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(draft)});
-      if (!response.ok) {
-        let detail = ""; try { detail = (await response.json()).detail || ""; } catch (_) {}
-        throw new Error(detail || "Provider configuration is invalid.");
-      }
-      const value = await response.json();
+      const value = await requestJson("/config/models", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(draft)});
       setCfg(value);
       setDraft(JSON.parse(JSON.stringify(value)));
       window.dispatchEvent(new Event("sjtuclaw-model-catalog-changed"));
-      setFlash("Saved.");
-      setTimeout(()=>setFlash(""), 3500);
-    } catch(e) { setFlash(`Save failed: ${e.message || e}`); }
+      notice(tr("settings.saved"));
+    } catch(e) {
+      console.error(e);
+      flash(errorMessage(e, tr("settings.saveFailed")));
+    }
     setSaving(false);
   };
 
@@ -642,7 +685,6 @@ function ProvidersTab() {
         </section>
       ))}
       <button className="mc-add-btn" type="button" onClick={addProvider}>Add provider</button>
-      {flash && <div className="mc-flash">{flash}</div>}
       {validationError && <div className="mc-flash error">{validationError}</div>}
       <div className="mc-footer provider-save"><button className="mc-icon-btn" type="button" disabled={!dirty||saving} onClick={()=>setDraft(JSON.parse(JSON.stringify(cfg)))}>Revert</button><button className="dialog-confirm" type="button" disabled={!dirty||saving||!!validationError} onClick={save}>{saving?"Saving…":"Save providers"}</button></div>
     </div>
@@ -667,8 +709,12 @@ const RUNTIME_NUMERIC_RULES = {
     label:"Tool Result Context Budget", integer:true, min:128,
     requirement:"an integer greater than or equal to 128",
   },
-  max_tool_calls_per_turn: {
-    label:"Max Tool Calls Per Turn", integer:true, min:1,
+  max_tool_result_chars: {
+    label:"Tool Result Truncate Limit", integer:true, min:256,
+    requirement:"an integer greater than or equal to 256",
+  },
+  max_tool_calls_per_run: {
+    label:"Max Tool Calls Per Run", integer:true, min:1,
     requirement:"a positive integer",
   },
 };
@@ -711,93 +757,97 @@ function RuntimeNumberField({label, value, onValueChange, hint, step="1", min}) 
   );
 }
 
-function RuntimeTab() {
+function RuntimeTab({ flash, notice }) {
   const [vals, setVals] = useState(() => runtimeDraft({
     context_compaction_threshold:4000,
     keep_recent_turns:8,
     compaction_target_ratio:0.8,
     max_tool_result_context_tokens:8192,
-    max_tool_calls_per_turn:5,
+    max_tool_result_chars:8000,
+    max_tool_calls_per_run:64,
     shell:null,
   }));
   const [shells, setShells] = useState([]);
-  const [flash, setFlash] = useState(""); const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState(false);
   useEffect(() => { fetch(API+"/config/runtime").then(r=>r.json()).then(c=>setVals(runtimeDraft(c))).catch(()=>{}); }, []);
   useEffect(() => { fetch(API+"/config/shells").then(r=>r.json()).then(setShells).catch(()=>{}); }, []);
   const save = async () => {
     const parsed = parseRuntimeDraft(vals);
-    if (parsed.error) {
-      setFlash(parsed.error);
-      setTimeout(()=>setFlash(""), 5000);
-      return;
-    }
+    if (parsed.error) { flash(parsed.error); return; }
     setSaving(true);
     const body = parsed.body;
     try {
-      const r = await fetch(API+"/config/runtime", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
-      if (!r.ok) {
-        let detail = ""; try { detail = (await r.json()).detail || ""; } catch(_) {}
-        setFlash("Save failed" + (detail ? ": " + detail : "")); setTimeout(()=>setFlash(""), 5000);
-      } else {
-        setVals(runtimeDraft(body));
-        setFlash("Saved and applied."); setTimeout(()=>setFlash(""), 3000);
-      }
-    } catch(e) { setFlash("Save failed"); } setSaving(false);
+      await requestJson("/config/runtime", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+      setVals(runtimeDraft(body));
+      notice(tr("settings.saved"));
+    } catch(e) {
+      console.error(e);
+      flash(errorMessage(e, tr("settings.saveFailed")));
+    }
+    setSaving(false);
   };
   const setNumber = (key, value) => {
     setVals(current=>({...current, [key]:value}));
   };
   return (
     <div>
-      <RuntimeNumberField label="Context Compaction Threshold" value={vals.context_compaction_threshold}
-        onValueChange={value=>setNumber("context_compaction_threshold", value)} min="1"
-        hint="Older turns are summarized beyond this token count."/>
+      <RuntimeNumberField label="Context Compaction Threshold (tokens)" value={vals.context_compaction_threshold}
+        onValueChange={value=>setNumber("context_compaction_threshold", value)} min="1"/>
       <RuntimeNumberField label="Keep Recent Turns" value={vals.keep_recent_turns}
-        onValueChange={value=>setNumber("keep_recent_turns", value)} min="1"
-        hint="Recent turns kept unchanged while older ones are summarized."/>
+        onValueChange={value=>setNumber("keep_recent_turns", value)} min="1"/>
       <RuntimeNumberField label="Compaction Target Ratio" value={vals.compaction_target_ratio}
         onValueChange={value=>setNumber("compaction_target_ratio", value)} step="0.05" min="0.5"
         hint="After summarizing, aim for this fraction of the threshold."/>
-      <RuntimeNumberField label="Tool Result Context Budget" value={vals.max_tool_result_context_tokens}
-        onValueChange={value=>setNumber("max_tool_result_context_tokens", value)} min="128"
-        hint="Maximum combined tool-result tokens sent in one model request."/>
-      <RuntimeNumberField label="Max Tool Calls Per Turn" value={vals.max_tool_calls_per_turn}
-        onValueChange={value=>setNumber("max_tool_calls_per_turn", value)} min="1"
-        hint="Maximum tool calls accepted from one model response."/>
+      <RuntimeNumberField label="Tool Result Context Budget (tokens)" value={vals.max_tool_result_context_tokens}
+        onValueChange={value=>setNumber("max_tool_result_context_tokens", value)} min="128"/>
+      <RuntimeNumberField label="Tool Result Truncate Limit (characters)" value={vals.max_tool_result_chars}
+        onValueChange={value=>setNumber("max_tool_result_chars", value)} min="256"/>
+      <RuntimeNumberField label="Max Tool Calls Per Run" value={vals.max_tool_calls_per_run}
+        onValueChange={value=>setNumber("max_tool_calls_per_run", value)} min="1"/>
       <div className="settings-field">
-        <label>Shell</label>
+        <label>{tr("settings.shell")}</label>
         <input list="shell-list" value={vals.shell || ""} placeholder="(auto - platform default)"
                onChange={e=>setVals({...vals, shell:e.target.value})}/>
         <datalist id="shell-list">
           {shells.map(s => <option key={s.name} value={s.name}>{s.name} - {s.path} [{s.family}]</option>)}
         </datalist>
-        <div className="settings-note">Shell for running commands (Session only). Empty = auto.</div>
       </div>
       <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving}>Save</button></div>
-      {flash && <div className="settings-note" style={{color:"var(--petrol)"}}>{flash}</div>}
     </div>
   );
 }
 
-/* ── Settings: Personalize tab ────────────────────────────────────── */
-function PersonalizeTab() {
-  const [data, setData] = useState({system_prompt:"", soul:""});
-  const [flash, setFlash] = useState(""); const [saving, setSaving] = useState(false);
-  useEffect(() => { fetch(API+"/config/personalize").then(r=>r.json()).then(setData).catch(()=>{}); }, []);
+/* ── Settings: persona field (General tab) ────────────────────────── */
+function PersonaField({ flash, notice }) {
+  // null until it has actually loaded: saving an unloaded form is how a
+  // settings round trip used to blank a config file.
+  const [soul, setSoul] = useState(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    requestJson("/config/personalize")
+      .then(data => setSoul(data.soul || ""))
+      .catch(e => { console.error(e); flash(tr("settings.loadFailed")); });
+  }, [flash]);
   const save = async () => {
+    if (soul === null || saving) return;
     setSaving(true);
-    try { await fetch(API+"/config/personalize", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
-      setFlash("Saved and applied."); setTimeout(()=>setFlash(""), 3500);
-    } catch(e) { setFlash("Save failed"); } setSaving(false);
+    try {
+      await requestJson("/config/personalize", {
+        method:"PUT", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({soul}),
+      });
+      notice(tr("settings.saved"));
+    } catch(e) {
+      console.error(e);
+      flash(errorMessage(e, tr("settings.saveFailed")));
+    }
+    setSaving(false);
   };
   return (
     <div>
-      <div className="settings-section-label">System prompt</div>
-      <div className="settings-field"><textarea value={data.system_prompt} onChange={e=>setData({...data, system_prompt:e.target.value})}/></div>
-      <div className="settings-section-label" style={{marginTop:"14px"}}>Soul</div>
-      <div className="settings-field"><textarea value={data.soul} onChange={e=>setData({...data, soul:e.target.value})}/></div>
-      <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving}>Save</button></div>
-      {flash && <div className="settings-note" style={{color:"var(--petrol)"}}>{flash}</div>}
+      <div className="settings-section-label persona-label">{tr("settings.persona")}</div>
+      <div className="settings-field"><textarea value={soul ?? ""} onChange={e=>setSoul(e.target.value)}/></div>
+      <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving || soul === null}>{tr("common.save")}</button></div>
     </div>
   );
 }
@@ -839,6 +889,9 @@ const DEFAULT_THEME = (() => {
   const d = (UI_CONFIG && UI_CONFIG.default_theme) ? UI_CONFIG.default_theme : "dark";
   return THEMES.some(t => t.id === d) ? d : "dark";
 })();
+// Applied before the first render so every t() call and <html lang> agree.
+applyLocale(normalizeLocale(UI_CONFIG && UI_CONFIG.default_locale));
+
 const DEFAULT_ACCENT = (() => {
   const d = (UI_CONFIG && UI_CONFIG.default_accent) ? UI_CONFIG.default_accent : "green";
   return ACCENTS.some(a => a.id === d) ? d : "green";
@@ -861,32 +914,53 @@ function normalizeAccent(value, accents) {
   return list.some(a => a.id === value) ? value : DEFAULT_ACCENT;
 }
 
-function UITab({theme, setTheme, accent, setAccent}) {
+// White holds on a mid-dark fill but vanishes on a pastel one, so the ink is
+// chosen from the accent's own contrast rather than hand-picked per accent.
+// 2.6 is where white stops reading on a small glyph (the send arrow, pill text).
+const WHITE_INK_MIN_CONTRAST = 2.6;
+
+function contrastWithWhite(color) {
+  const hex = String(color).trim();
+  if (!/^#[0-9A-Fa-f]{6}$/.test(hex)) return null;
+  const linear = [1, 3, 5]
+    .map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  return 1.05 / (luminance + 0.05);
+}
+
+function UITab({theme, setTheme, accent, setAccent, onLocaleChange, flash, notice}) {
   return (
     <div>
-      <div className="settings-section-label">Theme</div>
+      <div className="settings-section-label">{tr("settings.theme")}</div>
       <div className="theme-grid theme-mode-grid">
         {THEMES.filter(t => t.id === "light" || t.id === "dark").map(t => (
           <button key={t.id} type="button" aria-pressed={theme===t.id}
             className={"theme-card" + (theme===t.id?" active":"")} onClick={()=>setTheme(t.id)}>
             <span className="theme-swatch">{t.swatches.map((c,i)=><i key={i} style={{background:c}}></i>)}</span>
-            <span className="tname">{t.name}</span>
+            <span className="tname">{tOr(`settings.theme.${t.id}`, t.name)}</span>
             <span className="choice-check" aria-hidden="true">{theme===t.id ? "✓" : ""}</span>
           </button>
         ))}
       </div>
-      <div className="settings-section-label accent-label">Accent</div>
+      <div className="settings-section-label accent-label">{tr("settings.accent")}</div>
       <div className="accent-grid">
         {ACCENTS.map(a => (
           <button key={a.id} type="button" aria-pressed={accent===a.id}
             className={"accent-card" + (accent===a.id ? " active" : "")}
             onClick={() => setAccent(a.id)}>
             <span className="accent-dot" style={{background:a.color}}></span>
-            <span className="accent-copy"><strong>{a.name}</strong></span>
+            <span className="accent-copy"><strong>{tOr(`settings.accent.${a.id}`, a.name)}</strong></span>
             <span className="choice-check" aria-hidden="true">{accent===a.id ? "✓" : ""}</span>
           </button>
         ))}
       </div>
+      <div className="settings-section-label locale-label">{tr("settings.language")}</div>
+      <select className="locale-select" value={currentLocale()}
+        onChange={(e)=>onLocaleChange(e.target.value)}>
+        {LOCALES.map(id => <option key={id} value={id}>{LOCALE_LABELS[id]}</option>)}
+      </select>
+      <PersonaField flash={flash} notice={notice}/>
     </div>
   );
 }
@@ -948,7 +1022,7 @@ function ParsedPreview({ att, ownerId, ownerType }) {
         </div>
       )}
       {(manifest.page_count || 0) > 1 && (
-        <div className="preview-pagination" aria-label="Preview pages">
+        <div className="preview-pagination" aria-label={tr("preview.pages")}>
           <button className="preview-page-button" aria-label="Previous page" onClick={() => setPage(Math.max(1, page-1))} disabled={page<=1}>‹</button>
           <span>{page} / {manifest.page_count}</span>
           <button className="preview-page-button" aria-label="Next page" onClick={() => setPage(Math.min(manifest.page_count, page+1))} disabled={page>=manifest.page_count}>›</button>
@@ -967,46 +1041,56 @@ function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect
   const isPdf = mime.includes("pdf") || /\.pdf$/i.test(att.filename || "");
   const hasParsed = /\.(pdf|docx|xlsx|txt|md|csv|json|xml|html)$/i.test(att.filename) || mime.startsWith("text/");
   const [tab, setTab] = useState("raw");
+  const [zoomed, setZoomed] = useState(false);
   const showTabs = isPdf && hasParsed;
   const previewable = attachments.filter(isNativePreview);
-  useEffect(() => { setTab("raw"); }, [att.attachment_id]);
+  const headingRef = useRef(null);
+  useEffect(() => { setTab("raw"); setZoomed(false); }, [att.attachment_id]);
+  useDialogLifecycle(onClose, headingRef);
   return (
-    <aside className="preview-panel" aria-label="Attachment preview">
-      <header className="preview-head">
-        <div className="preview-heading">
-          <span className="preview-eyebrow">{isImg ? "IMAGE PREVIEW" : "PDF PREVIEW"}</span>
-          <select className="preview-file-select" value={att.attachment_id}
-            onChange={e => onSelect(previewable.find(a => a.attachment_id === e.target.value) || att)}
-            title="Choose a file to preview">
-            {previewable.map(a => <option value={a.attachment_id} key={a.attachment_id}>{a.filename}</option>)}
-          </select>
+    <div className="overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <section className={"preview-panel"+(isImg?" image":"")} role="dialog" aria-modal="true"
+        aria-labelledby="attachment-preview-title">
+        <div className="preview-head">
+          <div className="preview-heading">
+            <span className="preview-eyebrow">{isImg ? "IMAGE PREVIEW" : "PDF PREVIEW"}</span>
+            <select ref={headingRef} className="preview-file-select" value={att.attachment_id}
+              onChange={e => onSelect(previewable.find(a => a.attachment_id === e.target.value) || att)}
+              id="attachment-preview-title" title="Choose a file to preview">
+              {previewable.map(a => <option value={a.attachment_id} key={a.attachment_id}>{a.filename}</option>)}
+            </select>
+          </div>
+          <div className="preview-actions">
+            <a className="preview-action" href={rawUrl} target="_blank" rel="noreferrer" title={tr("preview.openExternal")}>↗</a>
+            <a className="preview-action preview-download" href={downloadUrl} download={att.filename}
+              title={tr("common.download", {filename: att.filename})} aria-label={tr("common.download", {filename: att.filename})}>↓</a>
+            <button className="preview-action" type="button" onClick={onClose} title={tr("composer.closePreview")}>×</button>
+          </div>
         </div>
-        <div className="preview-actions">
-          <a className="preview-action" href={rawUrl} target="_blank" rel="noreferrer" title="Open in a new tab">↗</a>
-          <a className="preview-action preview-download" href={downloadUrl} download={att.filename}
-            title={"Download "+att.filename} aria-label={"Download "+att.filename}>↓</a>
-          <button className="preview-action" type="button" onClick={onClose} title="Close preview">×</button>
+        {showTabs && (
+          <nav className="preview-tabs" aria-label="PDF preview mode">
+            <button type="button" className={tab==="raw"?"active":""} onClick={()=>setTab("raw")}>原文件</button>
+            <button type="button" className={tab==="parsed"?"active":""} onClick={()=>setTab("parsed")}>解析文本</button>
+          </nav>
+        )}
+        <div className={"preview-body"+(isImg?" image":"")}>
+          {isImg
+            ? <img src={rawUrl} alt={att.filename} className={zoomed?"zoomed":""}
+                onClick={()=>setZoomed(z=>!z)}
+                title={zoomed?"Show to fit":"Show actual size"}/>
+            : isPdf
+              ? (showTabs && tab === "parsed" ? <ParsedPreview att={att} ownerId={ownerId} ownerType={ownerType}/>
+                 : <iframe src={rawUrl+"#toolbar=1&navpanes=0"} title={att.filename}></iframe>)
+              : hasParsed
+                ? <ParsedPreview att={att} ownerId={ownerId} ownerType={ownerType}/>
+                : <a href={rawUrl} target="_blank" rel="noreferrer">Download {att.filename}</a>}
         </div>
-      </header>
-      {showTabs && (
-        <nav className="preview-tabs" aria-label="PDF preview mode">
-          <button type="button" className={tab==="raw"?"active":""} onClick={()=>setTab("raw")}>原文件</button>
-          <button type="button" className={tab==="parsed"?"active":""} onClick={()=>setTab("parsed")}>解析文本</button>
-        </nav>
-      )}
-      <div className={"preview-body"+(isImg?" image":"")}>
-        {isImg
-          ? <img src={rawUrl} alt={att.filename}/>
-          : isPdf
-            ? (showTabs && tab === "parsed" ? <ParsedPreview att={att} ownerId={ownerId} ownerType={ownerType}/>
-               : <iframe src={rawUrl+"#toolbar=1&navpanes=0"} title={att.filename}></iframe>)
-            : hasParsed
-              ? <ParsedPreview att={att} ownerId={ownerId} ownerType={ownerType}/>
-              : <a href={rawUrl} target="_blank" rel="noreferrer">Download {att.filename}</a>}
-      </div>
-    </aside>
+      </section>
+    </div>
   );
 }
+
+const DIALOG_FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])";
 
 function useDialogLifecycle(onClose, initialFocusRef) {
   const onCloseRef = useRef(onClose);
@@ -1018,7 +1102,21 @@ function useDialogLifecycle(onClose, initialFocusRef) {
       if (event.key === "Escape") {
         event.preventDefault();
         onCloseRef.current();
+        return;
       }
+      if (event.key !== "Tab") return;
+      const dialog = initialFocusRef.current?.closest("[role=dialog]");
+      if (!dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll(DIALOG_FOCUSABLE))
+        .filter(el => !el.disabled && el.tabIndex >= 0);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      // Focus can escape through the browser chrome and land in the page
+      // behind; pull it back into the dialog instead of cycling the document.
+      if (!dialog.contains(document.activeElement)) { event.preventDefault(); first.focus(); return; }
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
@@ -1029,10 +1127,30 @@ function useDialogLifecycle(onClose, initialFocusRef) {
 }
 
 /* ── Settings: Auth tab (SJTU credentials) ───────────────────────── */
-function AuthTab() {
+const SJTU_SITES = [
+  {key: "jcourse", host: "course.sjtu.plus", method: "key"},
+  {key: "jwxt", host: "i.sjtu.edu.cn", method: "browser"},
+  {key: "icourse", host: "icourse163.org", method: "browser"},
+  {key: "my_sjtu", host: "my.sjtu.edu.cn", method: "none"},
+];
+
+function authState(site, status) {
+  const entry = status ? status[site.key] : null;
+  if (!entry) return {tone: "idle", label: tr("settings.auth.checking")};
+  if (site.method === "none") {
+    return entry.enabled
+      ? {tone: "on", label: tr("settings.auth.ready")}
+      : {tone: "off", label: tr("settings.auth.notSetup")};
+  }
+  if (!entry.configured) return {tone: "off", label: tr("settings.auth.notSignedIn")};
+  return entry.valid === false
+    ? {tone: "warn", label: tr("settings.auth.expired")}
+    : {tone: "on", label: tr("settings.auth.signedIn")};
+}
+
+function AuthTab({ flash, notice }) {
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [flash, setFlash] = useState("");
   const [jkey, setJkey] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [active, setActive] = useState(null); // {site,label,login_url} in-progress login
@@ -1041,15 +1159,17 @@ function AuthTab() {
     setLoading(true);
     try {
       setStatus(await requestJson(`/auth/sjtu/status${withProbe ? "?probe=1" : ""}`));
-      setFlash("");
-    } catch (e) { setFlash("Failed to load status: " + (e?.message || e)); }
+    } catch (e) {
+      console.error(e);
+      flash(tr("settings.authStatusFailed"));
+    }
     finally { setLoading(false); }
-  }, []);
+  }, [flash]);
   useEffect(() => { refresh(false); }, [refresh]);
 
   const startLogin = async (site) => {
-    try { setActive(await requestJson(`/auth/sjtu/${site}/begin`, {method: "POST"})); setFlash(""); }
-    catch (e) { setFlash("Cannot start login: " + (e?.message || e)); }
+    try { setActive(await requestJson(`/auth/sjtu/${site}/begin`, {method: "POST"})); }
+    catch (e) { console.error(e); flash(tr("settings.authStartFailed")); }
   };
   // Notify the desktop shell (Qt cookie capture) via a completion URL; the
   // app reloads and reopens Settings on the Authentication tab with a toast.
@@ -1064,127 +1184,96 @@ function AuthTab() {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({ api_key: jkey.trim() }),
       });
-      setFlash(`Saved. ${r.user?.username || r.user?.id || "?"}`);
+      notice(tr("settings.saved"));
       setJkey("");
       refresh(false);
-    } catch (e) { setFlash("Save failed: " + (e?.message || e)); }
+    } catch (e) { console.error(e); flash(errorMessage(e, tr("settings.saveFailed"))); }
     finally { setSavingKey(false); }
   };
 
-  const badge = (ok) => ok === true ? "Configured" : ok === false ? "Not configured" : "…";
-  const validity = (site) => {
-    const conf = status?.[site]?.configured;
-    if (conf === false) return ""; // no validity claim before it is configured
-    const valid = status?.[site]?.valid;
-    if (valid === true) return " · Valid";
-    if (valid === false) return " · Invalid/expired";
-    return "";
-  };
-  const statusLine = (site) =>
-    `Status: ${badge(status ? status[site]?.configured : undefined)}${validity(site)}`;
   // Browser sign-in only works inside the desktop app's embedded browser
   // (the Qt cookie capture lives there). entry=webgui marks desktop mode.
   const isDesktop = new URLSearchParams(window.location.search).get("entry") === "webgui";
   const frame = {width: "100%", height: "360px", border: "1px solid var(--hairline)", borderRadius: "14px", background: "var(--canvas-alt)"};
 
-  const browserRow = (site, label) => (
-    <div key={site}>
-      <div className="settings-section-label" style={{marginTop: "24px"}}>{label}</div>
-      <div className="settings-note">{statusLine(site)}</div>
-      {active && active.site === site ? (
-        active.dialog ? (
-          <div className="settings-field" style={{marginTop: "12px"}}>
-            <div className="settings-note">
-              A login window has opened. After signing in there, it closes by
-              itself and this page refreshes automatically.
-            </div>
-            <div className="dialog-row">
-              <button className="dialog-cancel" onClick={() => setActive(null)}>Cancel</button>
-              <button className="dialog-cancel" onClick={openFullPage}>Open in full page</button>
-            </div>
-          </div>
-        ) : (
-          <div className="settings-field" style={{marginTop: "12px"}}>
-            <iframe src={active.login_url} title={active.label} style={frame}
-                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups"/>
-            <div className="settings-note" style={{marginTop: "10px"}}>
-              The iframe login often cannot hold a session (third-party cookies).
-              Prefer "Open in full page": sign in there and the app returns
-              automatically once the session is captured.
-            </div>
-            <div className="dialog-row">
-              <button className="dialog-cancel" onClick={() => setActive(null)}>Cancel</button>
-              <button className="dialog-cancel" onClick={openFullPage}>Open in full page</button>
-              <button className="dialog-confirm" onClick={finishLogin}>✓ Finish &amp; save</button>
-            </div>
-          </div>
-        )
-      ) : isDesktop ? (
-        <div className="settings-save-row">
-          <button className="dialog-confirm" onClick={() => startLogin(site)}>Sign in</button>
-        </div>
-      ) : null}
+  const loginInProgress = () => (
+    <div>
+      {active.dialog
+        ? <p className="settings-note">{tr("settings.auth.finishInWindow")}</p>
+        : <iframe src={active.login_url} title={active.label} style={frame}
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"/>}
+      <div className="dialog-row">
+        <button className="dialog-cancel" onClick={() => setActive(null)}>{tr("common.cancel")}</button>
+        <button className="dialog-cancel" onClick={openFullPage}>{tr("settings.auth.openFullPage")}</button>
+        {!active.dialog && <button className="dialog-confirm" onClick={finishLogin}>{tr("settings.auth.finishSave")}</button>}
+      </div>
     </div>
   );
 
+  const siteCard = (site) => {
+    const state = authState(site, status);
+    const signingIn = active && active.site === site.key;
+    return (
+      <div className="mc-card auth-site" key={site.key}>
+        <div className="auth-site-head">
+          <span className="auth-site-id">{site.host} · {tr(`settings.site.${site.key}`)}</span>
+          <span className={"auth-pill " + state.tone}><i className="dot"></i>{state.label}</span>
+        </div>
+        {signingIn ? loginInProgress() : site.method === "key" ? (
+          <div className="settings-field auth-key-row">
+            <input placeholder={tr("settings.auth.keyPlaceholder")} value={jkey}
+                   aria-label={tr("settings.auth.keyLabel")}
+                   onChange={e => setJkey(e.target.value)}
+                   onKeyDown={e => { if (e.key === "Enter" && jkey.trim() && !savingKey) saveJCourse(); }}/>
+            <button className="dialog-confirm" onClick={saveJCourse}
+                    disabled={savingKey || !jkey.trim()}>
+              {savingKey ? tr("settings.auth.verifying") : tr("common.save")}
+            </button>
+          </div>
+        ) : site.method === "browser" && isDesktop ? (
+          <button className="mc-icon-btn auth-action" type="button" onClick={() => startLogin(site.key)}>
+            {state.tone === "off" ? tr("settings.auth.signIn") : tr("settings.auth.signInAgain")}
+          </button>
+        ) : site.method === "browser" ? (
+          <p className="settings-note">{tr("settings.auth.desktopOnly")}</p>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <div>
-      <div className="settings-section-label">SJTU website credentials</div>
-      <div className="settings-save-row">
-        <button className="dialog-confirm" onClick={() => refresh(true)} disabled={loading}>
-          {loading ? "Checking…" : "Re-check status"}
+      <div className="auth-head">
+        <div className="settings-section-label">{tr("settings.auth.sites")}</div>
+        <button className="mc-icon-btn" type="button" onClick={() => refresh(true)} disabled={loading}>
+          {loading ? tr("settings.auth.checking") : tr("settings.auth.recheck")}
         </button>
       </div>
-      {!isDesktop && <div className="settings-note">Sign-in requires the desktop app.</div>}
-
-      <div className="settings-section-label" style={{marginTop: "24px"}}>course.sjtu.plus — Course Community (选课社区)</div>
-      <div className="settings-note">{statusLine("jcourse")}</div>
-      <div className="settings-field">
-        <label>API key</label>
-        <input placeholder="Paste a jc_... API key" value={jkey}
-               onChange={e => setJkey(e.target.value)}/>
-      </div>
-      <div className="settings-save-row">
-        <button className="dialog-confirm" onClick={saveJCourse} disabled={savingKey || !jkey.trim()}>
-          {savingKey ? "Verifying…" : "Save &amp; verify"}
-        </button>
-      </div>
-
-      {browserRow("jwxt", "i.sjtu.edu.cn — Academic Affairs (教务系统)")}
-      {browserRow("icourse", "icourse163.org — China University MOOC (中国大学MOOC)")}
-
-      <div className="settings-section-label" style={{marginTop: "24px"}}>my.sjtu.edu.cn — Portal</div>
-      <div className="settings-note">
-        Not supported yet.
-        {status ? ` Status: ${status.my_sjtu?.enabled ? "Enabled" : "Disabled"}` : ""}
-      </div>
-
-      {flash && <div className="settings-note" style={{color: "var(--petrol)"}}>{flash}</div>}
+      <div className="mc-list auth-list">{SJTU_SITES.map(siteCard)}</div>
     </div>
   );
 }
 
-function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, initialTab }) {
+function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, onLocaleChange, flash, notice, initialTab }) {
   const [tab, setTab] = useState(initialTab || "ui");
   const closeRef = useRef(null);
   useDialogLifecycle(onClose, closeRef);
   const tabs = [
-    {id:"ui", label:"Appearance"},
-    {id:"providers", label:"Providers"},
-    {id:"runtime", label:"Runtime"},
-    {id:"personalize", label:"Personalization"},
-    {id:"auth", label:"Authentication"},
+    {id:"ui", label:tr("settings.tab.general")},
+    {id:"providers", label:tr("settings.tab.providers")},
+    {id:"runtime", label:tr("settings.tab.runtime")},
+    {id:"auth", label:tr("settings.tab.authentication")},
   ];
   const activeTab = tabs.find(t => t.id === tab) || tabs[0];
   return (
     <div className="overlay settings-overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
       <div className="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="settings-head">
-          <div className="title" id="settings-title">Settings</div>
-          <button ref={closeRef} className="close" onClick={onClose} aria-label="Close settings"><Icon name="close"/></button>
+          <div className="title" id="settings-title">{tr("settings.title")}</div>
+          <button ref={closeRef} className="close" onClick={onClose} aria-label={tr("settings.close")}><Icon name="close"/></button>
         </div>
         <div className="settings-body">
-          <nav className="settings-tabs" role="tablist" aria-label="Settings sections">
+          <nav className="settings-tabs" role="tablist" aria-label={tr("settings.sections")}>
             {tabs.map(t => (
               <button key={t.id} type="button" role="tab" aria-selected={tab===t.id}
                 aria-controls={`settings-panel-${t.id}`} id={`settings-tab-${t.id}`}
@@ -1197,12 +1286,12 @@ function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, initialTa
             <header className="settings-pane-head">
               <h2>{activeTab.label}</h2>
             </header>
-            {tab==="providers" && <ProvidersTab/>}
-            {tab==="runtime" && <RuntimeTab/>}
-            {tab==="personalize" && <PersonalizeTab/>}
-            {tab==="auth" && <AuthTab/>}
+            {tab==="providers" && <ProvidersTab flash={flash} notice={notice}/>}
+            {tab==="runtime" && <RuntimeTab flash={flash} notice={notice}/>}
+            {tab==="auth" && <AuthTab flash={flash} notice={notice}/>}
             {tab==="ui" && (
-              <UITab theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent}/>
+              <UITab theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent}
+                onLocaleChange={onLocaleChange} flash={flash} notice={notice}/>
             )}
           </div>
         </div>
@@ -1258,9 +1347,9 @@ function NewChatDialog({ onCreate, onClose }) {
     </div>);}
 
 /* ── Workspace dialog (session creation requires a workspace) ─────── */
-function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) {
-  const [path, setPath] = useState(initialPath || "");
-  const [title, setTitle] = useState(initialTitle || "New Session");
+function WorkspaceDialog({ onClose, createSession }) {
+  const [path, setPath] = useState("");
+  const [title, setTitle] = useState("New Session");
   const [val, setVal] = useState(null);
   const [checking, setChecking] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -1271,7 +1360,6 @@ function WorkspaceDialog({ onClose, createSession, initialPath, initialTitle }) 
   const popupRef = useRef(null);
   const compTimer = useRef(null);
   useDialogLifecycle(onClose, inputRef);
-  useEffect(() => { if (initialPath) validate(initialPath); /* mount only */ }, []);
   useEffect(() => () => {
     if (compTimer.current) clearTimeout(compTimer.current);
   }, []);
@@ -1474,7 +1562,7 @@ function PermissionPicker({value, onChange, disabled}) {
             if (!disabled) setOpen(true);
           }
         }}
-        title="Permission mode: how write/shell tools are approved">
+        title={tr("composer.permissionMode")}>
         <span>{selected.label}</span>
       </button>
       {open && (
@@ -1577,8 +1665,8 @@ function ModelPicker({catalog, selection, onChange, disabled}) {
   const effortIndex = EFFORT_LEVELS.indexOf(effort);
   const value = selection ? `${selection.provider_id}/${selection.model_name}` : "";
   return <ComposerChoicePicker id="composer-model" value={value}
-    label={`${modelLabel(catalog,selection)} · ${effort}`}
-    title="Model and reasoning effort" options={options} disabled={disabled}
+    label={modelLabel(catalog, selection)}
+    title={tr("composer.model")} options={options} disabled={disabled}
     onChange={option=>onChange(selectionForModel(option.entry,effort))}
     footer={<div className="model-effort-control">
       <div className="model-effort-head"><span>Effort</span><strong>{effort}</strong></div>
@@ -1642,7 +1730,10 @@ function App() {
   const [theme, setThemeState] = useState(() => normalizeTheme(UI_CONFIG && UI_CONFIG.default_theme));
   const [accent, setAccentState] = useState(() => normalizeAccent(UI_CONFIG && UI_CONFIG.default_accent));
   const [dropActive, setDropActive] = useState(false);
-  const [uploading, setUploading] = useState(0); // 0=done, 0-100=percent
+  // Which owner a file is on the wire for, and how far along. Keyed because
+  // the progress bar is view state: an unkeyed counter left a frozen bar on
+  // whichever context the user switched to.
+  const [uploading, setUploading] = useState(null);
   // The workspace stage owns the page scrollbar; keeping the ref on that
   // viewport preserves auto-scroll while leaving the message column centered.
   const convRef = useRef(null);
@@ -1662,8 +1753,11 @@ function App() {
   const uiRevisionRef = useRef(Number(UI_CONFIG && UI_CONFIG.revision) || 0);
   const uiSaveChainRef = useRef(Promise.resolve());
   const sendInFlightRef = useRef(new Set());
+  // Interaction ids with a decision on the wire. The optimistic clear below is
+  // synchronous, so a double click would otherwise read the same pending card
+  // twice and submit it twice.
+  const resolvingRef = useRef(new Set());
   const [cmd, setCmd] = useState({open:false, items:[], replaceFrom:0, selected:0});
-  const [wsInit, setWsInit] = useState(null); // {path, name} prefill for the WorkspaceDialog
   const cmdTimer = useRef(null);
   const cmdPopupRef = useRef(null);
   const dispatchingRef = useRef(false); // re-entry guard for slash dispatch (across the async boundary)
@@ -1675,7 +1769,7 @@ function App() {
   );
   const [mathTick, setMathTick] = useState(0); // bumped once when lazy KaTeX becomes ready
   const renderedMessages = useMemo(
-    () => groupToolRuns(validMessages),
+    () => groupToolRuns(groupImageRuns(dropRedundantAttachmentChips(validMessages))),
     [validMessages],
   );
   const previewableAttachments = useMemo(
@@ -1805,10 +1899,18 @@ function App() {
     noticeTimerRef.current = setTimeout(() => { setNotice(""); noticeTimerRef.current = null; }, 4500);
   }, []);
 
-  // Phase 3: live countdown for the pending approval banner. At 0 the server
-  // has expired the request (waitForDecision returns 'expired'), so clear the
-  // stale banner and tell the user - otherwise they'd approve an approval the
-  // runtime already gave up on.
+  // Expire a pending approval: the card goes, the run goes back to streaming,
+  // and only for the request that actually expired.
+  const dropExpiredApproval = useCallback((key, approvalId, message) => {
+    setRunsByOwner(prev => clearPending(prev, key, "approval", approvalId));
+    setRejecting(false);
+    setRejectDraft("");
+    if (message) showNotice(message);
+  }, [showNotice]);
+
+  // Phase 3: live countdown for the pending approval banner. The runtime owns
+  // the deadline and says so with approval_expired; this only counts down the
+  // wait, so a lost stream can never strand the card it stops at zero.
   useEffect(() => {
     if (!pendingApproval) { setApprovalCountdown(0); return; }
     const approvalKey = currentKey;
@@ -1820,14 +1922,11 @@ function App() {
       setApprovalCountdown(remaining);
       if (remaining <= 0) {
         clearInterval(id);
-        setRunsByOwner(prev => {
-          const run = prev[approvalKey];
-          if (!run || run.pendingApproval?.approval_id !== approvalId) return prev;
-          return {...prev, [approvalKey]: {...run, pendingApproval:null, status:"streaming"}};
-        });
-        setRejecting(false);
-        setRejectDraft("");
-        showNotice("Approval timed out - claw was told it expired.");
+        // Fallback only: the runtime sends approval_expired at the same
+        // deadline. If that frame never arrived, the stream is gone and
+        // leaving the card up would strand the run with nothing to click.
+        dropExpiredApproval(approvalKey, approvalId,
+          "Approval timed out - the tool was denied.");
       }
     }, 1000);
     return () => clearInterval(id);
@@ -1901,14 +2000,12 @@ function App() {
         });
         uiRevisionRef.current = Number(result && result.revision) || uiRevisionRef.current + 1;
       } catch (e) {
-        try {
-          await reloadUiPreferences();
-          flash(e?.status === 409
-            ? "Appearance changed in another tab. Latest settings restored."
-            : `Couldn't save appearance. Saved settings restored.`);
-        } catch (reloadError) {
-          flash(`Couldn't save appearance: ${e.message}`);
-        }
+        console.error(e);
+        // Pull back whatever did land: the value snapping back says more than a
+        // sentence about revisions, and the failure itself gets one sentence.
+        try { await reloadUiPreferences(); }
+        catch (reloadError) { console.error(reloadError); }
+        flash(tr("settings.saveFailed"));
       }
     };
     const queued = uiSaveChainRef.current.then(save, save);
@@ -1928,13 +2025,31 @@ function App() {
     void persistUiPreference({default_accent: next});
   }, [persistUiPreference]);
 
+  // Language is applied once at module load, so switching means writing the
+  // preference and reloading. The alternative is a UI half in one language and
+  // half in another, and the Qt shell rebuilds its native tray menu anyway.
+  const changeLocale = useCallback((value) => {
+    const next = normalizeLocale(value);
+    if (next === currentLocale()) return;
+    void persistUiPreference({default_locale: next}).then(() => window.location.reload());
+  }, [persistUiPreference]);
+
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     document.documentElement.style.colorScheme = THEMES.find(t => t.id === theme)?.tone || "dark";
   }, [theme]);
   useEffect(() => {
-    document.documentElement.setAttribute("data-accent", accent);
-  }, [accent]);
+    const root = document.documentElement;
+    root.setAttribute("data-accent", accent);
+    // Read back what the cascade applied instead of trusting one source: the
+    // picker also carries colours from config and the two can disagree.
+    const applied = getComputedStyle(root);
+    const contrast = contrastWithWhite(applied.getPropertyValue("--accent"));
+    if (contrast === null) { root.style.removeProperty("--accent-ink"); return; }
+    const dark = applied.getPropertyValue("--accent-ink-dark").trim();
+    root.style.setProperty("--accent-ink",
+      contrast >= WHITE_INK_MIN_CONTRAST ? "#ffffff" : (dark || "#101214"));
+  }, [accent, theme]);
 
   const loadPermissions = useCallback(async () => {
     try {
@@ -2073,52 +2188,65 @@ function App() {
     const pattern = signatureFor(tool_name, args);
     if (!pattern) { resolveApproval("approve"); return; } // nothing to pin a rule to
     try {
-      await fetch(API+"/approvals/rules", {
+      await api("/approvals/rules", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({kind:"allow", tool:tool_name, pattern, scope:"persistent"}),
       });
       showNotice(`Rule added: ${tool_name} "${pattern}" will auto-approve next time.`);
-    } catch (e) { /* still approve below */ }
+    } catch (e) { /* the rule is a bonus; the approval below still stands */ }
     resolveApproval("approve");
   };
 
   const resolveApproval = async (decision, reason) => {
     if (!pendingApproval) return;
     const aid = pendingApproval.approval_id;
+    if (resolvingRef.current.has(aid)) return;
+    resolvingRef.current.add(aid);
     const key = currentKey;
-    setRunsByOwner(prev => {
-      const run = prev[key];
-      if (!run || run.pendingApproval?.approval_id !== aid) return prev;
-      return {...prev, [key]: {...run, pendingApproval:null, status:"streaming"}};
-    });
+    const interaction = pendingApproval;
+    setRunsByOwner(prev => clearPending(prev, key, "approval", aid));
     setRejecting(false);
     setRejectDraft("");
     try {
-      await fetch(API+"/approvals/"+aid+"/"+decision, {
+      await api("/approvals/"+aid+"/"+decision, {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify(decision === "reject" ? {reason: (reason||"").trim() || "rejected by user"} : {}),
       });
-    } catch(e) { flash("Couldn't submit the approval decision."); }
+    } catch(e) {
+      // The run is still parked on this request, so nothing will resume it. Put
+      // the card back - unless a newer request already took its place - rather
+      // than leaving a stream that can never stream.
+      setRunsByOwner(prev => restorePending(prev, key, "approval", interaction));
+      flash(e?.status === 404
+        ? "That approval is no longer known to the run. Stop and resend."
+        : "Couldn't send the decision - try again.");
+    } finally {
+      resolvingRef.current.delete(aid);
+    }
   };
 
   const resolveAsk = async (answer) => {
     if (!pendingAsk) return;
     const aid = pendingAsk.ask_id;
+    if (resolvingRef.current.has(aid)) return;
+    resolvingRef.current.add(aid);
     const key = currentKey;
-    // Optimistic clear BEFORE the fetch; the server-side waitForAnswer poll
-    // observes the answer and the run resumes, streaming the tool_result.
-    setRunsByOwner(prev => {
-      const run = prev[key];
-      if (!run || run.pendingAsk?.ask_id !== aid) return prev;
-      return {...prev, [key]: {...run, pendingAsk:null, status:"streaming"}};
-    });
+    const interaction = pendingAsk;
+    setRunsByOwner(prev => clearPending(prev, key, "ask", aid));
     setAskDraft("");
     try {
-      await fetch(API+"/asks/"+aid+"/answer", {
+      await api("/asks/"+aid+"/answer", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({answer}),
       });
-    } catch(e) { flash("Couldn't submit the answer."); }
+    } catch(e) {
+      setRunsByOwner(prev => restorePending(prev, key, "ask", interaction));
+      flash(e?.status === 404
+        ? "That question is no longer known to the run. Stop and resend."
+        : "Couldn't send the answer - try again.");
+    } finally {
+      resolvingRef.current.delete(aid);
+    }
   };
 
   const loadSessions = useCallback(async () => {
@@ -2230,7 +2358,7 @@ function App() {
 
   const startContext = useCallback(() => {
     if (mode === "chat") setShowNewChat(true);
-    else { setWsInit(null); setShowWorkspace(true); }
+    else { setShowWorkspace(true); }
   }, [mode]);
 
   const onSessionCreated = async (s) => {
@@ -2260,7 +2388,9 @@ function App() {
       setRejecting(false);
       setRejectDraft("");
       const targetKey = ownerKey(targetMode, id);
-      if (!runsByOwner[targetKey]) {
+      // The ref, not the render closure: a run that started or finished since
+      // this render must be seen the same way refreshMessages sees it.
+      if (!runsByOwnerRef.current[targetKey]) {
         dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
       }
       await loadAttachments(id, targetMode, requestSeq);
@@ -2288,7 +2418,10 @@ function App() {
       setModelSelection(effectiveSelection(modelCatalog, null));
       setRejecting(false);
       setRejectDraft("");
-      dispatchMsg({type:"set", msgs:[]});
+      // No conversation to clear: with no context selected the view resolves
+      // its messages from the empty owner key. Dispatching here used to fall
+      // back to the key being left behind and wiped a chat that might still be
+      // streaming, and the switch-back refresh skips an active run on purpose.
     }
   };
 
@@ -2313,15 +2446,18 @@ function App() {
       await api(base+ownerId, { method:"DELETE" });
       if (targetMode === "chat") setChats(p => p.filter(c => c.chat_id!==ownerId));
       else setSessions(p => p.filter(s => s.session_id!==ownerId));
-      if (currentByMode[targetMode]===ownerId) {
-        setCurrentByMode(prev => ({...prev, [targetMode]:""}));
-        setPreviewAtt(null);
-        setAttachments([]);
-        setStagedAttachments([]);
-        setPermMode("ask");
-        setModelSelection(effectiveSelection(modelCatalog, null));
-        dispatchMsg({type:"set", msgs:[]});
-      }
+      // Everything below is scoped to the deleted owner: the user may have
+      // opened another context while the DELETE was in flight, and the view
+      // state belongs to whoever is on screen now.
+      const deletedKey = ownerKey(targetMode, ownerId);
+      dispatchOwnerMsg(deletedKey, {type:"set", msgs:[]});
+      setCurrentByMode(prev => selectionAfterDelete(prev, targetMode, ownerId));
+      if (currentKeyRef.current !== deletedKey) return;
+      setPreviewAtt(null);
+      setAttachments([]);
+      setStagedAttachments([]);
+      setPermMode("ask");
+      setModelSelection(effectiveSelection(modelCatalog, null));
     } catch(e) { flash(`Couldn't delete that ${targetMode}.`); }
   };
 
@@ -2370,12 +2506,7 @@ function App() {
       const r = await fetch(API+"/commands/complete?input="+encodeURIComponent(v));
       if (!r.ok) return;
       const res = await r.json();
-      // The /session family (session new/list/switch/rename/delete) is not
-      // offered in the web UI - sessions are managed via the sidebar.
-      const items = (res.items || []).filter(it => {
-        const token = String(it.insert || it.label || "").trim().split(/\s+/, 1)[0].toLowerCase().replace(/^\//, "");
-        return token !== "session";
-      });
+      const items = res.items || [];
       if (!items.length || res.kind === "none") {
         setCmd({open:false, items:[], replaceFrom:0, selected:0});
       } else {
@@ -2395,11 +2526,6 @@ function App() {
     const commandName = text.trim().split(/\s+/, 1)[0].toLowerCase();
     if (mode === "chat" && commandName !== "/compact") {
       flash("Only /compact is available in Chat; other slash commands and skills require a Session.");
-      return;
-    }
-    // The /session family is not available in the web UI.
-    if (commandName === "/session") {
-      flash("Session commands are not available in the web UI; use the sidebar to manage sessions.");
       return;
     }
     if (dispatchingRef.current) return;
@@ -2424,27 +2550,7 @@ function App() {
       if (outcome.kind === "error") { flash(outcome.message || "Unknown command."); restore(); return; }
       if (outcome.kind === "result") {
         const r = outcome.result || {};
-        const ik = r.intent_kind;
-        // Stateless session intents are fulfilled server-side (IntentExecutor);
-        // sync local state from the result.
-        if (ik === "list_sessions") {
-          await loadSessions();
-        } else if (ik === "switch_session") {
-          await switchContext(r.session_id, "session");
-        } else if (ik === "rename_session") {
-          await loadSessions();
-        } else if (ik === "delete_session") {
-          await loadSessions();
-          if (r.session_id === currentByMode.session) {
-            setCurrentByMode(prev => ({...prev, session:""}));
-            setPreviewAtt(null);
-            setAttachments([]);
-            setPermMode("ask");
-            dispatchMsg({type:"set", msgs:[]});
-          }
-        } else {
-          if (currentId) loadAttachments(currentId, mode);  // /file etc. -> refresh chips
-        }
+        if (currentId) loadAttachments(currentId, mode);
         dispatchMsg({type:"add-cmd", result: r});
       } else if (outcome.kind === "intent" && outcome.intent) {
         const it = outcome.intent;
@@ -2455,24 +2561,8 @@ function App() {
           send(it.task, it.skill_name);
           return;  // textarea already cleared; send owns the stream
         }
-        if (it.kind === "exit") {
-          // A web tab can't/shouldn't exit the server; tell the user to close it.
-          flash("/exit is a CLI command. Close this tab to leave.");
-          restore();
-          return;
-        }
-        try {
-          if (it.kind === "create_session") {
-            if (it.workspace) { await createSession(it.workspace, it.name); }
-            else { setWsInit({path:"", name: it.name || ""}); setShowWorkspace(true); }
-          }
-        } catch(e) {
-          // Direct create failed (e.g. invalid workspace) -> fall back to the
-          // dialog pre-filled so the user can fix it instead of losing input.
-          if (it.kind === "create_session" && it.workspace) {
-            setWsInit({path: it.workspace, name: it.name || ""}); setShowWorkspace(true);
-          } else { flash(e.message || "Command failed."); }
-        }
+        flash("Unknown command action.");
+        restore();
       }
       setCmd({open:false, items:[], replaceFrom:0, selected:0});
     } finally {
@@ -2484,7 +2574,7 @@ function App() {
     if (!v.trim()) return;
     if (!modelReady) { flash("Choose an available model before sending."); return; }
     if (loading || dispatchingRef.current) return;  // don't dispatch/send while a chat stream or command dispatch is active
-    if (v.trim().startsWith("/") && mode === "session") dispatchSlashCommand(v);
+    if (v.trim().startsWith("/") && (mode === "session" || v.trim().split(/\s+/, 1)[0] === "/compact")) dispatchSlashCommand(v);
     else send(v);
   };
 
@@ -2517,13 +2607,13 @@ function App() {
     if (!uploadOwnerId) return;
     const uploadKey = ownerKey(uploadMode, uploadOwnerId);
     const isViewingUpload = () => currentKeyRef.current === uploadKey;
-    setUploading(1);
+    setUploading({key: uploadKey, percent: 1});
     const xhr = new XMLHttpRequest();
     const fd = new FormData();
     fd.append("file", file);
     xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable && isViewingUpload()) {
-        setUploading(Math.round(100*e.loaded/e.lengthComputable));
+      if (e.lengthComputable) {
+        setUploading({key: uploadKey, percent: Math.round(100*e.loaded/e.lengthComputable)});
       }
     };
     xhr.onload = () => {
@@ -2539,10 +2629,10 @@ function App() {
         } catch(e) {
           dispatchOwnerMsg(uploadKey, {type:"add-uploaded", filename:file.name});
         }
-        if (isViewingUpload()) setUploading(0);
-      } else { flash("Upload failed."); if (isViewingUpload()) setUploading(0); }
+        setUploading(null);
+      } else { flash("Upload failed."); setUploading(null); }
     };
-    xhr.onerror = () => { flash("Upload failed."); if (isViewingUpload()) setUploading(0); };
+    xhr.onerror = () => { flash("Upload failed."); setUploading(null); };
     xhr.open("POST", API+"/attachments?"+ownerQuery(uploadMode, uploadOwnerId)+"&source="+encodeURIComponent(source||"web_upload"));
     xhr.send(fd);
     if (taRef.current) taRef.current.focus();
@@ -2630,6 +2720,7 @@ function App() {
     if (!text || !text.trim()) return;
     const runMode = mode;
     const body = text.trim();
+    const viewAtSubmit = currentKeyRef.current;
     let runOwnerId = currentId;
     if (!runOwnerId && runMode === "chat") {
       if (creatingChatRef.current) return;
@@ -2654,8 +2745,13 @@ function App() {
     const isViewingRun = () => currentKeyRef.current === runKey;
     dispatchOwnerMsg(runKey, {type:"add", msg:{type:"user", content:body}});
     dispatchOwnerMsg(runKey, {type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
-    setComposerValue("");
-    setStagedAttachments([]);
+    // Clear the draft the user submitted, not whatever is in the box now: a
+    // chat created during the await may have let them open another context and
+    // start a different draft.
+    if (currentKeyRef.current === viewAtSubmit || currentKeyRef.current === runKey) {
+      setComposerValue("");
+      setStagedAttachments([]);
+    }
     setOwnerRun(runKey, {status:"streaming", mode:runMode, ownerId:runOwnerId, pendingApproval:null, startedAt:Date.now()});
     const controller = new AbortController();
     streamAbortControllersRef.current.set(runKey, controller);
@@ -2696,6 +2792,7 @@ function App() {
       scheduleFlush();
     };
     let terminalError = "";
+    let serverPersistedError = false;
     try {
       const reqBody = runMode === "chat"
         ? {chat_id:runOwnerId, context_type:"chat", message:body, stream:true}
@@ -2746,6 +2843,9 @@ function App() {
           }
         } else if (ev.type === "error") {
           terminalError = String(ev.detail || "Unknown agent error");
+          // The runner persists the failed turn (user message + error notice),
+          // so the card below is backed by server history after the refresh.
+          serverPersistedError = true;
           dispatchOwnerMsg(runKey, {type:"add-error", content:ev.detail});
           if (!isViewingRun()) flash(`Background ${runMode} failed: ${ev.detail || "unknown error"}`);
         } else if (ev.type === "status") {
@@ -2774,6 +2874,10 @@ function App() {
             ownerId:runOwnerId,
             pendingAsk:{ask_id: ev.ask_id, tool_call_id: ev.tool_call_id, question: ev.question, options: ev.options || [], allow_chat: ev.allow_chat !== false},
           });
+        } else if (ev.type === "approval_expired") {
+          dropExpiredApproval(runKey, ev.approval_id, isViewingRun()
+            ? `Approval expired after ${ev.timeout_seconds}s - the tool was denied.`
+            : "");
         } else if (ev.type === "approval_auto_approved") {
           const label = ev.tool_name === "select_skill"
             ? `skill '${(ev.arguments||{}).skill_name||"?"}'`
@@ -2798,12 +2902,22 @@ function App() {
       }
       sendInFlightRef.current.delete(runKey);
       clearOwnerRun(runKey);
+      // Normalize the finished owner whether or not it is on screen. Its
+      // optimistic stream buffer is not the canonical history, and a background
+      // owner would otherwise keep it - command cards, upload rows and mid-run
+      // attachments - until someone switched back.
+      await refreshMessages(runOwnerId, runMode);
+      // History refresh intentionally replaces optimistic stream messages.
+      // Runner-reported errors are persisted server-side now, so the refreshed
+      // history already contains the error card; only reconnect-level failures
+      // (nothing reached the runner) need the SSE diagnostic re-added, and only
+      // if no newer run took this owner over in the meantime.
+      if (terminalError && !serverPersistedError && !runsByOwnerRef.current[runKey]) {
+        dispatchOwnerMsg(runKey, {type:"add-error", content:terminalError});
+      }
       if (isViewingRun()) {
-        await refreshMessages(runOwnerId, runMode);
-        // History refresh intentionally replaces optimistic stream messages.
-        // The durable failure entry omits provider details, so restore the SSE
-        // diagnostic after refresh instead of letting it flash once and vanish.
-        if (terminalError) dispatchOwnerMsg(runKey, {type:"add-error", content:terminalError});
+        // Attachment chips are view state, so they only matter while watching.
+        await loadAttachments(runOwnerId, runMode);
       }
     }
   };
@@ -2860,6 +2974,7 @@ function App() {
   };
 
   const empty = messages.length===0 && !loading;
+  const uploadPercent = uploading && uploading.key === currentKey ? uploading.percent : 0;
   return (
     <>
       <aside className="sidebar">
@@ -2872,18 +2987,18 @@ function App() {
         <div className="side-top">
           <button className={"side-btn new-sess "+(mode==="chat"?"new-chat":"")} onClick={startContext}>
             <span aria-hidden="true"><Icon name="plus"/></span>
-            <span>New {mode === "chat" ? "chat" : "session"}</span>
+            <span>{mode === "chat" ? tr("nav.newChat") : tr("nav.newSession")}</span>
           </button>
           <button className="side-btn settings" onClick={() => setShowSettings(true)}>
             <span aria-hidden="true"><Icon name="settings"/></span>
-            <span>Settings</span>
+            <span>{tr("nav.settings")}</span>
           </button>
-          <button className="side-btn tasks" onClick={openTasks} title="Tasks">
+          <button className="side-btn tasks" onClick={openTasks} title={tr("nav.tasks")}>
             <span aria-hidden="true"><Icon name="tasks"/></span>
-            <span>Tasks</span>
+            <span>{tr("nav.tasks")}</span>
           </button>
         </div>
-        <div className="drawer-label">Recents</div>
+        <div className="drawer-label">{tr("nav.recents")}</div>
         <div className="session-list">
           {activeItems.map(item => {
             const ownerId = contextId(item, mode);
@@ -2905,10 +3020,10 @@ function App() {
                 <span className="session-title">{item.title}</span>
                 {mode !== "chat" && wsName && <span className="session-ws">📁 {wsName}</span>}
               </div>
-              {ownerRun && <span className={"run-badge "+runKind}>{runKind === "approval" ? "Approval" : "Running"}</span>}
+              {ownerRun && <span className={"run-badge "+runKind}>{runKind === "approval" ? tr("session.approval") : tr("session.running")}</span>}
               <span className="session-id">{short(ownerId)}</span>
               <button className="more-btn" onClick={(e)=>showCtx(ownerId,mode,e)}
-                aria-label={`More options for ${item.title}`} title="More options">⋯</button>
+                aria-label={tr("session.moreOptions", { title: item.title })} title={tr("common.moreOptions")}>⋯</button>
             </div>
             );
           })}
@@ -2930,41 +3045,38 @@ function App() {
         onRename={(id,name)=>renameContext(id,name,renameTarget.mode)} onClose={()=>setRenameTarget(null)}/>}
       {showNewChat && <NewChatDialog onCreate={createChat} onClose={()=>setShowNewChat(false)}/>}
       {showSettings && (
-        <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme} initialTab={settingsTab}
-          accent={accent} setAccent={setAccent}/>
+        <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme} initialTab={settingsTab} onLocaleChange={changeLocale}
+          accent={accent} setAccent={setAccent} flash={flash} notice={showNotice}/>
       )}
       {showWorkspace && <WorkspaceDialog
-        onClose={()=>{setShowWorkspace(false); setWsInit(null);}}
-        createSession={createSession}
-        initialPath={wsInit ? wsInit.path : ""}
-        initialTitle={wsInit ? wsInit.name : ""}/>}
+        onClose={()=>{setShowWorkspace(false); }}
+        createSession={createSession}/>}
 
       <main className="main" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPaste={onPaste}>
         <header className="topbar">
           <nav className="topbar-mode-switch" role="tablist" aria-label="Conversation mode">
             <button role="tab" aria-selected={mode==="chat"} className={mode==="chat"?"active":""}
-              onClick={()=>changeContextMode("chat")}>Chat</button>
+              onClick={()=>changeContextMode("chat")}>{tr("mode.chat")}</button>
             <button role="tab" aria-selected={mode==="session"} className={mode==="session"?"active":""}
-              onClick={()=>changeContextMode("session")}>Session</button>
+              onClick={()=>changeContextMode("session")}>{tr("mode.session")}</button>
           </nav>
         </header>
-        <div className={"workspace-stage"+(previewAtt?" has-preview":"")} ref={convRef}>
+        <div className="workspace-stage" ref={convRef}>
           <div className="conversation">
-            <div className={"drop-zone"+(dropActive?" active":"")}>Drop files here</div>
-            {!currentId && empty ? (mode === "chat" ? <ChatHero/> : <Hero onStart={startContext}/>) : empty ? <div className="empty-mini">{mode === "chat" ? "Start a conversation." : "Send a message to start working with the agent."}</div> : (
+            <div className={"drop-zone"+(dropActive?" active":"")}>{tr("dropzone.files")}</div>
+            {!currentId && empty ? (mode === "chat" ? <ChatHero/> : <Hero onStart={startContext}/>) : empty ? <div className="empty-mini">{mode === "chat" ? tr("hero.emptyChat") : tr("hero.emptySession")}</div> : (
               <>
                 {renderedMessages.map((m,i,grouped) => {
                   const isLast = i===grouped.length-1;
                   const s = cursorActive && isLast && m.type==="assistant";
                   if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m}/>;
+                  if (m.type === "image_group") return <MemoizedImageGroup key={i} group={m} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt}/>;
                   return <MemoizedStep key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
                 })}
                 {cursorActive && (!renderedMessages.length || renderedMessages[renderedMessages.length - 1].type !== "assistant") && <StreamingCursor/>}
               </>
             )}
           </div>
-          {previewAtt && <AttachmentPreviewPanel att={previewAtt} attachments={attachments}
-            ownerId={currentId} ownerType={mode} onSelect={setPreviewAtt} onClose={()=>setPreviewAtt(null)}/>}
         </div>
         {(mode === "chat" || currentId) && <div className={"composer "+mode+"-composer"}>
           {cmd.open && cmd.items.length>0 && (
@@ -2978,14 +3090,15 @@ function App() {
                   ? `Skill '${(pendingApproval.arguments||{}).skill_name || "?"}'`
                   : pendingApproval.tool_name}</span> needs approval
                 {approvalCountdown > 0 &&
-                  <span className="ab-countdown" title="Time left before this request expires">⏱ {approvalCountdown}s</span>}
+                  <span className="ab-countdown">⏱ {approvalCountdown}s</span>}
               </div>
               <ApprovalDetails tool_name={pendingApproval.tool_name}
-                arguments={pendingApproval.arguments} riskHint={pendingApproval.risk_hint} />
+                arguments={pendingApproval.arguments} riskHint={pendingApproval.risk_hint}
+                ownerType={mode} ownerId={currentId} />
             </div>
             {rejecting ? (
               <div className="ab-reject-form">
-                <input className="ab-reason" placeholder="Why reject? (shown to claw)" value={rejectDraft}
+                <input className="ab-reason" placeholder={tr("approval.rejectWhy")} value={rejectDraft}
                   onChange={(e)=>setRejectDraft(e.target.value)}
                   onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); resolveApproval("reject", rejectDraft);} if(e.key==="Escape"){setRejecting(false); setRejectDraft("");} }}
                   autoFocus />
@@ -3028,22 +3141,22 @@ function App() {
             </div>
           </div>
           )}
-          {uploading>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{transform:`scaleX(${uploading/100})`}}></div></div>}
+          {uploadPercent>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{transform:`scaleX(${uploadPercent/100})`}}></div></div>}
           <div className={"composer-row"+(mode === "session" ? " is-expanded" : "")}>
             {stagedAttachments.length > 0 && (
-              <div className="composer-attachments" aria-label="Attachments ready to send">
+              <div className="composer-attachments" aria-label={tr("composer.attachments")}>
                 {stagedAttachments.map(attachment => (
                   <div className="composer-attachment" key={attachment.attachment_id}>
                     <button className="composer-attachment-open" type="button"
                       onClick={()=>isNativePreview(attachment) && setPreviewAtt(attachment)}
                       disabled={!isNativePreview(attachment)}
-                      title={isNativePreview(attachment) ? "Preview attachment" : attachment.filename}>
+                      title={isNativePreview(attachment) ? tr("preview.attachment") : attachment.filename}>
                       <Icon name="files" size={15}/>
                       <span>{attachment.filename}</span>
                     </button>
                     <button className="composer-attachment-remove" type="button"
                       onClick={()=>removeStagedAttachment(attachment)}
-                      title="Remove attachment" aria-label={`Remove ${attachment.filename}`}>
+                      title={tr("composer.removeAttachment")} aria-label={tr("composer.removeFile", {name: attachment.filename})}>
                       <Icon name="close" size={14}/>
                     </button>
                   </div>
@@ -3051,7 +3164,7 @@ function App() {
               </div>
             )}
             <textarea ref={taRef} defaultValue=""
-                      aria-label={mode === "chat" ? "Chat message" : "Session instructions"}
+                      aria-label={mode === "chat" ? tr("composer.ariaChat") : tr("composer.ariaSession")}
                       onChange={e => {
                         setHasText(e.target.value.trim().length > 0);
                         const inputType = e.nativeEvent?.inputType || "";
@@ -3079,18 +3192,18 @@ function App() {
                         // queued measurement has run, avoiding a one-frame clip.
                         requestAnimationFrame(() => textarea.classList.remove("is-composing"));
                       }}
-                      placeholder={mode === "chat" ? "Message SJTUClaw" : "Describe what you need done…"}
+                      placeholder={mode === "chat" ? tr("composer.placeholder") : tr("composer.placeholderSession")}
                       rows={mode === "session" ? 3 : 1}/>
             <div className="composer-actions">
               <div className="composer-leading">
-              <label className="attach-btn" title="Attach a file">
+              <label className="attach-btn" title={tr("composer.attach")}>
                 <span><Icon name="paperclip"/></span>
                 <input type="file" onChange={onFileInput}/>
               </label>
               {previewableAttachments.length > 0 && (
                 <button className={"files-btn"+(previewAtt?" active":"")} type="button"
                   onClick={()=>setPreviewAtt(previewAtt ? null : previewableAttachments[previewableAttachments.length-1])}
-                  title={previewAtt ? "Close attachment preview" : "Preview files"}>
+                  title={previewAtt ? tr("composer.closePreview") : tr("composer.previewFiles")}>
                   <span className="files-btn-mark"><Icon name="files" size={16}/></span>
                   <small>{previewableAttachments.length}</small>
                 </button>
@@ -3104,7 +3217,7 @@ function App() {
                 <button className={"send-btn"+(loading||streaming||pendingApproval||pendingAsk?" running":"")}
                     onClick={loading||streaming||pendingApproval||pendingAsk ? abortChat : submitInput}
                     disabled={(loading||streaming||!!pendingApproval||!!pendingAsk) ? false : (!hasText||!modelReady)}
-                    title={loading||streaming?"Click to abort…":(pendingApproval||pendingAsk)?"Click to abort (waiting for your input)":"Send message"}>
+                    title={loading||streaming?tr("composer.abort"):(pendingApproval||pendingAsk)?tr("composer.abortPending"):tr("composer.send")}>
                   {loading||streaming||pendingApproval||pendingAsk ? <Icon name="stop" size={16}/> : <Icon name="send" size={18}/>}
                 </button>
               </div>
@@ -3114,14 +3227,16 @@ function App() {
       </main>
       {toast && <div className="toast" role="alert">{toast}</div>}
       {notice && <div className="toast toast-ok" role="status" aria-live="polite">{notice}</div>}
+      {previewAtt && <AttachmentPreviewPanel att={previewAtt} attachments={attachments}
+        ownerId={currentId} ownerType={mode} onSelect={setPreviewAtt} onClose={()=>setPreviewAtt(null)}/>}
       {showTasks && (
         <div className="hist-overlay" onClick={()=>setShowTasks(false)}>
           <div className="hist-panel tasks-panel" role="dialog" aria-modal="true"
             aria-labelledby="tasks-dialog-title" onClick={e=>e.stopPropagation()}>
             <div className="hist-head">
-              <span id="tasks-dialog-title">Scheduled tasks</span>
-              <button className="hist-refresh" onClick={openTasks} title="Refresh" aria-label="Refresh tasks">↻</button>
-              <button className="hist-close" onClick={()=>setShowTasks(false)} aria-label="Close tasks">✕</button>
+              <span id="tasks-dialog-title">{tr("tasks.dialogTitle")}</span>
+              <button className="hist-refresh" onClick={openTasks} title={tr("common.refresh")} aria-label={tr("tasks.refresh")}>↻</button>
+              <button className="hist-close" onClick={()=>setShowTasks(false)} aria-label={tr("tasks.close")}>✕</button>
             </div>
             <div className="hist-list">
               {/* Create form */}

@@ -4,11 +4,10 @@ from typing import Any
 
 from agent.context.RuntimeConfig import RuntimeConfig
 from agent.context.Summarizer import Summarizer
-from agent.context.Summary import Summary
 from agent.context.TokenEstimator import TokenEstimator
 from agent.context.TurnWindow import conversationTurnSpans
 from agent.providers.Errors import LLMError
-from agent.runtime.Messages import BaseMessage, SystemMessage
+from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart
 
 
 class CompactionManager:
@@ -34,7 +33,7 @@ class CompactionManager:
     def compactIfNeeded(
         self,
         session: Any,
-        context_messages: list[BaseMessage],
+        context_messages: list[ModelMessage],
         tool_definitions: list[Any] | None = None,
     ) -> dict:
         """Compact oldest whole turns until the request approaches its target."""
@@ -77,7 +76,7 @@ class CompactionManager:
     def compactNow(
         self,
         session: Any,
-        context_messages: list[BaseMessage] | None = None,
+        context_messages: list[ModelMessage] | None = None,
         tool_definitions: list[Any] | None = None,
     ) -> dict:
         """Force a useful manual compaction while preserving the newest turn.
@@ -135,10 +134,10 @@ class CompactionManager:
     def _selectTurnsForBudget(
         self,
         session: Any,
-        scaffold: list[BaseMessage],
-        definitions: list[ToolDefinition],
+        scaffold: list[ModelMessage],
+        definitions: list[Any],
         target: int,
-    ) -> list[BaseMessage]:
+    ) -> list[ModelMessage]:
         uncompacted = self._uncompacted(session)
         spans = conversationTurnSpans(uncompacted)
         if len(spans) <= 1:
@@ -160,7 +159,7 @@ class CompactionManager:
                 break
         return uncompacted[:selected_end]
 
-    def _selectTurnsForManualCompaction(self, session: Any) -> list[BaseMessage]:
+    def _selectTurnsForManualCompaction(self, session: Any) -> list[ModelMessage]:
         uncompacted = self._uncompacted(session)
         spans = conversationTurnSpans(uncompacted)
         if len(spans) <= 1:
@@ -176,9 +175,9 @@ class CompactionManager:
     def _summarizeAndAdvance(
         self,
         session: Any,
-        old_turns: list[BaseMessage],
+        old_turns: list[ModelMessage],
     ) -> str:
-        current_content = session.summary.content if session.summary else ""
+        current_content = session.summary
         try:
             new_content = self._summarizer.summarize(current_content, old_turns)
         except LLMError as error:
@@ -197,59 +196,55 @@ class CompactionManager:
             max_summary_tokens,
             marker="\n…[summary truncated to compaction budget]",
         )
-        if session.summary is None:
-            session.summary = Summary(content=new_content)
-        else:
-            session.summary.content = new_content
-        session.compactedUpTo += len(old_turns)
+        session.summary = new_content
+        session.compacted_up_to += len(old_turns)
         return ""
 
     def _contextScaffold(
         self,
         session: Any,
-        context_messages: list[BaseMessage],
-    ) -> list[BaseMessage]:
+        context_messages: list[ModelMessage],
+    ) -> list[ModelMessage]:
         """Keep fixed prompt/memory/attachment messages across re-estimation."""
         history_ids = {
-            id(message) for message in session.conversation.getMessages()
+            id(message) for message in session.history
         }
         return [
             message
             for message in context_messages
             if id(message) not in history_ids
             and not (
-                isinstance(message, SystemMessage)
-                and isinstance(message.content, str)
-                and message.content.startswith("[Summary] ")
+                isinstance(message, ModelRequest)
+                and any(isinstance(part, SystemPromptPart) and part.content.startswith("[Summary] ") for part in message.parts)
             )
         ]
 
     def _buildCompactedContext(
         self,
         session: Any,
-        scaffold: list[BaseMessage],
-    ) -> list[BaseMessage]:
+        scaffold: list[ModelMessage],
+    ) -> list[ModelMessage]:
         return self._buildContextView(session, scaffold, self._uncompacted(session))
 
     @staticmethod
     def _buildContextView(
         session: Any,
-        scaffold: list[BaseMessage],
-        recent: list[BaseMessage],
-    ) -> list[BaseMessage]:
+        scaffold: list[ModelMessage],
+        recent: list[ModelMessage],
+    ) -> list[ModelMessage]:
         messages = list(scaffold)
-        if session.summary and not session.summary.isEmpty:
-            messages.append(SystemMessage(content=f"[Summary] {session.summary.content}"))
+        if session.summary:
+            messages.append(ModelRequest(parts=[SystemPromptPart(content=f"[Summary] {session.summary}")]))
         messages.extend(recent)
         return messages
 
     @staticmethod
-    def _uncompacted(session: Any) -> list[BaseMessage]:
-        messages = session.conversation.getMessages()
-        cursor = min(max(0, session.compactedUpTo), len(messages))
+    def _uncompacted(session: Any) -> list[ModelMessage]:
+        messages = session.history
+        cursor = min(max(0, session.compacted_up_to), len(messages))
         return messages[cursor:]
 
-    def _fallbackContext(self, session: Any) -> list[BaseMessage]:
+    def _fallbackContext(self, session: Any) -> list[ModelMessage]:
         return self._buildContextView(session, [], self._uncompacted(session))
 
     def _hasCompactableTurn(self, session: Any) -> bool:
@@ -265,11 +260,11 @@ class CompactionManager:
         blocked: bool,
         error: str = "",
     ) -> dict:
-        recent = len(session.conversation.getMessages()) - session.compactedUpTo
+        recent = len(session.history) - session.compacted_up_to
         return {
             "compacted": compacted,
             "recent": recent,
-            "summary": session.summary.content if session.summary else "",
+            "summary": session.summary,
             "before_tokens": before_tokens,
             "after_tokens": after_tokens,
             "failed": failed,

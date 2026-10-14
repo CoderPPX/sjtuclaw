@@ -1,12 +1,8 @@
 import json
 from typing import Any
 
-from agent.runtime.Messages import (
-    BaseMessage,
-    ToolCallMessage,
-    ToolResultMessage,
-    UserMessage,
-)
+from pydantic_ai import ModelMessagesTypeAdapter
+from pydantic_ai.messages import ModelMessage, BinaryContent, UserPromptPart
 
 
 class TokenEstimator:
@@ -18,63 +14,22 @@ class TokenEstimator:
     This can be replaced with tiktoken or a more accurate method later.
     """
 
-    def estimate(
-        self,
-        messages: list[BaseMessage],
-        tool_definitions: list[Any] | None = None,
-    ) -> int:
-        """Estimate the total token count for a list of messages.
-
-        Args:
-            messages: A list of BaseMessage objects.
-
-        Returns:
-            Estimated token count as an integer.
-        """
-        total_units = 0
-        for msg in messages:
-            # Per-message framing overhead plus the provider-visible payload.
-            total_units += 16 + self._charWeight(msg.role)
-            if isinstance(msg, ToolCallMessage):
-                total_units += self._charWeight(msg.toolCallId)
-                total_units += self._charWeight(msg.toolName)
-                total_units += self._charWeight(self._json(msg.arguments))
-                if msg.content:
-                    total_units += self._charWeight(msg.content)
-            elif isinstance(msg, ToolResultMessage):
-                total_units += self._charWeight(msg.toolCallId)
-                total_units += self._charWeight(msg.toolName)
-                # Adapters send ``result``; do not double-count the mirrored
-                # BaseMessage.content field.
-                total_units += self._charWeight(msg.result)
-            else:
-                content = msg.content
-                if isinstance(content, str):
-                    total_units += self._charWeight(content)
-                elif isinstance(content, list):
-                    for block in content:
-                        if isinstance(block, dict):
-                            total_units += self._charWeight(str(block.get("text", "")))
-            if isinstance(msg, UserMessage) and msg.images:
-                # Provider image accounting varies by resolution/model.  A
-                # conservative fixed allowance prevents images being treated
-                # as free while avoiding base64-size overestimation.
-                total_units += 4096 * len(msg.images)
-
+    def estimate(self, messages: list[ModelMessage], tool_definitions: list[Any] | None = None) -> int:
+        # Account native extension parts too; image bytes get a fixed allowance,
+        # not their base64 storage size. Never mutate the canonical message.
+        payload = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
+        def bounded(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {key: ("[image allowance]" if key == "data" and value.get("kind") == "binary" else bounded(item))
+                        for key, item in value.items() if key not in {"metadata", "timestamp", "run_id", "conversation_id", "instructions", "usage"}}
+            if isinstance(value, list):
+                return [bounded(item) for item in value]
+            return value
+        units = self._charWeight(self._json(bounded(payload))) + 16 * len(messages)
+        units += 4096 * sum(isinstance(item, BinaryContent) for msg in messages for part in msg.parts if isinstance(part, UserPromptPart) and not isinstance(part.content, str) for item in part.content)
         if tool_definitions:
-            total_units += self._toolDefinitionUnits(tool_definitions)
-        return max(1, (total_units + 3) // 4)
-
-    def estimateDicts(self, messages: list[dict[str, Any]]) -> int:
-        """Legacy: estimate using dict messages."""
-        total_units = 0
-        for msg in messages:
-            role = msg.get("role", "")
-            content = msg.get("content", "")
-            total_units += 16 + self._charWeight(role)
-            if isinstance(content, str):
-                total_units += self._charWeight(content)
-        return max(1, (total_units + 3) // 4)
+            units += self._charWeight(self._json(tool_definitions))
+        return max(1, (units+3)//4)
 
     def truncateText(
         self,
@@ -100,15 +55,6 @@ class TokenEstimator:
 
     def estimateText(self, text: str) -> int:
         return max(1, (self._charWeight(text) + 3) // 4)
-
-    def _toolDefinitionUnits(self, definitions: list[Any]) -> int:
-        units = 0
-        for definition in definitions:
-            units += 16
-            units += self._charWeight(definition.name)
-            units += self._charWeight(definition.description)
-            units += self._charWeight(self._json(definition.parameters))
-        return units
 
     @staticmethod
     def _json(value: Any) -> str:

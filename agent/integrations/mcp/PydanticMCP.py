@@ -61,7 +61,7 @@ def buildPydanticMcpToolsets(
                     name,
                     arguments,
                     _safety,
-                    mode=getattr(getattr(ctx.deps, "owner", None), "approvalMode", None),
+                    mode=ctx.deps.owner.approval_mode,
                 )
                 if decision.action == "deny":
                     raise ToolFailed(decision.reason)

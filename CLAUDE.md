@@ -1,56 +1,41 @@
-# CLAUDE.md —— SJTUClaw 项目执行手册
+# SJTUClaw 项目执行说明
 
-你是 SJTUClaw 项目的实现者。你的任务是从头开始，严格按照任务描述逐步构建一个完全自主实现的 AI Agent Runtime。你必须严格遵循我提供的各个 Step 文档（`bootstrap.md`, `step0.md` ~ `step9.md`），以及修正后的 `roadmap.md`（如果存在）。如果指令与 README.md 冲突，以 README.md 为准。
+## 当前支持范围
 
-## 每一步的通用流程
+- 核心是 PydanticAI 原生 runtime 与 PC WebGUI/WebServer。
+- CLI 已移除，不重新引入 Textual 入口或旧 AgentRuntime。
+- pet/feishu 保留源码，不要求适配或验证核心接口兼容性。
+- Qt WebGUI 所需的公共 desktop、托盘、登录捕获仍属于活跃代码。
+- 移动端不属于兼容性验收范围。
 
-对于每一个 Step（包括 Bootstrap），你必须：
+## 架构边界
 
-1. **阅读对应的 markdown 文件**，理解该步的目标和所有任务。
-2. **实现代码**：严格按照该 Step 的要求创建/修改文件，确保所有约束（类型注解、单一职责、不修改已有接口等）得到满足。
-3. **自我验收**：对照该 Step 的“验收标准”逐条检查，确保全部通过。
-4. **文档记录**：
-   - 在 `doc/progress.md` 末尾**追加**一段详细说明，记录这一步做了什么、新增了哪些文件、解决了什么问题、配置了哪些选项、有何注意事项。
-   - 在 `doc/` 目录下输出**当前已实现代码的架构说明**（例如 `doc/architecture-stepX.md`）和 **API 参考**（例如 `doc/api-reference-stepX.md`）。API 参考应列出所有公开的类、方法、函数及其签名和简要说明。
-5. **Git 提交**：
-   - 执行 `git add -A` 并 `git commit -m "Complete Step X: <简短描述>"`。
-   - 如果是 Bootstrap，commit 消息为 `"Initial project bootstrap"`。
-6. **确认完成后**，仅输出一条消息，格式为 `"StepX completed successfully."`（Bootstrap 则输出 `"Bootstrap completed successfully."`）。不要输出多余的解释。
-7. **一定要记住**：不要把修改的代码打印到控制台中！！！！！！
+- 唯一对话执行入口：`agent/runtime/ConversationRunner.py`。
+- 会话真相：`ConversationRecord` 与 SQLite `ConversationRepository`；使用 `ConversationService` 做生命周期操作，没有进程全局 current owner。
+- 原生 PydanticAI history 不经过 UI DTO 往返。`HistoryCodec` 只做原生序列化与单向 UI 投影。
+- `LegacyMigration` 是历史数据导入/升级模块，不是运行期 fallback，不引入旧消息类。
+- 权限：`PermissionPolicy` 纯判断；`PermissionRules` 存取规则；`InteractionBroker` 管理异步等待；repository 记录 run/interaction。
+- 工具使用 async native toolsets，集成 clients 处理外部协议，不保留另一套 ToolRegistry/ToolExecutor。
+- scheduler 与 Gateway 使用同一个 backend event loop；不为旧入口保留同步执行或 standalone-loop 分支。
 
-## 编码规范
+## 实现规范
 
-- **Qt 命名风格**：
-  - 类名：PascalCase（如 `ModelConfig`）
-  - 方法/函数名：camelCase（如 `loadModel()`, `appendUser()`）
-  - 属性通常通过 getter/setter 实现：getter 函数名与属性名相同（如 `messages()`），setter 如 `setApiKey()`。
-  - 文件名：PascalCase，与主类名一致（如 `ModelConfig.py`）。含多个类的模块以分组概念命名（如 `Messages.py`、`WorkspaceTools.py`）
-- 所有代码必须包含**完整的类型注解**。
-- 模块之间**单一职责**，通过接口通信，不允许循环依赖。
-- 不允许硬编码 API Key 或任何敏感信息。
-- 配置文件读取失败必须抛出明确异常，不使用默认值（除非该 Step 明确允许）。
+完整类型注解；类名 PascalCase，公开方法沿现有 camelCase 风格；Pydantic 数据字段 snake_case。模块职责明确，避免循环依赖。不要硬编码凭据，不将真实 config/data 或工作区文件提交到 Git。
 
-## 配置文件使用（按 Step 汇总）
+可选 integration 配置缺失时禁用自身；配置存在但无效时给出明确错误。system prompt 随代码版本化，用户人格为 config/soul.md。
 
-- `config/models.json`：从 Step0 开始使用，包含 `default` 和 `models` 字典。
-- `config/system_prompt.md`：Step3 引入，缺失报错。
-- `config/soul.md`：Step3 引入，缺失报错。
-- `config/runtime.json`：包含 `context_compaction_threshold`、`keep_recent_turns`、`compaction_target_ratio`、`max_tool_result_context_tokens`、`max_tool_calls_per_turn` 和可选 `shell`。压缩以 token 为主，`keep_recent_turns` 是尽力保留的软目标。
-- 所有配置加载失败均需给出清晰错误提示。
+清理时保留用户数据。迁移幂等、尊重 tombstone、保持完整 provider-safe turn；历史 JSON 文件只读导入，禁止在清理代码时删除数据库/历史/附件。
 
-## 注意事项
+## 验证
 
-- 如果某个 Step 要求不要修改某些模块，你必须遵守，只能以扩展的方式增加功能。
-- 如果某个 Step 与之前的模块接口有冲突，请按照 `roadmap.md` 中给出的修正方案处理（如果提供了该文件）。
-- 每次执行命令前先确认当前工作目录是项目根目录。
-- 你拥有创建文件和执行 `pip install` 等命令的权限，但不要做多余的事情。
+```bash
+python scripts/test-backend.py -q
+python -m compileall -q agent gateway app/runtime app/webgui app/webserver tests
+node --test tests/webgui_lib.test.mjs
+bash scripts/check-webgui-bundle.sh
+git diff --check
+```
 
-## graphify
+修改 JSX 或 JS 源码后重新构建前端。测试只使用临时配置/数据库和模拟模型，避免触碰真实用户数据或外部 API。pet/feishu 兼容测试保留在 tests/deprecated，排除在当前支持范围之外。
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
-
-Rules:
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+历史 Step 文档/API 参考是演进记录；当前架构以 README、doc/architecture-current.md、源码和用户最新指令为准。工具使用遵循用户要求；本次清理不使用 graphify。

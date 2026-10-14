@@ -3,12 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
-try:
-    from pydantic_ai import ModelMessage
-except ImportError:  # pragma: no cover - dependency is installed by the new backend
-    ModelMessage = Any  # type: ignore[misc,assignment]
+from pydantic_ai import ModelMessage
 
 
 ConversationType = Literal["session", "chat"]
@@ -38,6 +35,8 @@ class ConversationRecord(BaseModel):
     workspace_path: str | None = None
     approval_mode: str = "ask"
     model_selection: dict[str, Any] | None = None
+    _history_snapshot: str = PrivateAttr(default="")
+    selected_skill: str | None = Field(default=None, exclude=True)
     history: list[ModelMessage] = Field(default_factory=list)
     summary: str = ""
     compacted_up_to: int = Field(default=0, ge=0)

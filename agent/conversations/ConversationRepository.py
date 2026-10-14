@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from agent.conversations.Conversation import ConversationRecord, ConversationType
 from agent.conversations.HistoryCodec import (
     historyFromJson,
     historyToJson,
-    legacyMessagesToHistory,
 )
-from agent.runtime.Messages import BaseMessage
+from agent.conversations.LegacyMigration import legacyMessagesToHistory, nativeCursor, upgradeStoredHistory
 
 
 class ConversationRepositoryError(RuntimeError):
@@ -31,19 +31,24 @@ class ConversationConflictError(ConversationRepositoryError):
 class ConversationRepository:
     """Short-transaction SQLite repository for Session and Chat records."""
 
-    SCHEMA_VERSION = "1"
+    SCHEMA_VERSION = "2"
 
     def __init__(self, path: Path | str = Path("data/sjtuclaw.db")) -> None:
         self._path = Path(path)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(str(self._path), timeout=5.0)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA busy_timeout=5000")
-        return connection
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     async def initialize(self) -> None:
         await asyncio.to_thread(self._initializeSync)
@@ -117,10 +122,19 @@ class ConversationRepository:
                   ON runs(owner_type, owner_id, started_at);
                 CREATE INDEX IF NOT EXISTS interactions_run_idx
                   ON interactions(run_id, status);
-                INSERT INTO schema_meta(key, value) VALUES ('version', '1')
-                  ON CONFLICT(key) DO UPDATE SET value=excluded.value;
                 """
             )
+
+
+            version = connection.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()
+            if version is not None and version["value"] == "1":
+                for row in connection.execute("SELECT owner_type, owner_id, history_json, compacted_up_to FROM conversations").fetchall():
+                    history, cursor = upgradeStoredHistory(historyFromJson(row["history_json"]), row["compacted_up_to"])
+                    connection.execute("UPDATE conversations SET history_json=?, compacted_up_to=? WHERE owner_type=? AND owner_id=?",
+                        (historyToJson(history), cursor, row["owner_type"], row["owner_id"]))
+            elif version is not None and version["value"] != self.SCHEMA_VERSION:
+                raise ConversationRepositoryError(f"Unsupported database schema: {version['value']}")
+            connection.execute("INSERT INTO schema_meta(key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (self.SCHEMA_VERSION,))
 
     async def create(self, record: ConversationRecord) -> ConversationRecord:
         await asyncio.to_thread(self._createSync, record)
@@ -263,6 +277,40 @@ class ConversationRepository:
                     f"Stale conversation version for {record.owner_type}:{record.owner_id}"
                 )
 
+    def setApprovalModeSync(
+        self,
+        owner_type: ConversationType,
+        owner_id: str,
+        approval_mode: str,
+    ) -> int:
+        """Change one conversation's approval mode; returns the new version.
+
+        Deliberately a single-column write instead of ``updateSync``: the mode
+        is set from a copy of the record that a finished run has already moved
+        on from, and rewriting the whole row from it would either lose that
+        run's history or be rejected by the version check.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                UPDATE conversations
+                SET approval_mode=?, updated_at=?, version=version + 1
+                WHERE owner_type=? AND owner_id=?
+                RETURNING version
+                """,
+                (
+                    approval_mode,
+                    datetime.now(timezone.utc).isoformat(),
+                    owner_type,
+                    owner_id,
+                ),
+            ).fetchone()
+        if row is None:
+            raise ConversationNotFoundError(
+                f"No {owner_type} conversation: {owner_id}"
+            )
+        return int(row["version"])
+
     async def delete(self, owner_type: ConversationType, owner_id: str) -> bool:
         return await asyncio.to_thread(self._deleteSync, owner_type, owner_id)
 
@@ -372,6 +420,9 @@ class ConversationRepository:
                     run_id,
                 ),
             )
+            connection.execute("UPDATE interactions SET status='cancelled', resolved_at=? WHERE run_id=? AND status='pending'",
+                               (datetime.now(timezone.utc).isoformat(), run_id))
+
 
     async def createInteraction(
         self,
@@ -416,6 +467,19 @@ class ConversationRepository:
                 ),
             )
 
+    async def listInteractions(self, kind: str) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._listInteractionsSync, kind)
+
+    def _listInteractionsSync(self, kind: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute("""SELECT interactions.*, runs.owner_type, runs.owner_id
+                FROM interactions JOIN runs USING(run_id) WHERE interactions.kind=? ORDER BY created_at""", (kind,)).fetchall()
+        return [{"interaction_id": row["interaction_id"], "run_id": row["run_id"], "kind": row["kind"],
+                 "owner_type": row["owner_type"], "owner_id": row["owner_id"], "tool_call_id": row["tool_call_id"],
+                 "status": row["status"], "payload": json.loads(row["payload_json"]),
+                 "resolution": json.loads(row["resolution_json"]) if row["resolution_json"] else None,
+                 "created_at": row["created_at"]} for row in rows]
+
     async def resolveInteraction(
         self,
         interaction_id: str,
@@ -449,15 +513,29 @@ class ConversationRepository:
                 ),
             )
 
-    def abandonRunningSync(self) -> int:
+    def abandonRunningSync(self, olderThanSeconds: float = 0.0) -> int:
+        """Abandon runs that can no longer be alive, and their open interactions.
+
+        A process that dies leaves its rows at 'running' forever, so startup
+        sweeps them. This database may be shared by two live processes, so the
+        sweep is bounded by age: only a run older than the longest a turn can
+        take is provably nobody's, and a peer's current run is left alone.
+        Interactions then follow their run, which also cleans up ones left open
+        by a cancelled or failed turn.
+        """
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(seconds=max(olderThanSeconds, 0.0))).isoformat()
         with self._connect() as connection:
             cursor = connection.execute(
-                "UPDATE runs SET status='abandoned', finished_at=? WHERE status='running'",
-                (datetime.now(timezone.utc).isoformat(),),
+                "UPDATE runs SET status='abandoned', finished_at=? "
+                "WHERE status='running' AND started_at <= ?",
+                (now.isoformat(), cutoff),
             )
             connection.execute(
-                "UPDATE interactions SET status='abandoned', resolved_at=? WHERE status='pending'",
-                (datetime.now(timezone.utc).isoformat(),),
+                "UPDATE interactions SET status='abandoned', resolved_at=? "
+                "WHERE status='pending' AND run_id IN ("
+                "  SELECT run_id FROM runs WHERE status <> 'running')",
+                (now.isoformat(),),
             )
             return cursor.rowcount
 
@@ -519,7 +597,7 @@ class ConversationRepository:
     ) -> ConversationRecord | None:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            old_messages = [BaseMessage.fromDict(item) for item in raw.get("messages", [])]
+            history, boundaries = legacyMessagesToHistory(raw.get("messages", []))
             workspace = raw.get("workspace_path") if owner_type == "session" else None
             if owner_type == "session" and not workspace:
                 return None
@@ -534,9 +612,9 @@ class ConversationRepository:
                 workspace_path=workspace,
                 approval_mode=str(raw.get("approval_mode", "ask")),
                 model_selection=model_selection,
-                history=legacyMessagesToHistory(old_messages),
+                history=history,
                 summary=str(summary_data.get("content", "")),
-                compacted_up_to=int(raw.get("compacted_up_to", 0)),
+                compacted_up_to=nativeCursor(boundaries, int(raw.get("compacted_up_to", 0)), history),
                 presented_attachment_ids=[str(value) for value in raw.get("presented_attachment_ids", [])],
                 skill_usage=[value for value in raw.get("skill_usage", []) if isinstance(value, dict)],
                 created_at=created or datetime.now(timezone.utc),

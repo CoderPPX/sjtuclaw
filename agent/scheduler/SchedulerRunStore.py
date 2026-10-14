@@ -18,11 +18,12 @@ RUNS_DIR = Path("data/task_runs")
 class SchedulerRunStore:
     """Persists per-task execution history as JSONL."""
 
-    def __init__(self) -> None:
-        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    def __init__(self, root: Path | None = None) -> None:
+        self._root = root
+        (root or RUNS_DIR).mkdir(parents=True, exist_ok=True)
 
     def _path(self, task_id: str) -> Path:
-        return RUNS_DIR / f"{task_id}.jsonl"
+        return (self._root or RUNS_DIR) / f"{task_id}.jsonl"
 
     def append(self, task_id: str, record: dict[str, Any]) -> None:
         """Append a run record (best-effort; a history miss never breaks a task)."""

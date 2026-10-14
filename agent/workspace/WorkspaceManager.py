@@ -15,7 +15,7 @@ class WorkspaceManager:
     Each session is bound to exactly one workspace at creation time. The
     binding is immutable for the lifetime of the session. Bindings live in
     memory; the bound path is persisted on the Session itself, so after a
-    restart AgentRuntime calls ensureBound() to re-establish the binding
+    restart PydanticConversationRunner calls ensureBound() to re-establish the binding
     lazily from the session's stored path.
     """
 
@@ -40,7 +40,7 @@ class WorkspaceManager:
     def ensureBound(self, session_id: str, root_path: str) -> Workspace | None:
         """Idempotently ensure a session's workspace is bound.
 
-        Used by AgentRuntime at the start of a run to re-establish the
+        Used by PydanticConversationRunner at the start of a run to re-establish the
         in-memory binding after a process restart (the path is persisted on
         the Session). An existing binding is never replaced — immutability is
         preserved even if a different path is supplied.

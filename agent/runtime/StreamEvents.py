@@ -63,6 +63,20 @@ class ApprovalRequiredEvent:
 
 
 @dataclass
+class ApprovalExpiredEvent:
+    """An approval nobody answered before the configured timeout ran out.
+
+    The tool is denied exactly as if the user had rejected it; this tells the
+    frontend so the card goes away with a reason instead of the browser alone
+    deciding the wait is over.
+    """
+
+    approval_id: str
+    tool_name: str
+    timeout_seconds: int
+
+
+@dataclass
 class ApprovalAutoApprovedEvent:
     """A write/shell tool was auto-approved (by mode or allow-rule) and ran
     without a prompt (Phase 2). Emitted for transparency so the UI can show the

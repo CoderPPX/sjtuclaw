@@ -7,7 +7,7 @@ config discipline applies to a file that exists, just not to a missing one,
 since this is an enhancement config not mandated by any Step).
 
 Loaded once at runtime build (app/runtime/__init__.py) and passed to
-ApprovalManager. Persistent rule additions (POST /approvals/rules with
+PermissionRules. Persistent rule additions (POST /approvals/rules with
 scope=persistent) are written back through savePermissionsConfig().
 """
 
@@ -44,7 +44,7 @@ class PermissionsConfigError(Exception):
 class Rule:
     """An allow/deny rule: glob `pattern` matched against the tool's signature.
 
-    The signature per tool (see ApprovalManager._signature):
+    The signature per tool (see PermissionPolicy._signature):
       run_command                       -> the command text
       create_file/overwrite_file/edit_file -> the path
       copy_attachment_to_workspace      -> target_path

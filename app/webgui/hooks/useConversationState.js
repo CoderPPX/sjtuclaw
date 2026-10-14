@@ -34,9 +34,13 @@ export function useConversationState(currentKey) {
     });
   }, []);
 
+  // A view-level dispatch reaches the owner being viewed and nothing else. The
+  // ref is deliberately not defaulted to `currentKey`: a cleared ref means "no
+  // context is selected", and falling back would write through to the owner
+  // being left behind - which may still be streaming into its own buffer.
   const dispatchMsg = useCallback((action) => {
-    dispatchOwnerMsg(currentKeyRef.current || currentKey, action);
-  }, [currentKey, dispatchOwnerMsg]);
+    dispatchOwnerMsg(currentKeyRef.current, action);
+  }, [dispatchOwnerMsg]);
 
   const setOwnerRun = useCallback((key, patch) => {
     if (!key) return;

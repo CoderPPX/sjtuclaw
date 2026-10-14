@@ -49,7 +49,7 @@ def _authorize(ctx: RunContext[PydanticRunDeps], name: str, args: dict[str, Any]
         name,
         args,
         "workspace_write",
-        mode=getattr(ctx.deps.owner, "approvalMode", None),
+        mode=ctx.deps.owner.approval_mode,
     )
     if decision.action == "deny":
         raise ToolFailed(decision.reason)
@@ -112,6 +112,16 @@ def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionTo
             if len(content) > max_bytes:
                 text += f"\n...[truncated, {len(content) - max_bytes} more bytes]"
             return header + "]\n" + text
+        if attachment.mime_type.startswith("image/"):
+            # Images are delivered as BinaryContent via prompt injection, so
+            # pointing at the workspace tools would dead-end in Chat (they are
+            # Session-only) and never yield pixels anywhere.
+            return header + (
+                " - binary image, not decoded as text. Vision-capable models "
+                "see the image directly once it is injected into the "
+                "conversation (newly extracted images arrive on the next "
+                "turn); no further read is needed.]"
+            )
         return header + (
             " - binary, not decoded. Use copy_attachment_to_workspace to persist "
             "it into the workspace, then read_file.]"

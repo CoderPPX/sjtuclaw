@@ -42,7 +42,7 @@ def _authorize(
         name,
         arguments,
         safety,
-        mode=getattr(ctx.deps.owner, "approvalMode", None),
+        mode=ctx.deps.owner.approval_mode,
         require_confirm=require_confirm,
     )
     if decision.action == "deny":

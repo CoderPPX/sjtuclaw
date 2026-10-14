@@ -1,143 +1,73 @@
-"""Gateway approval + permissions routers.
-
-- /approvals: list pending/decided approvals and collect user decisions
-  (approve / reject-with-reason).
-- /approvals/rules: add an allow/deny rule (Phase 2 "always allow").
-- /permissions: read the current mode + rules; switch the mode.
-
-The Gateway only displays approvals, records the user's decision, and manages
-permission policy; it never executes tools (README §8.6).
-"""
-
-from __future__ import annotations
-
-from typing import Any
-
+"""Native interaction decisions and the independent permission rule service."""
+from typing import Any, Literal
+import asyncio
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-
-from agent.approval.ApprovalManager import ApprovalManager
-
+from agent.approval.PermissionRules import PermissionRules
+from agent.approval.InteractionBroker import InteractionBroker
+from gateway.InteractionResponses import interactionResponse
 
 class RejectPayload(BaseModel):
     reason: str = ""
 
-
 class RulePayload(BaseModel):
-    kind: str          # "allow" or "deny"
+    kind: Literal["allow", "deny"]
     tool: str
     pattern: str
-    scope: str = "persistent"  # "persistent" (saved to config) or "session"
-
+    scope: Literal["persistent", "session"] = "persistent"
 
 class ModePayload(BaseModel):
-    mode: str          # ask / accept_edits / plan / full
+    mode: Literal["ask", "accept_edits", "plan", "full"]
 
 
-def createApprovalRouter(
-    approval_manager: ApprovalManager,
-    interaction_broker=None,
-) -> APIRouter:
+def createApprovalRouter(rules: PermissionRules, broker: InteractionBroker, repository: Any) -> APIRouter:
     router = APIRouter(prefix="/approvals", tags=["approvals"])
 
     @router.get("")
     async def listApprovals() -> list[dict[str, Any]]:
-        result = [a.toDict() for a in approval_manager.listAll()]
-        if interaction_broker is not None:
-            for interaction in await interaction_broker.pending():
-                if interaction.kind == "approval":
-                    result.append({
-                        "approval_id": interaction.interaction_id,
-                        "session_id": interaction.run_id,
-                        "tool_call_id": interaction.tool_call_id,
-                        "tool_name": interaction.payload.get("tool_name", ""),
-                        "arguments": interaction.payload.get("arguments", {}),
-                        "status": "pending",
-                        "reason": "",
-                        "resolved_by": "",
-                    })
-        return result
+        return [interactionResponse(item) for item in await repository.listInteractions("approval")]
 
     @router.get("/{approval_id}")
     async def getApproval(approval_id: str) -> dict[str, Any]:
-        a = approval_manager.get(approval_id)
-        if a is None:
-            if interaction_broker is not None:
-                for interaction in await interaction_broker.pending():
-                    if interaction.interaction_id == approval_id and interaction.kind == "approval":
-                        return {
-                            "approval_id": approval_id,
-                            "tool_call_id": interaction.tool_call_id,
-                            "tool_name": interaction.payload.get("tool_name", ""),
-                            "arguments": interaction.payload.get("arguments", {}),
-                            "status": "pending",
-                        }
-            raise HTTPException(status_code=404, detail="Approval not found")
-        return a.toDict()
+        for item in await repository.listInteractions("approval"):
+            if item["interaction_id"] == approval_id:
+                return interactionResponse(item)
+        raise HTTPException(status_code=404, detail="Approval not found")
+
+    async def decide(approval_id: str, approved: bool, reason: str = "") -> dict[str, Any]:
+        if await broker.get(approval_id, "approval") is None:
+            raise HTTPException(status_code=404, detail="Approval is no longer pending")
+        if not await broker.resolve(approval_id, {"approved": approved, "reason": reason}):
+            raise HTTPException(status_code=409, detail="Approval already resolved")
+        return {"approval_id": approval_id, "status": "approved" if approved else "rejected", "reason": reason}
 
     @router.post("/{approval_id}/approve")
     async def approve(approval_id: str) -> dict[str, Any]:
-        a = approval_manager.approve(approval_id)
-        if a is None:
-            if interaction_broker is not None and await interaction_broker.resolve(
-                approval_id, {"approved": True}
-            ):
-                return {"approval_id": approval_id, "status": "approved"}
-            raise HTTPException(status_code=404, detail="Approval not found")
-        return a.toDict()
+        return await decide(approval_id, True)
 
     @router.post("/{approval_id}/reject")
     async def reject(approval_id: str, payload: RejectPayload) -> dict[str, Any]:
-        a = approval_manager.reject(approval_id, payload.reason)
-        if a is None:
-            if interaction_broker is not None and await interaction_broker.resolve(
-                approval_id,
-                {"approved": False, "reason": payload.reason},
-            ):
-                return {
-                    "approval_id": approval_id,
-                    "status": "rejected",
-                    "reason": payload.reason,
-                }
-            raise HTTPException(status_code=404, detail="Approval not found")
-        return a.toDict()
+        return await decide(approval_id, False, payload.reason)
 
     @router.post("/rules")
     async def addRule(payload: RulePayload) -> dict[str, Any]:
-        """Add an allow/deny rule (Phase 2). Persistent rules are saved to
-        config/permissions.json; session rules are in-memory only."""
         try:
-            if payload.kind == "allow":
-                rule = approval_manager.addAllowRule(payload.tool, payload.pattern, payload.scope)
-            elif payload.kind == "deny":
-                rule = approval_manager.addDenyRule(payload.tool, payload.pattern, payload.scope)
-            else:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"invalid kind '{payload.kind}' (expected 'allow' or 'deny')",
-                )
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            rule = await asyncio.to_thread(rules.addRule, payload.kind, payload.tool, payload.pattern, payload.scope)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except OSError as error:
+            raise HTTPException(status_code=500, detail="Failed to save permission rule") from error
         return {"ok": True, "rule": rule.toDict()}
-
     return router
 
 
-def createPermissionsRouter(approval_manager: ApprovalManager) -> APIRouter:
-    """Phase 2: read/switch the permission mode and inspect rules."""
+def createPermissionsRouter(rules: PermissionRules) -> APIRouter:
     router = APIRouter(prefix="/permissions", tags=["permissions"])
-
     @router.get("")
     async def getPermissions() -> dict[str, Any]:
-        return approval_manager.permissionsSnapshot()
-
+        return rules.permissionsSnapshot()
     @router.put("/mode")
     async def setMode(payload: ModePayload) -> dict[str, Any]:
-        """Switch the permission mode (session-level override; not persisted)."""
-        try:
-            approval_manager.setPermissionMode(payload.mode)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        return approval_manager.permissionsSnapshot()
-
+        rules.setPermissionMode(payload.mode)
+        return rules.permissionsSnapshot()
     return router

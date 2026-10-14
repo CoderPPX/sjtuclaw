@@ -9,19 +9,22 @@ Compaction failure never deletes old messages.
 
 from __future__ import annotations
 
-import asyncio
 
 from app.runtime.commands.CommandModels import CommandOutcome
 from app.runtime.commands.SlashCommand import SlashCommand
 
 
-def buildCompactCommands(
-    session_manager,
-    compaction_manager,
-    chat_manager=None,
-    agent_runtime=None,
-    conversation_runner=None,
-) -> list[SlashCommand]:
+def buildCompactCommands(conversation_runner, scheduler_manager) -> list[SlashCommand]:
+    def _awaitOwner(coro):
+        """Drive an async owner operation from a synchronous command handler.
+
+        The runner's per-owner mutex and interaction futures belong to the
+        backend's one event loop, so the coroutine has to run there and this
+        thread only waits. Running it with ``asyncio.run`` instead either raises
+        from the loop thread or binds those locks to the wrong loop.
+        """
+        return scheduler_manager.submitCoroutine(coro).result()
+
     def _compact(parsed) -> CommandOutcome:
         owner_id = parsed.session_id
         context_type = parsed.context_type or "session"
@@ -32,25 +35,7 @@ def buildCompactCommands(
                 message=f"No active {label.lower()} - open a {label.lower()} first.",
             )
         try:
-            if conversation_runner is not None:
-                res = asyncio.run(
-                    conversation_runner.compactOwner(owner_id, context_type)
-                )
-            elif agent_runtime is not None:
-                res = agent_runtime.compactOwner(owner_id, context_type)
-            else:
-                manager = chat_manager if context_type == "chat" else session_manager
-                if manager is None:
-                    return CommandOutcome(
-                        kind="error", message=f"{label} manager is not configured"
-                    )
-                owner = manager.loadOrGet(owner_id)
-                if owner is None:
-                    return CommandOutcome(
-                        kind="error", message=f"{label} not found: {owner_id}"
-                    )
-                res = compaction_manager.compactNow(owner)
-                manager.save(owner_id)
+            res = _awaitOwner(conversation_runner.compactOwner(owner_type=context_type, owner_id=owner_id))
         except Exception as error:  # Runtime converts provider failures below.
             return CommandOutcome(kind="error", message=f"Compaction failed: {error}")
 

@@ -17,6 +17,8 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from pydantic_ai import BinaryContent, RunContext, ToolFailed, ToolReturn  # noqa: E402
+
 from agent.integrations.shuiyuan.ApiKeyFlow import (  # noqa: E402
     ApiKeyFlowError, ApiKeyRequest, completeRequest, prepareRequest,
 )
@@ -26,12 +28,12 @@ from agent.integrations.shuiyuan.ShuiyuanConfig import (  # noqa: E402
     SHUIYUAN_CONFIG_PATH,
 )
 from agent.integrations.shuiyuan.DiceCommand import DiceMatch, detectDice, rollDice  # noqa: E402
-from agent.integrations.shuiyuan.ShuiyuanTools import (  # noqa: E402
-    CheckShuiyuanRepliesTool, CreateShuiyuanTopicTool, GetShuiyuanUserTool,
-    LikeShuiyuanPostTool, ReactShuiyuanPostTool, ReadShuiyuanPostsTool,
-    ReadShuiyuanTopicTool, ReplyShuiyuanTool, SearchShuiyuanTool, _injectDiceNums,
+from agent.attachments.Attachment import SOURCE_FORUM_AVATAR, SOURCE_FORUM_IMAGE, Attachment  # noqa: E402
+from agent.runtime.RunDeps import PydanticRunDeps  # noqa: E402
+from agent.tools.AsyncShuiyuanToolset import (  # noqa: E402
+    _inject_dice, _parseTopicUrl, buildAsyncShuiyuanToolset, downloadShuiyuanAvatar,
+    readShuiyuanCulture,
 )
-from agent.tools.ToolCall import ToolCall  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import padding  # noqa: E402
 
 
@@ -63,6 +65,18 @@ class ShuiyuanConfigTest(unittest.TestCase):
                 self.assertTrue(cfg.hasApiKey)
                 self.assertEqual(cfg.api_key, "key123")
                 self.assertEqual(cfg.site_url, "https://test.example.com")
+
+    def test_avatar_size_defaults_invalid_and_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "shuiyuan.json"
+            with mock.patch("agent.integrations.shuiyuan.ShuiyuanConfig.SHUIYUAN_CONFIG_PATH", path):
+                self.assertEqual(loadShuiyuanConfig().avatar_size, 240)
+                path.write_text(json.dumps({"api_key": "k", "avatar_size": "bad"}), encoding="utf-8")
+                self.assertEqual(loadShuiyuanConfig().avatar_size, 240)
+                path.write_text(json.dumps({"api_key": "k", "avatar_size": 120}), encoding="utf-8")
+                self.assertEqual(loadShuiyuanConfig().avatar_size, 120)
+                saveShuiyuanConfig(loadShuiyuanConfig())
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["avatar_size"], 120)
 
 
 class ApiKeyFlowTest(unittest.TestCase):
@@ -111,6 +125,32 @@ class ShuiyuanClientTest(unittest.TestCase):
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
         result = client.search("query")
         self.assertEqual(result["topics"][0]["title"], "T")
+
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
+    def test_upload_image_multipart_returns_short_url(self, mock_post) -> None:
+        mock_post.return_value = self._mockResp(
+            200, {"short_url": "upload://abc.png", "url": "/uploads/default/abc.png"}
+        )
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        data = client.uploadImage(b"\x89PNG\r\n\x1a\n", "a.png", "image/png")
+        self.assertEqual(data["short_url"], "upload://abc.png")
+        kwargs = mock_post.call_args.kwargs
+        self.assertEqual(kwargs["data"], {"type": "composer"})
+        self.assertEqual(kwargs["files"]["file"], ("a.png", b"\x89PNG\r\n\x1a\n", "image/png"))
+
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
+    def test_upload_image_401_raises(self, mock_post) -> None:
+        mock_post.return_value = self._mockResp(401)
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="bad"))
+        with self.assertRaises(ShuiyuanApiError):
+            client.uploadImage(b"x", "a.png", "image/png")
+
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
+    def test_upload_image_missing_short_url_raises(self, mock_post) -> None:
+        mock_post.return_value = self._mockResp(200, {"id": 1})
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        with self.assertRaises(ShuiyuanApiError):
+            client.uploadImage(b"x", "a.png", "image/png")
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_download_follows_redirects_and_scopes_auth(self, mock_get) -> None:
@@ -402,517 +442,6 @@ class ShuiyuanClientTest(unittest.TestCase):
             client.createTopic("T", "B")
 
 
-class ShuiyuanToolsTest(unittest.TestCase):
-    def _call(self, tool, args):
-        return tool.execute(ToolCall(
-            tool_call_id="t1", tool_name=tool.definition.name, arguments=args,
-        ))
-
-    def test_search_tool(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.search.return_value = {"topics": []}
-        tool = SearchShuiyuanTool(mock_client)
-        r = self._call(tool, {"query": "test"})
-        self.assertFalse(r.isError)
-        mock_client.search.assert_called_once_with("test")
-
-    def test_search_tool_empty_query(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        tool = SearchShuiyuanTool(mock_client)
-        r = self._call(tool, {"query": ""})
-        self.assertTrue(r.isError)
-
-    def test_check_replies_filters_and_builds_cursor(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getNotificationTypes.return_value = {
-            "mentioned": 1,
-            "replied": 2,
-            "liked": 5,
-        }
-        mock_client.getNotifications.return_value = {
-            "notifications": [
-                {
-                    "id": 14,
-                    "notification_type": 2,
-                    "read": False,
-                    "created_at": "2026-07-25T12:00:00Z",
-                    "topic_id": 451690,
-                    "post_number": 3692,
-                    "data": {
-                        "username": "alice",
-                        "display_username": "Alice",
-                        "topic_title": "Topic",
-                    },
-                },
-                {
-                    "id": 13,
-                    "notification_type": 5,
-                    "read": False,
-                    "topic_id": 1,
-                    "post_number": 2,
-                    "data": {"username": "bob"},
-                },
-                {
-                    "id": 12,
-                    "notification_type": 2,
-                    "read": True,
-                    "topic_id": 451690,
-                    "post_number": 3691,
-                    "data": {"username": "carol"},
-                },
-                {
-                    "id": 10,
-                    "notification_type": 2,
-                    "read": False,
-                    "topic_id": 451690,
-                    "post_number": 3690,
-                    "data": {"username": "old"},
-                },
-            ]
-        }
-        mock_client.postUrl.side_effect = (
-            lambda topic_id, post_number:
-            f"https://shuiyuan.sjtu.edu.cn/t/topic/{topic_id}/{post_number}"
-        )
-        tool = CheckShuiyuanRepliesTool(mock_client)
-        r = self._call(tool, {
-            "after_notification_id": 10,
-            "unread_only": True,
-            "limit": 20,
-        })
-        self.assertFalse(r.isError)
-        result = json.loads(r.result)
-        self.assertEqual(result["count"], 1)
-        self.assertEqual(result["replies"][0]["notification_id"], 14)
-        self.assertEqual(result["replies"][0]["username"], "alice")
-        self.assertEqual(result["replies"][0]["post_number"], 3692)
-        self.assertEqual(result["latest_notification_id"], 14)
-        self.assertFalse(result["has_more"])
-
-    def test_check_replies_limit_preserves_unreturned_cursor(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getNotificationTypes.return_value = {"replied": 2}
-        mock_client.getNotifications.return_value = {
-            "notifications": [
-                {
-                    "id": notification_id,
-                    "notification_type": 2,
-                    "read": False,
-                    "topic_id": 1,
-                    "post_number": notification_id,
-                    "data": {},
-                }
-                for notification_id in (13, 12, 11)
-            ]
-        }
-        mock_client.postUrl.side_effect = (
-            lambda topic_id, post_number: f"https://example/t/{topic_id}/{post_number}"
-        )
-        tool = CheckShuiyuanRepliesTool(mock_client)
-        r = self._call(tool, {"after_notification_id": 10, "limit": 2})
-        result = json.loads(r.result)
-        self.assertEqual(
-            [reply["notification_id"] for reply in result["replies"]],
-            [11, 12],
-        )
-        self.assertEqual(result["latest_notification_id"], 12)
-        self.assertTrue(result["has_more"])
-
-    def test_check_replies_advances_cursor_without_replies(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getNotificationTypes.return_value = {"replied": 2}
-        mock_client.getNotifications.return_value = {
-            "notifications": [{"id": 15, "notification_type": 5}]
-        }
-        tool = CheckShuiyuanRepliesTool(mock_client)
-        r = self._call(tool, {"after_notification_id": 10})
-        result = json.loads(r.result)
-        self.assertEqual(result["replies"], [])
-        self.assertEqual(result["latest_notification_id"], 15)
-
-    def test_check_replies_rejects_invalid_arguments(self) -> None:
-        tool = CheckShuiyuanRepliesTool(mock.Mock(spec=ShuiyuanClient))
-        r = self._call(tool, {"unread_only": "true"})
-        self.assertTrue(r.isError)
-
-    def test_check_replies_missing_type_is_error(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getNotificationTypes.return_value = {"mentioned": 1}
-        tool = CheckShuiyuanRepliesTool(mock_client)
-        r = self._call(tool, {})
-        self.assertTrue(r.isError)
-        self.assertIn("replied", r.result)
-
-    def test_read_topic_tool(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.readTopic.return_value = {"id": 1}
-        tool = ReadShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {"topic_id": 1})
-        self.assertFalse(r.isError)
-        mock_client.readTopic.assert_called_once_with(1, post_number=0, page=0)
-
-    def test_read_topic_tool_with_post_number(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.readTopic.return_value = {
-            "id": 467752,
-            "title": "Topic",
-            "post_stream": {
-                "posts": [
-                    {"id": 10, "post_number": 904},
-                    {"id": 11, "post_number": 905},
-                    {"id": 12, "post_number": 906},
-                ]
-            },
-        }
-        tool = ReadShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {"topic_id": 467752, "post_number": 905})
-        self.assertFalse(r.isError)
-        mock_client.readTopic.assert_called_once_with(467752, post_number=905, page=0)
-        result = json.loads(r.result)
-        self.assertEqual(
-            [post["post_number"] for post in result["post_stream"]["posts"]],
-            [905],
-        )
-
-    def test_read_topic_tool_rejects_post_number_mismatch(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.readTopic.return_value = {
-            "id": 451690,
-            "post_stream": {
-                "posts": [
-                    {"id": 10, "post_number": 3674},
-                    {"id": 11, "post_number": 3675},
-                ]
-            },
-        }
-        tool = ReadShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {"topic_id": 451690, "post_number": 3691})
-        self.assertTrue(r.isError)
-        result = json.loads(r.result)
-        self.assertEqual(result["requested_post_number"], 3691)
-        self.assertEqual(result["returned_post_numbers"], [3674, 3675])
-        self.assertNotIn("deleted", result["error"])
-
-    def test_read_topic_tool_with_visible_floor(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.readVisibleFloor.return_value = {
-            "post_stream": {"posts": [{"id": 9671613, "post_number": 917}]}
-        }
-        tool = ReadShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {"topic_id": 467752, "visible_floor": 909})
-        self.assertFalse(r.isError)
-        mock_client.readVisibleFloor.assert_called_once_with(467752, 909)
-
-    def test_read_topic_tool_rejects_multiple_navigation_modes(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        tool = ReadShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {
-            "topic_id": 1,
-            "post_number": 2,
-            "visible_floor": 2,
-        })
-        self.assertTrue(r.isError)
-        mock_client.readTopic.assert_not_called()
-
-    def test_read_topic_tool_bad_id(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        tool = ReadShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {"topic_id": "not-a-number"})
-        self.assertTrue(r.isError)
-
-    def test_read_topic_records_target_for_post_number(self) -> None:
-        """post_number mode records that post so reply threads under it."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getCurrentUsername.return_value = "bot"
-        mock_client.readTopic.return_value = {
-            "id": 464811,
-            "post_stream": {"posts": [{"id": 1, "post_number": 612}]},
-        }
-        tool = ReadShuiyuanTopicTool(mock_client)
-        self._call(tool, {"topic_id": 464811, "post_number": 612})
-        mock_client.setReplyTarget.assert_called_once_with(464811, 612)
-
-    def test_read_topic_records_target_for_visible_floor(self) -> None:
-        """visible_floor resolves to one post; that post_number is recorded."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getCurrentUsername.return_value = "bot"
-        mock_client.readVisibleFloor.return_value = {
-            "post_stream": {"posts": [{"id": 9, "post_number": 917}]}
-        }
-        tool = ReadShuiyuanTopicTool(mock_client)
-        self._call(tool, {"topic_id": 467752, "visible_floor": 909})
-        mock_client.setReplyTarget.assert_called_once_with(467752, 917)
-
-    def test_read_topic_no_target_for_page_browse(self) -> None:
-        """Page reads return many posts; no single target is recorded."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getCurrentUsername.return_value = "bot"
-        mock_client.readTopic.return_value = {
-            "id": 1,
-            "post_stream": {
-                "posts": [
-                    {"id": 1, "post_number": 1},
-                    {"id": 2, "post_number": 2},
-                ]
-            },
-        }
-        tool = ReadShuiyuanTopicTool(mock_client)
-        self._call(tool, {"topic_id": 1, "page": 1})
-        mock_client.setReplyTarget.assert_not_called()
-
-    def test_get_user_tool(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getUser.return_value = {"user": {"username": "bob"}}
-        tool = GetShuiyuanUserTool(mock_client)
-        r = self._call(tool, {"username": "bob"})
-        self.assertFalse(r.isError)
-
-    def test_like_post_tool(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.likePost.return_value = {
-            "post_id": 9671613, "liked": True, "changed": True,
-        }
-        tool = LikeShuiyuanPostTool(mock_client)
-        r = self._call(tool, {"post_id": 9671613})
-        self.assertFalse(r.isError)
-        self.assertTrue(json.loads(r.result)["changed"])
-        mock_client.likePost.assert_called_once_with(9671613)
-
-    def test_like_post_tool_rejects_invalid_post_id(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        tool = LikeShuiyuanPostTool(mock_client)
-        r = self._call(tool, {"post_id": 0})
-        self.assertTrue(r.isError)
-        mock_client.likePost.assert_not_called()
-
-    def test_like_post_tool_write_safety(self) -> None:
-        tool = LikeShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safetyLevel, "external_write")
-        # liking is low-consequence: no mandatory confirmation
-        self.assertFalse(tool.definition.requireConfirm)
-
-    def test_like_post_tool_approval_hint(self) -> None:
-        tool = LikeShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
-        hint = tool.approvalHint({"post_id": 9671613})
-        self.assertIn("9671613", hint)
-        self.assertIn("already liked", hint)
-
-    def test_like_post_tool_error(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.likePost.side_effect = ShuiyuanApiError("403 Forbidden")
-        tool = LikeShuiyuanPostTool(mock_client)
-        r = self._call(tool, {"post_id": 9671613})
-        self.assertTrue(r.isError)
-        self.assertIn("403", r.result)
-
-    def test_react_post_tool(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.reactToPost.return_value = {
-            "post_id": 9671613,
-            "reaction": "heart",
-            "changed": True,
-        }
-        tool = ReactShuiyuanPostTool(mock_client)
-        r = self._call(tool, {"post_id": 9671613, "reaction": ":heart:"})
-        self.assertFalse(r.isError)
-        self.assertEqual(json.loads(r.result)["reaction"], "heart")
-        mock_client.reactToPost.assert_called_once_with(9671613, ":heart:")
-
-    def test_react_post_tool_rejects_invalid_arguments(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        tool = ReactShuiyuanPostTool(mock_client)
-        r = self._call(tool, {"post_id": 0, "reaction": ""})
-        self.assertTrue(r.isError)
-        mock_client.reactToPost.assert_not_called()
-
-    def test_react_post_tool_write_safety(self) -> None:
-        tool = ReactShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safetyLevel, "external_write")
-        self.assertFalse(tool.definition.requireConfirm)
-
-    def test_react_post_tool_approval_hint(self) -> None:
-        tool = ReactShuiyuanPostTool(mock.Mock(spec=ShuiyuanClient))
-        hint = tool.approvalHint({"post_id": 9671613, "reaction": ":heart:"})
-        self.assertIn("9671613", hint)
-        self.assertIn(":heart:", hint)
-
-    def test_react_post_tool_error(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.reactToPost.side_effect = ShuiyuanApiError("reaction unavailable")
-        tool = ReactShuiyuanPostTool(mock_client)
-        r = self._call(tool, {"post_id": 9671613, "reaction": "heart"})
-        self.assertTrue(r.isError)
-        self.assertIn("unavailable", r.result)
-
-    def test_tool_error_propagates(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.search.side_effect = ShuiyuanApiError("401")
-        tool = SearchShuiyuanTool(mock_client)
-        r = self._call(tool, {"query": "x"})
-        self.assertTrue(r.isError)
-        self.assertIn("401", r.result)
-
-    def test_create_topic_tool(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.createTopic.return_value = {"id": 1, "topic_id": 100}
-        tool = CreateShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {"title": "Test", "raw": "Body"})
-        self.assertFalse(r.isError)
-        mock_client.createTopic.assert_called_once_with("Test", "Body", 0)
-
-    def test_create_topic_tool_missing_args(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        tool = CreateShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {"title": "", "raw": ""})
-        self.assertTrue(r.isError)
-
-    def test_create_topic_tool_write_safety(self) -> None:
-        tool = CreateShuiyuanTopicTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safetyLevel, "external_write")
-        # publishing a topic is high-consequence: always confirm
-        self.assertTrue(tool.definition.requireConfirm)
-
-    def test_create_topic_tool_error(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.createTopic.side_effect = ShuiyuanApiError("403 Forbidden")
-        tool = CreateShuiyuanTopicTool(mock_client)
-        r = self._call(tool, {"title": "T", "raw": "B"})
-        self.assertTrue(r.isError)
-        self.assertIn("403", r.result)
-
-    def test_reply_tool(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.replyTarget.return_value = 0  # no prior focused read -> top-level
-        mock_client.reply.return_value = {"id": 2}
-        tool = ReplyShuiyuanTool(mock_client)
-        r = self._call(tool, {"topic_id": 100, "raw": "Reply"})
-        self.assertFalse(r.isError)
-        mock_client.reply.assert_called_once_with(100, "Reply", 0)
-
-    def test_reply_tool_threads_under_read_post(self) -> None:
-        """The tool threads under the post the client recorded, not an LLM arg."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.replyTarget.return_value = 905  # read_shuiyuan_topic recorded 905
-        mock_client.reply.return_value = {"id": 2}
-        tool = ReplyShuiyuanTool(mock_client)
-        r = self._call(tool, {"topic_id": 100, "raw": "Reply"})
-        self.assertFalse(r.isError)
-        mock_client.replyTarget.assert_called_once_with(100)
-        mock_client.reply.assert_called_once_with(100, "Reply", 905)
-
-    def test_reply_tool_ignores_llm_reply_to_arg(self) -> None:
-        """reply_to_post_number is not in the schema; an LLM-passed value is ignored."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.replyTarget.return_value = 0
-        mock_client.reply.return_value = {"id": 2}
-        tool = ReplyShuiyuanTool(mock_client)
-        self.assertNotIn("reply_to_post_number", tool.definition.parameters["properties"])
-        r = self._call(tool, {"topic_id": 100, "raw": "Reply", "reply_to_post_number": 905})
-        self.assertFalse(r.isError)
-        mock_client.reply.assert_called_once_with(100, "Reply", 0)  # recorded target wins
-
-    def test_reply_tool_missing_args(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.replyTarget.return_value = 0
-        tool = ReplyShuiyuanTool(mock_client)
-        r = self._call(tool, {"topic_id": 0, "raw": ""})
-        self.assertTrue(r.isError)
-
-    def test_reply_tool_write_safety(self) -> None:
-        tool = ReplyShuiyuanTool(mock.Mock(spec=ShuiyuanClient))
-        self.assertEqual(tool.definition.safetyLevel, "external_write")
-        # replying publishes visible content: always confirm
-        self.assertTrue(tool.definition.requireConfirm)
-
-    def test_reply_tool_approval_hint_with_target(self) -> None:
-        """approvalHint surfaces the code-resolved reply target to the user."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.replyTarget.return_value = 1142
-        tool = ReplyShuiyuanTool(mock_client)
-        hint = tool.approvalHint({"topic_id": 471824, "raw": "hi"})
-        self.assertIn("1142", hint)
-        mock_client.replyTarget.assert_called_once_with(471824)
-
-    def test_reply_tool_approval_hint_without_target(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.replyTarget.return_value = 0
-        tool = ReplyShuiyuanTool(mock_client)
-        hint = tool.approvalHint({"topic_id": 471824, "raw": "hi"})
-        self.assertIn("top-level", hint)
-
-    def test_reply_tool_dice_rolls_and_replies(self) -> None:
-        """When dice_nums+dice_max are passed, code rolls & skips raw; threads under recorded post."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.replyTarget.return_value = 905  # the dice-requesting post was read
-        mock_client.reply.return_value = {"id": 999}
-        tool = ReplyShuiyuanTool(mock_client)
-        r = self._call(tool, {"topic_id": 100, "dice_nums": 2, "dice_max": 6})
-        self.assertFalse(r.isError)
-        call = mock_client.reply.call_args
-        self.assertEqual(call[0][0], 100)  # topic_id
-        raw_arg = call[0][1]
-        self.assertTrue(raw_arg.startswith(":game_die:"))
-        self.assertEqual(len(raw_arg.split()), 3)
-        self.assertEqual(call[0][2], 905)  # dice reply threads under the requesting post
-
-    def test_read_posts_tool(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.readPosts.return_value = {"post_stream": {"posts": [{"id": 9671613}]}}
-        tool = ReadShuiyuanPostsTool(mock_client)
-        r = self._call(tool, {"topic_id": 467752, "post_ids": [9671613]})
-        self.assertFalse(r.isError)
-        mock_client.readPosts.assert_called_once_with(467752, [9671613])
-
-    def test_read_posts_tool_empty_ids(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        tool = ReadShuiyuanPostsTool(mock_client)
-        r = self._call(tool, {"topic_id": 1, "post_ids": []})
-        self.assertTrue(r.isError)
-
-    def test_read_posts_tool_rejects_missing_ids(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.readPosts.return_value = {"post_stream": {"posts": []}}
-        tool = ReadShuiyuanPostsTool(mock_client)
-        r = self._call(tool, {"topic_id": 451690, "post_ids": [9668469]})
-        self.assertTrue(r.isError)
-        result = json.loads(r.result)
-        self.assertEqual(result["missing_post_ids"], [9668469])
-
-    def test_read_posts_tool_caps_at_20(self) -> None:
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.readPosts.return_value = {}
-        tool = ReadShuiyuanPostsTool(mock_client)
-        ids = list(range(1, 30))
-        self._call(tool, {"topic_id": 1, "post_ids": ids})
-        sent = mock_client.readPosts.call_args[0][1]
-        self.assertEqual(len(sent), 20)
-
-    def test_read_posts_records_target_for_single_post(self) -> None:
-        """A single-post read is focused -> recorded for reply threading."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getCurrentUsername.return_value = "bot"
-        mock_client.readPosts.return_value = {
-            "post_stream": {"posts": [{"id": 9671613, "post_number": 917}]}
-        }
-        tool = ReadShuiyuanPostsTool(mock_client)
-        self._call(tool, {"topic_id": 467752, "post_ids": [9671613]})
-        mock_client.setReplyTarget.assert_called_once_with(467752, 917)
-
-    def test_read_posts_no_target_for_multiple(self) -> None:
-        """Multi-post reads are ambiguous -> no target recorded."""
-        mock_client = mock.Mock(spec=ShuiyuanClient)
-        mock_client.getCurrentUsername.return_value = "bot"
-        mock_client.readPosts.return_value = {
-            "post_stream": {
-                "posts": [
-                    {"id": 1, "post_number": 1},
-                    {"id": 2, "post_number": 2},
-                ]
-            }
-        }
-        tool = ReadShuiyuanPostsTool(mock_client)
-        self._call(tool, {"topic_id": 1, "post_ids": [1, 2]})
-        mock_client.setReplyTarget.assert_not_called()
 
 
 class SkillLoaderDiscoveryTest(unittest.TestCase):
@@ -989,7 +518,7 @@ class DiceCommandTest(unittest.TestCase):
 
 
 class DiceInjectionTest(unittest.TestCase):
-    """_injectDiceNums must attach dice_nums / dice_max only for bare rolls."""
+    """_inject_dice must attach dice_nums / dice_max only for bare rolls."""
 
     _MOCK_POST_BARE = {
         "cooked": "<p>roll 3d6</p>",
@@ -1009,7 +538,7 @@ class DiceInjectionTest(unittest.TestCase):
     def test_injects_on_bare_roll(self) -> None:
         """Bare roll (the @ in cooked is the poster, not a command target)."""
         data = {"posts": [dict(self._MOCK_POST_BARE)]}
-        _injectDiceNums(data)
+        _inject_dice(data)
         p = data["posts"][0]
         self.assertIn("dice_nums", p)
         self.assertIn("dice_max", p)
@@ -1019,7 +548,7 @@ class DiceInjectionTest(unittest.TestCase):
     def test_skips_at_other(self) -> None:
         """@Bob roll 2d10 → should NOT inject dice_nums/dice_max."""
         data = {"posts": [dict(self._MOCK_POST_AT_OTHER)]}
-        _injectDiceNums(data)
+        _inject_dice(data)
         p = data["posts"][0]
         self.assertNotIn("dice_nums", p)
         self.assertIn("dice_at_other", p)
@@ -1027,19 +556,351 @@ class DiceInjectionTest(unittest.TestCase):
     def test_at_self_injects_when_bot_username(self) -> None:
         """@bot roll → when bot_username matches, inject dice_nums/dice_max."""
         data = {"posts": [{"raw": "@myBot roll 2d6"}]}
-        _injectDiceNums(data, bot_username="myBot")
+        _inject_dice(data, username="myBot")
         p = data["posts"][0]
         self.assertIn("dice_nums", p)
         self.assertNotIn("dice_at_other", p)
 
     def test_skips_on_no_match(self) -> None:
         data = {"posts": [dict(self._MOCK_POST_NORMAL)]}
-        _injectDiceNums(data)
+        _inject_dice(data)
         self.assertNotIn("dice_nums", data["posts"][0])
 
     def test_handles_empty_posts(self) -> None:
         data = {"posts": []}
-        _injectDiceNums(data)  # must not raise
+        _inject_dice(data)  # must not raise
+
+
+class ShuiyuanAvatarTest(unittest.IsolatedAsyncioTestCase):
+    """avatarUrl resolution + get_shuiyuan_user(enabled=True) avatar download."""
+
+    PNG_BYTES = b"\x89PNG\r\n\x1a\nfakepng"
+
+    @staticmethod
+    def _client(avatar_size: int = 240) -> mock.Mock:
+        client = mock.Mock(spec=ShuiyuanClient)
+        client.avatarSize = avatar_size
+        client.avatarUrl.side_effect = (
+            lambda template, size: f"https://shuiyuan.sjtu.edu.cn{template}".replace("{size}", str(size))
+        )
+        client.download.return_value = ShuiyuanAvatarTest.PNG_BYTES
+        return client
+
+    @staticmethod
+    def _attachments() -> mock.Mock:
+        service = mock.Mock()
+        service.createAttachment.return_value = mock.Mock(attachment_id="att-1")
+        return service
+
+    def test_avatar_size_comes_from_config(self) -> None:
+        client = ShuiyuanClient(ShuiyuanConfig(avatar_size=320))
+        self.assertEqual(client.avatarSize, 320)
+
+    def test_avatar_url_replaces_size_and_joins_site(self) -> None:
+        client = ShuiyuanClient(ShuiyuanConfig())
+        url = client.avatarUrl("/user_avatar/shuiyuan.sjtu.edu.cn/jet/{size}/123_2.png", 240)
+        self.assertEqual(
+            url,
+            "https://shuiyuan.sjtu.edu.cn/user_avatar/shuiyuan.sjtu.edu.cn/jet/240/123_2.png",
+        )
+
+    def test_avatar_url_keeps_absolute_cdn_url(self) -> None:
+        client = ShuiyuanClient(ShuiyuanConfig())
+        url = client.avatarUrl("https://sea1.discourse-cdn.com/user_avatar/{size}/x.png", 96)
+        self.assertEqual(url, "https://sea1.discourse-cdn.com/user_avatar/96/x.png")
+
+    async def test_download_stores_avatar_attachment(self) -> None:
+        client = self._client()
+        service = self._attachments()
+        avatar, content = await downloadShuiyuanAvatar(
+            client, service, "chat-1",
+            username="jet",
+            template="/user_avatar/x/{size}/a.png",
+            size=480,
+        )
+        self.assertEqual(content, self.PNG_BYTES)
+        self.assertEqual(avatar["attachment_id"], "att-1")
+        self.assertEqual(avatar["size"], 480)
+        self.assertEqual(avatar["mime_type"], "image/png")
+        self.assertIn("/480/", avatar["url"])
+        kwargs = service.createAttachment.call_args.kwargs
+        self.assertEqual(kwargs["session_id"], "chat-1")
+        self.assertEqual(kwargs["source"], SOURCE_FORUM_AVATAR)
+        self.assertEqual(kwargs["filename"], "shuiyuan_avatar_jet.png")
+        self.assertEqual(kwargs["content"], self.PNG_BYTES)
+        client.download.assert_called_once_with(avatar["url"])
+
+    async def test_size_zero_falls_back_to_config_and_clamps(self) -> None:
+        avatar, _ = await downloadShuiyuanAvatar(
+            self._client(avatar_size=5000), self._attachments(), "chat-1",
+            username="jet",
+            template="/user_avatar/x/{size}/a.png",
+            size=0,
+        )
+        self.assertEqual(avatar["size"], 1000)
+
+    async def test_missing_avatar_template_fails(self) -> None:
+        with self.assertRaises(ToolFailed):
+            await downloadShuiyuanAvatar(
+                self._client(), self._attachments(), "chat-1",
+                username="jet", template="   ", size=240,
+            )
+
+    def test_toolset_exposes_split_user_tools(self) -> None:
+        full = buildAsyncShuiyuanToolset().tools
+        self.assertIn("get_shuiyuan_user_info", full)
+        self.assertIn("get_shuiyuan_user_avatar", full)
+        self.assertNotIn("get_shuiyuan_user", full)
+        no_images = buildAsyncShuiyuanToolset(include_images=False).tools
+        self.assertIn("get_shuiyuan_user_info", no_images)
+        self.assertNotIn("get_shuiyuan_user_avatar", no_images)
+
+
+class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
+    """Tool closures honour deps.tool_result_char_limit and the avatar contract."""
+
+    def _ctx(self, client, service=None, limit=8000) -> RunContext:
+        return RunContext(
+            deps=PydanticRunDeps(
+                owner_id="chat-1", owner_type="chat", owner=None,
+                shuiyuan_client=client,
+                attachment_service=service,
+                tool_result_char_limit=limit,
+            ),
+            model=None, usage=None,
+        )
+
+    @staticmethod
+    def _client() -> mock.Mock:
+        client = mock.Mock(spec=ShuiyuanClient)
+        client.avatarSize = 240
+        client.avatarUrl.side_effect = (
+            lambda template, size: f"https://shuiyuan.sjtu.edu.cn{template}".replace("{size}", str(size))
+        )
+        client.download.return_value = ShuiyuanAvatarTest.PNG_BYTES
+        client.getUser.return_value = {
+            "user": {"avatar_template": "/user_avatar/x/{size}/a.png"},
+        }
+        return client
+
+    async def test_search_truncated_to_configured_limit(self) -> None:
+        client = self._client()
+        client.search.return_value = {"topics": [{"title": "x" * 3000}]}
+        tool = buildAsyncShuiyuanToolset(include_writes=False, include_images=False).tools["search_shuiyuan"].function
+        result = await tool(self._ctx(client, limit=500), query="t")
+        self.assertIn("truncated", result)
+        self.assertLessEqual(len(result), 500 + len("\n...[truncated, 99999 chars]"))
+
+    async def test_default_limit_keeps_small_result(self) -> None:
+        client = self._client()
+        client.search.return_value = {"topics": []}
+        tool = buildAsyncShuiyuanToolset(include_writes=False, include_images=False).tools["search_shuiyuan"].function
+        result = await tool(self._ctx(client), query="t")
+        self.assertNotIn("truncated", result)
+
+    async def test_avatar_tool_returns_image_and_payload(self) -> None:
+        tool = buildAsyncShuiyuanToolset(include_writes=False).tools["get_shuiyuan_user_avatar"].function
+        result = await tool(
+            self._ctx(self._client(), service=ShuiyuanAvatarTest._attachments()),
+            username="jet",
+        )
+        self.assertIsInstance(result, ToolReturn)
+        payload = json.loads(result.return_value)
+        self.assertEqual(payload["avatar"]["attachment_id"], "att-1")
+        self.assertIn("附件库", payload["note"])
+        self.assertEqual(len(result.content), 1)
+        image = result.content[0]
+        self.assertIsInstance(image, BinaryContent)
+        self.assertEqual(image.media_type, "image/png")
+        self.assertEqual(image.data, ShuiyuanAvatarTest.PNG_BYTES)
+
+    async def test_avatar_template_shortcut_skips_profile_lookup(self) -> None:
+        client = self._client()
+        tool = buildAsyncShuiyuanToolset(include_writes=False).tools["get_shuiyuan_user_avatar"].function
+        result = await tool(
+            self._ctx(client, service=ShuiyuanAvatarTest._attachments()),
+            username="jet", template="/user_avatar/x/{size}/a.png",
+        )
+        self.assertIsInstance(result, ToolReturn)
+        payload = json.loads(result.return_value)
+        self.assertEqual(payload["avatar"]["size"], 240)
+        self.assertEqual(payload["avatar"]["url"], "https://shuiyuan.sjtu.edu.cn/user_avatar/x/240/a.png")
+        client.getUser.assert_not_called()
+
+    @staticmethod
+    def _reply_service(*attachments: Attachment) -> mock.Mock:
+        service = mock.Mock()
+        by_id = {a.attachment_id: a for a in attachments}
+        service.get.side_effect = lambda sid, aid: by_id.get(aid)
+        service.loadContent.return_value = ShuiyuanAvatarTest.PNG_BYTES
+        return service
+
+    @staticmethod
+    def _reply_tool():
+        return buildAsyncShuiyuanToolset().tools["reply_shuiyuan"].function
+
+    async def test_reply_with_images_uploads_and_embeds_markdown(self) -> None:
+        client = self._client()
+        client.replyTarget.return_value = 3
+        client.reply.return_value = {"id": 901, "topic_id": 5}
+        client.uploadImage.side_effect = [
+            {"short_url": "upload://a.png"}, {"short_url": "upload://b.png"},
+        ]
+        service = self._reply_service(
+            Attachment(attachment_id="att-1", filename="one.png", mime_type="image/png",
+                       size=12, source=SOURCE_FORUM_IMAGE),
+            Attachment(attachment_id="att-2", filename="two.png", mime_type="image/png",
+                       size=12, source=SOURCE_FORUM_AVATAR),
+        )
+        ctx = self._ctx(client, service=service)
+        result = await self._reply_tool()(
+            ctx, topic_id=5, raw="Look:", attachment_ids=["att-1", "att-2"],
+        )
+        payload = json.loads(result)
+        self.assertEqual(payload["images"], 2)
+        self.assertEqual([u["short_url"] for u in payload["uploads"]], ["upload://a.png", "upload://b.png"])
+        posted = client.reply.call_args.args
+        self.assertEqual(posted[0], 5)
+        self.assertIn("Look:", posted[1])
+        self.assertIn("![one.png](upload://a.png)", posted[1])
+        self.assertIn("![two.png](upload://b.png)", posted[1])
+        self.assertEqual(posted[2], 3)
+
+    async def test_reply_without_images_unchanged(self) -> None:
+        client = self._client()
+        client.replyTarget.return_value = 0
+        client.reply.return_value = {"id": 902, "topic_id": 5}
+        result = await self._reply_tool()(self._ctx(client), topic_id=5, raw="hi")
+        payload = json.loads(result)
+        self.assertEqual(payload["images"], 0)
+        client.uploadImage.assert_not_called()
+        self.assertIn("hi", client.reply.call_args.args[1])
+        self.assertNotIn("![", client.reply.call_args.args[1])
+
+    async def test_reply_rejects_non_image_attachment(self) -> None:
+        client = self._client()
+        service = self._reply_service(
+            Attachment(attachment_id="doc", filename="doc.pdf", mime_type="application/pdf",
+                       size=12, source="web_upload"),
+        )
+        with self.assertRaises(ToolFailed):
+            await self._reply_tool()(
+                self._ctx(client, service=service), topic_id=5, raw="x",
+                attachment_ids=["doc"],
+            )
+        client.uploadImage.assert_not_called()
+        client.reply.assert_not_called()
+
+    async def test_reply_rejects_missing_attachment(self) -> None:
+        client = self._client()
+        service = self._reply_service()
+        with self.assertRaises(ToolFailed):
+            await self._reply_tool()(
+                self._ctx(client, service=service), topic_id=5, raw="x",
+                attachment_ids=["nope"],
+            )
+        client.reply.assert_not_called()
+
+    async def test_reply_rejects_more_than_four_images(self) -> None:
+        client = self._client()
+        with self.assertRaises(ToolFailed):
+            await self._reply_tool()(
+                self._ctx(client, service=mock.Mock()), topic_id=5, raw="x",
+                attachment_ids=["a", "b", "c", "d", "e"],
+            )
+        client.reply.assert_not_called()
+
+
+class ShuiyuanCultureTest(unittest.TestCase):
+    """The merged read-only culture lookup lives inside the async toolset."""
+
+    def test_lookup_returns_matching_excerpt(self) -> None:
+        result = readShuiyuanCulture("cy", max_chars=1200)
+        self.assertIn("cy", result)
+        self.assertLessEqual(len(result), 1200 + len("\n…[culture guide excerpt truncated]"))
+
+    def test_unknown_term_does_not_dump_the_guide(self) -> None:
+        result = readShuiyuanCulture("term-that-does-not-exist")
+        self.assertIn("No Shuiyuan culture-guide entry matched", result)
+
+    def test_toolset_exposes_plain_read_only_tool(self) -> None:
+        from agent.tools.AsyncShuiyuanToolset import buildAsyncShuiyuanToolset
+        toolset = buildAsyncShuiyuanToolset(include_writes=False, include_images=False)
+        self.assertIn("read_shuiyuan_culture", toolset.tools)
+        self.assertIn("unfamiliar Shuiyuan", toolset.tools["read_shuiyuan_culture"].description)
+
+
+class ShuiyuanTopicUrlTest(unittest.IsolatedAsyncioTestCase):
+    """Pasted links resolve in the tool layer: url param, post_number semantics."""
+
+    SITE = "https://shuiyuan.sjtu.edu.cn"
+
+    def _ctx(self, client, limit=8000) -> RunContext:
+        return RunContext(
+            deps=PydanticRunDeps(
+                owner_id="chat-1", owner_type="chat", owner=None,
+                shuiyuan_client=client,
+                tool_result_char_limit=limit,
+            ),
+            model=None, usage=None,
+        )
+
+    @staticmethod
+    def _client() -> mock.Mock:
+        client = mock.Mock(spec=ShuiyuanClient)
+        client.site = ShuiyuanTopicUrlTest.SITE
+        client.getCurrentUsername.return_value = "tester"
+        return client
+
+    def _tool(self):
+        return buildAsyncShuiyuanToolset().tools["read_shuiyuan_topic"].function
+
+    def test_parse_variants(self) -> None:
+        site = self.SITE
+        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/topic/467752/1695", site), (467752, 1695))
+        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/topic/467752", site), (467752, 0))
+        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/topic/467752/1695/?u=me", site), (467752, 1695))
+        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/467752", site), (467752, 0))
+        # non-numeric tail ("last") means topic-level read, not a floor
+        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/topic/467752/last", site), (467752, 0))
+        self.assertEqual(_parseTopicUrl("/t/topic/467752/1695", site), (467752, 1695))  # bare path
+
+    def test_parse_rejects_foreign_host_and_garbage(self) -> None:
+        with self.assertRaises(ToolFailed):
+            _parseTopicUrl("https://forum.example.com/t/topic/1/2", self.SITE)
+        with self.assertRaises(ToolFailed):
+            _parseTopicUrl("https://shuiyuan.sjtu.edu.cn/questions/123", self.SITE)
+
+    async def test_url_focuses_post_number(self) -> None:
+        client = self._client()
+        client.readTopic.return_value = {
+            "id": 467752, "title": "t", "slug": "topic", "posts_count": 1686,
+            "post_stream": {"posts": [{"id": 10197022, "post_number": 1695, "cooked": "<p>x</p>"}]},
+        }
+        result = await self._tool()(
+            self._ctx(client), url="https://shuiyuan.sjtu.edu.cn/t/topic/467752/1695",
+        )
+        client.readTopic.assert_called_once_with(467752, post_number=1695, page=0)
+        self.assertIn("1695", result)
+        client.setReplyTarget.assert_called_once_with(467752, 1695)
+
+    async def test_url_without_tail_reads_whole_topic(self) -> None:
+        client = self._client()
+        client.readTopic.return_value = {
+            "id": 467752, "posts_count": 1686,
+            "post_stream": {"posts": [{"id": 1, "post_number": 1, "cooked": "x"}]},
+        }
+        await self._tool()(self._ctx(client), url="https://shuiyuan.sjtu.edu.cn/t/topic/467752")
+        client.readTopic.assert_called_once_with(467752, post_number=0, page=0)
+
+    async def test_url_conflicts_with_explicit_params(self) -> None:
+        client = self._client()
+        with self.assertRaises(ToolFailed):
+            await self._tool()(
+                self._ctx(client),
+                url="https://shuiyuan.sjtu.edu.cn/t/topic/467752/1695", topic_id=1,
+            )
+        client.readTopic.assert_not_called()
 
 
 if __name__ == "__main__":

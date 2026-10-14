@@ -95,8 +95,42 @@ export function groupToolRuns(messages) {
   return out;
 }
 
-export function toolGroupCopyText(group) {
-  return JSON.stringify((group.steps || []).map(step => ({
+// A tool that generated images owns a card per image. ContextBuilder also
+// injects an `[Attachment id=...]` chip for the same file on the next turn, so
+// the chip is dropped once the conversation already carries its card.
+const CHIP_ATTACHMENT_ID = /^\[Attachment id=([^\]]+)\]/;
+
+export function dropRedundantAttachmentChips(messages) {
+  const carded = new Set();
+  for (const msg of messages) {
+    if (msg.type === "image" && msg.attachment_id) carded.add(msg.attachment_id);
+  }
+  if (!carded.size) return messages;
+  return messages.filter(msg => {
+    if (msg.type !== "system") return true;
+    const match = CHIP_ATTACHMENT_ID.exec(String(msg.content || ""));
+    return !(match && carded.has(match[1]));
+  });
+}
+
+export function groupImageRuns(messages) {
+  const out = [];
+  let buffer = [];
+  const flush = () => {
+    if (!buffer.length) return;
+    if (buffer.length >= 2) out.push({ type: "image_group", images: buffer });
+    else out.push(buffer[0]);
+    buffer = [];
+  };
+  for (const msg of messages) {
+    if (msg.type === "image") buffer.push(msg);
+    else { flush(); out.push(msg); }
+  }
+  flush();
+  return out;
+}
+
+export function toolGroupCopyText(group) {  return JSON.stringify((group.steps || []).map(step => ({
     tool_name: (step.call && step.call.tool_name) || (step.result && step.result.tool_name) || "",
     tool_call_id: (step.call && step.call.tool_call_id) || (step.result && step.result.tool_call_id) || "",
     arguments: step.call ? step.call.arguments : null,
