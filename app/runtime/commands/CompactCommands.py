@@ -32,7 +32,7 @@ def buildCompactCommands(conversation_runner, scheduler_manager) -> list[SlashCo
         if not owner_id:
             return CommandOutcome(
                 kind="error",
-                message=f"No active {label.lower()} - open a {label.lower()} first.",
+                message=f"No active {label.lower()}.",
             )
         try:
             res = _awaitOwner(conversation_runner.compactOwner(owner_type=context_type, owner_id=owner_id))
@@ -47,26 +47,14 @@ def buildCompactCommands(conversation_runner, scheduler_manager) -> list[SlashCo
                 message=(
                     "Compaction failed: "
                     + (res.get("error") or "the summarizer returned no usable result")
-                    + ". Your messages are preserved (§4.7); try again later."
                 ),
             )
         if res["compacted"] == 0:
-            lines = ["Nothing eligible to compact; the newest turn is kept intact."]
+            lines = ["Nothing eligible to compact."]
         else:
             lines = [
-                f"Old messages compacted: {res['compacted']}",
-                f"Recent messages kept: {res['recent']}",
                 f"Estimated context: {res['before_tokens']} → {res['after_tokens']} tokens",
             ]
-            if res.get("blocked"):
-                lines.append(
-                    "The remaining newest turn and fixed prompt still exceed the "
-                    "configured threshold."
-                )
-            summary = res.get("summary", "")
-            if summary:
-                preview = summary if len(summary) <= 200 else summary[:200] + "..."
-                lines.append("Summary: " + preview)
         return CommandOutcome(
             kind="result",
             result={"title": f"{label} compacted", "lines": lines},
@@ -75,7 +63,7 @@ def buildCompactCommands(conversation_runner, scheduler_manager) -> list[SlashCo
     return [
         SlashCommand(
             "compact",
-            "Force token-aware compaction of the current Session or Chat.",
+            "Compact the current Session or Chat.",
             [],
             _compact,
         ),

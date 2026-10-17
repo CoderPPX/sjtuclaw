@@ -55,13 +55,17 @@ export function isNativePreview(att) {
   if (!att) return false;
   const mime = (att.mime_type || "").toLowerCase();
   const name = (att.filename || "").toLowerCase();
-  return mime.startsWith("image/") || mime === "application/pdf" || name.endsWith(".pdf") || isTextAttachment(att);
+  return isRasterAttachment(att) || mime === "application/pdf" || name.endsWith(".pdf") || isTextAttachment(att);
+}
+
+export function isRasterAttachment(att) {
+  return /^image\/(?:png|jpeg|gif|webp)$/i.test(att?.mime_type || "");
 }
 
 export function isTextAttachment(att) {
   const mime = (att?.mime_type || "").toLowerCase();
   return mime.startsWith("text/") || /^application\/(?:json|xml|javascript|x-javascript|yaml|x-yaml)$/.test(mime) || /\+(?:json|xml)$/.test(mime)
-    || /\.(txt|md|markdown|csv|tsv|json|xml|html?|css|js|jsx|mjs|ts|tsx|py|sh|bash|sql|c|cpp|h|hpp|yaml|yml|toml|ini|log)$/i.test(att?.filename || "");
+    || /\.(txt|md|markdown|csv|tsv|json|xml|svg|html?|css|js|jsx|mjs|ts|tsx|py|sh|bash|sql|c|cpp|h|hpp|yaml|yml|toml|ini|log)$/i.test(att?.filename || "");
 }
 
 export function fmtTime(iso) {

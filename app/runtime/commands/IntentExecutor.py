@@ -22,4 +22,4 @@ class IntentExecutor:
         else:
             self._rules.setPermissionMode(intent.mode)
         return CommandOutcome(kind="result", result={"intent_kind": intent.kind,
-            "title": f"Permission mode: {intent.mode}", "lines": [f"Mode set to '{intent.mode}'."]})
+            "title": f"Permission mode: {intent.mode}", "lines": []})

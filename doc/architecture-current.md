@@ -78,13 +78,31 @@ viewer, and text uses a bounded source view with explicit-language highlighting.
 Text preview displays at most 200K characters and skips highlighting above 50K.
 There is no document parsing queue, OCR backend or parsed preview API.
 
+Attachment HTTP routes require an existing typed conversation owner. Storage
+IDs are single validated components; owner directories, indexes, lock files
+and attachment payloads reject symlinks. New payloads use opaque ID-only names,
+while existing ID_filename payloads remain readable without migration. Only
+PDF-signature content and verified PNG/JPEG/GIF/WebP files render inline;
+other files download as octet-stream with nosniff and an attachment-only CSP.
+Text preview still reads original bytes and escapes source in the existing UI.
+
+Gateway serves pages and API on one origin and exposes no permissive CORS.
+The browser access middleware validates exact Host names and rejects foreign
+Origin/fetch-site requests before route handlers run. Top-level GET navigation
+back from external login remains allowed; Qt native cookie capture and Python
+provider/integration requests are unaffected. WebServer defaults to loopback;
+personal remote access uses an SSH local forward. Explicit proxy hostnames use
+SJTUCLAW_ALLOWED_HOSTS; public deployment still requires authentication at the
+proxy and a backend port inaccessible to untrusted network clients. These
+HTTP checks do not provide OS isolation against local filesystem races.
+
 ## Run presentation (Chat and Session)
 
 The shared runner emits run lifecycle and model response boundaries. Completed
 native messages carry display-only run metadata (ID, UTC start, monotonic elapsed
 milliseconds, terminal status); the final response also identifies its final
 output. Canonical ThinkingPart and tool protocol parts are retained unchanged.
-The UI projects reasoning as activity status, groups commentary and tools by run,
+The UI retains the run lifecycle status, groups commentary and tools by run,
 then collapses the process at completion while keeping final output, generated
 images and errors visible. Approval and ask-user controls stay outside this group.
 Elapsed time includes waiting for interactions. Durations display at most two

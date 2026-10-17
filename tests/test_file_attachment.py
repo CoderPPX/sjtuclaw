@@ -24,7 +24,7 @@ from agent.context.RuntimeConfig import RuntimeConfig  # noqa: E402
 from app.runtime.commands.CommandRegistry import CommandRegistry  # noqa: E402
 from app.runtime.commands.Completer import PathCompleter  # noqa: E402
 from app.runtime.commands.FileCommands import buildFileCommands  # noqa: E402
-from gateway.AttachmentStore import AttachmentIndex, AttachmentStore  # noqa: E402
+from gateway.AttachmentStore import AttachmentIndex, AttachmentStore, AttachmentStoreError  # noqa: E402
 from gateway.LocalFileReader import LocalFileReader  # noqa: E402
 
 
@@ -70,6 +70,57 @@ class AttachmentServicePersistenceTest(unittest.TestCase):
         a = self.idx.createAttachment("s1", b"x", "f.txt", "text/plain", "web_upload")
         self.idx.delete("s1", a.attachment_id)
         self.assertEqual(AttachmentIndex(self.store).list("s1"), [])
+
+    def test_original_filename_is_metadata_and_legacy_files_still_load(self) -> None:
+        attachment = self.idx.createAttachment("s1", b"content", "../../display.html", "text/html", "web_upload")
+        path = self.store.getPath("s1", attachment.attachment_id)
+        self.assertEqual(path.name, attachment.attachment_id)
+        self.assertEqual(self.idx.get("s1", attachment.attachment_id).filename, "../../display.html")
+        legacy = path.with_name(attachment.attachment_id + "_old.txt")
+        path.rename(legacy)
+        self.assertEqual(self.idx.loadContent("s1", attachment.attachment_id), b"content")
+        self.idx.delete("s1", attachment.attachment_id)
+        self.assertFalse(legacy.exists())
+
+    def test_storage_ids_and_symlinks_cannot_escape_root(self) -> None:
+        for owner in ("../outside", "/tmp/outside", "..\\outside", "C:\\outside", "", ".", ".."):
+            with self.subTest(owner=owner), self.assertRaises(AttachmentStoreError):
+                self.idx.createAttachment(owner, b"bad", "x", "text/plain", "web_upload")
+        with tempfile.TemporaryDirectory() as external:
+            outside = Path(external)
+            try:
+                (Path(self.tmp) / "escaped").symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are unavailable")
+            with self.assertRaises(AttachmentStoreError):
+                self.idx.createAttachment("escaped", b"bad", "x", "text/plain", "web_upload")
+            self.assertEqual(list(outside.iterdir()), [])
+            attachment = self.idx.createAttachment("s1", b"safe", "x.txt", "text/plain", "web_upload")
+            path = self.store.getPath("s1", attachment.attachment_id)
+            path.unlink()
+            victim = outside / "victim.txt"
+            victim.write_bytes(b"private")
+            path.symlink_to(victim)
+            with self.assertRaises(AttachmentStoreError):
+                self.idx.loadContent("s1", attachment.attachment_id)
+            with self.assertRaises(AttachmentStoreError):
+                self.store.delete("s1", attachment.attachment_id)
+            self.assertEqual(victim.read_bytes(), b"private")
+
+    def test_symlinked_index_cannot_be_read_or_overwritten(self) -> None:
+        self.idx.createAttachment("s1", b"safe", "x.txt", "text/plain", "web_upload")
+        index = Path(self.tmp) / "s1" / "attachments" / "index.json"
+        with tempfile.TemporaryDirectory() as external:
+            victim = Path(external) / "victim.json"
+            victim.write_text("[]", encoding="utf-8")
+            index.unlink()
+            try:
+                index.symlink_to(victim)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are unavailable")
+            with self.assertRaises(AttachmentStoreError):
+                self.idx.list("s1")
+            self.assertEqual(victim.read_text(encoding="utf-8"), "[]")
 
 
 class ConcurrentAttachmentWritersTest(unittest.TestCase):

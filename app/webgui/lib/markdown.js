@@ -63,7 +63,7 @@ const assistantCache = new Map();
 
 function boundedSource(content, max) {
   const source = String(content || "");
-  return source.length > max ? source.slice(0, max) + "\n\n[内容过长，已截断显示]" : source;
+  return source.length > max ? source.slice(0, max) : source;
 }
 
 function renderWithCache(source, cache, limit) {
@@ -216,7 +216,7 @@ function renderNeutralized(source, scan) {
 
 // Attachment previews never guess a language or interpret source as markup.
 export function highlightAttachment(source, filename) {
-  const aliases = {js:"javascript",mjs:"javascript",jsx:"javascript",ts:"typescript",tsx:"typescript",py:"python",sh:"bash",bash:"bash",json:"json",xml:"xml",html:"xml",htm:"xml",css:"css",md:"markdown",markdown:"markdown",sql:"sql",c:"cpp",cpp:"cpp",h:"cpp",hpp:"cpp"};
+  const aliases = {js:"javascript",mjs:"javascript",jsx:"javascript",ts:"typescript",tsx:"typescript",py:"python",sh:"bash",bash:"bash",json:"json",xml:"xml",svg:"xml",html:"xml",htm:"xml",css:"css",md:"markdown",markdown:"markdown",sql:"sql",c:"cpp",cpp:"cpp",h:"cpp",hpp:"cpp"};
   const language = aliases[String(filename || "").split(".").pop().toLowerCase()];
   if (source.length > 50000 || !language) return markdown.utils.escapeHtml(source);
   try { return hljs.highlight(source, {language, ignoreIllegals:true}).value; }

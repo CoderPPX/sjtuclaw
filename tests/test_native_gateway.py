@@ -30,7 +30,7 @@ class NativeGatewayTest(unittest.TestCase):
             model_resolver=lambda owner:TestModel(call_tools=[],custom_output_text='reply'),interaction_broker=self.broker)
         self.app=createGatewayApp(self.sessions,chat_manager=self.chats,workspace_manager=WorkspaceManager(),
             pydantic_runner=self.runner,conversation_repository=self.repo,interaction_broker=self.broker,permission_rules=self.rules)
-        self.client=TestClient(self.app);self.client.__enter__()
+        self.client=TestClient(self.app,base_url='http://localhost');self.client.__enter__()
     def tearDown(self):
         self.client.__exit__(None,None,None);self.tmp.cleanup()
     def chat(self,title='chat'):

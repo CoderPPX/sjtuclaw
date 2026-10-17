@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import uuid
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,53 +20,63 @@ class AttachmentStoreError(Exception):
     pass
 
 
+def validateStorageId(value: str) -> str:
+    """IDs are opaque path components, never caller-supplied paths."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}", value):
+        raise AttachmentStoreError("Invalid attachment or conversation ID")
+    return value
+
+
 class AttachmentStore:
     """File-based attachment storage. Attachments are stored per session."""
 
     def _sessionDir(self, session_id: str) -> Path:
-        return ATTACHMENTS_ROOT / session_id / "attachments"
+        root = ATTACHMENTS_ROOT.resolve()
+        directory = root / validateStorageId(session_id) / "attachments"
+        try:
+            resolved = directory.resolve()
+        except (OSError, RuntimeError) as error:
+            raise AttachmentStoreError("Cannot resolve attachment directory") from error
+        if resolved != directory:
+            raise AttachmentStoreError("Attachment directory must not contain symlinks")
+        return directory
 
     def save(self, session_id: str, filename: str, content: bytes) -> str:
         """Save an attachment for a session. Returns attachment_id."""
         attachment_id = str(uuid.uuid4())
         session_dir = self._sessionDir(session_id)
         session_dir.mkdir(parents=True, exist_ok=True)
-        dest = session_dir / f"{attachment_id}_{filename}"
+        # Original names are display metadata only. Existing ID_name files
+        # remain readable without renaming or migrating user data.
+        dest = session_dir / attachment_id
         try:
-            dest.write_bytes(content)
+            with dest.open("xb") as handle:
+                handle.write(content)
         except OSError as e:
             raise AttachmentStoreError(f"Failed to save attachment: {e}")
         return attachment_id
 
     def load(self, session_id: str, attachment_id: str) -> bytes | None:
         """Load attachment content."""
-        session_dir = self._sessionDir(session_id)
-        if not session_dir.exists():
-            return None
-        for f in session_dir.iterdir():
-            if f.name.startswith(attachment_id):
-                return f.read_bytes()
-        return None
+        path = self.getPath(session_id, attachment_id)
+        return path.read_bytes() if path is not None else None
 
     def delete(self, session_id: str, attachment_id: str) -> None:
         """Delete an attachment."""
-        session_dir = self._sessionDir(session_id)
-        if not session_dir.exists():
-            return
-        for f in session_dir.iterdir():
-            if f.name.startswith(attachment_id):
-                try:
-                    f.unlink()
-                except OSError:
-                    pass
+        path = self.getPath(session_id, attachment_id)
+        if path is not None:
+            path.unlink(missing_ok=True)
 
     def getPath(self, session_id: str, attachment_id: str) -> Path | None:
         """Get the path to an attachment file."""
         session_dir = self._sessionDir(session_id)
+        validateStorageId(attachment_id)
         if not session_dir.exists():
             return None
         for f in session_dir.iterdir():
-            if f.name.startswith(attachment_id):
+            if f.name == attachment_id or f.name.startswith(attachment_id + "_"):
+                if f.is_symlink() or not f.is_file():
+                    raise AttachmentStoreError("Attachment must be a regular file without symlinks")
                 return f
         return None
 
@@ -109,7 +120,7 @@ class AttachmentIndex:
         }
         try:
             self._mutate(session_id, lambda metas: metas.update({attachment_id: meta}))
-        except OSError:
+        except (OSError, AttachmentStoreError):
             # No index entry means no attachment anyone can find: drop the bytes.
             self._store.delete(session_id, attachment_id)
             raise AttachmentStoreError(
@@ -154,7 +165,10 @@ class AttachmentIndex:
 
     # ── internals ───────────────────────────────────────────────────────
     def _indexPath(self, session_id: str) -> Path:
-        return ATTACHMENTS_ROOT / session_id / "attachments" / INDEX_FILENAME
+        path = self._store._sessionDir(session_id) / INDEX_FILENAME
+        if path.is_symlink() or Path(str(path) + ".lock").is_symlink():
+            raise AttachmentStoreError("Attachment index must not be a symlink")
+        return path
 
     def _mutate(
         self,

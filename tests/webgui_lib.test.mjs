@@ -436,7 +436,12 @@ test("attachment highlighting uses explicit languages and escapes source", async
 });
 
 test("preview eligibility excludes Office binaries and includes source files", async () => {
-  const {isNativePreview} = await import('../app/webgui/lib/context.js');
+  const {isNativePreview, isRasterAttachment, isTextAttachment} = await import('../app/webgui/lib/context.js');
+  const svg = {filename:'drawing.svg', mime_type:'image/svg+xml'};
+  assert.equal(isNativePreview(svg), true);
+  assert.equal(isTextAttachment(svg), true);
+  assert.equal(isRasterAttachment(svg), false);
+  assert.equal(isNativePreview({filename:'drawing.bmp', mime_type:'image/bmp'}), false);
   assert.equal(isNativePreview({filename:'doc.docx', mime_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}), false);
   assert.equal(isNativePreview({filename:'table.xlsx', mime_type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), false);
   assert.equal(isNativePreview({filename:'source.py', mime_type:'application/octet-stream'}), true);

@@ -13,7 +13,7 @@ import json
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from gateway.BrowserAccess import BrowserAccessMiddleware
 from starlette.responses import StreamingResponse
 
 from agent.runtime.StreamEvents import (
@@ -227,13 +227,7 @@ def createGatewayApp(
 
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0", lifespan=lifespan)
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    app.add_middleware(BrowserAccessMiddleware)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -363,7 +357,7 @@ def createGatewayApp(
     # Attachment routes
     if attachment_store and attachment_index:
         app.include_router(
-            createAttachmentRouter(attachment_store, attachment_index)
+            createAttachmentRouter(attachment_store, attachment_index, conversation_repository)
         )
 
     # Download routes (serve files registered by the create_download tool)

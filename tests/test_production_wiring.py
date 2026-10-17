@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as directory:
     from app.webserver.Server import createWebServerApp
     buildRuntime()
     getPydanticRunner()._model_resolver=lambda owner:TestModel(call_tools=[],custom_output_text='native reply')
-    with TestClient(createWebServerApp(getSessionService())) as client:
+    with TestClient(createWebServerApp(getSessionService()), base_url="http://localhost") as client:
         assert client.get('/').status_code==200
         assert client.get('/static/app.js').status_code==200
         owner=client.post('/chats',json={'title':'Bootstrap'}).json()['chat_id']

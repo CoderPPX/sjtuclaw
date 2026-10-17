@@ -6,7 +6,7 @@ Gateway ``/commands/dispatch`` endpoint returns the result; no new router is
 needed. The frontend renders the result payload.
 
   /memory add <name> <content>   -> add a long-term memory with a name
-  /memory list                   -> list all memories (name + id + content)
+  /memory list                   -> list all memories (name + content)
   /memory delete <name>          -> delete a memory by name (default)
   /memory delete --id <id>       -> delete a memory by id instead
 """
@@ -28,14 +28,14 @@ def buildMemoryCommands(memory_store) -> list[SlashCommand]:
         m = memory_store.add(name, content)
         return CommandOutcome(
             kind="result",
-            result={"title": "Memory added", "lines": [f"{m.name}  {m.memoryId}  {m.content}"]},
+            result={"title": "Memory added", "lines": [f"{m.name}  {m.content}"]},
         )
 
     def _list(parsed) -> CommandOutcome:
         mems = memory_store.list()
         if not mems:
             return CommandOutcome(kind="result", result={"title": "Memories (0)", "lines": ["(no memories)"]})
-        lines = [f"{m.name}  {m.memoryId}  {m.content}" for m in mems]
+        lines = [f"{m.name}  {m.content}" for m in mems]
         return CommandOutcome(kind="result", result={"title": f"Memories ({len(mems)})", "lines": lines})
 
     def _delete(parsed) -> CommandOutcome:
@@ -46,7 +46,7 @@ def buildMemoryCommands(memory_store) -> list[SlashCommand]:
                 return CommandOutcome(kind="error", message=f"No memory with id: {mid}")
             memory_store.delete(mid)
             return CommandOutcome(
-                kind="result", result={"title": "Memory deleted", "lines": [f"{mid}  (by id)"]},
+                kind="result", result={"title": "Memory deleted", "lines": []},
             )
         if not parsed.positional:
             return CommandOutcome(
@@ -65,7 +65,7 @@ def buildMemoryCommands(memory_store) -> list[SlashCommand]:
         m = matches[0]
         memory_store.delete(m.memoryId)
         return CommandOutcome(
-            kind="result", result={"title": "Memory deleted", "lines": [f"{m.name}  {m.memoryId}"]},
+            kind="result", result={"title": "Memory deleted", "lines": [m.name]},
         )
 
     return [

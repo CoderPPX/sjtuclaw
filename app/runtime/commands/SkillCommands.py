@@ -36,34 +36,23 @@ def buildSkillCommands(skill_registry, repository) -> list[SlashCommand]:
         if skill is None:
             return CommandOutcome(kind="error", message=f"Unknown skill: {name}")
         lines = [
-            f"name: {skill.display_name or skill.name}",
-            f"id: {skill.name}",
-            f"description: {skill.short_description or skill.description}",
+            skill.display_name or skill.name,
+            skill.short_description or skill.description,
         ]
         if skill.instructions:
             ins = skill.instructions if len(skill.instructions) <= 300 else skill.instructions[:300] + "..."
-            lines.append("instructions: " + ins)
-        if skill.resources:
-            lines.append(f"resources: {len(skill.resources)}")
-        if skill.scripts:
-            lines.append(f"scripts: {len(skill.scripts)}")
-        if skill.references:
-            lines.append(f"references: {len(skill.references)}")
-        if skill.assets:
-            lines.append(f"assets: {len(skill.assets)}")
-        if skill.checklists:
-            lines.append(f"checklists: {len(skill.checklists)}")
+            lines.append(ins)
         return CommandOutcome(kind="result", result={"title": f"Skill: {name}", "lines": lines})
 
     def _usage(parsed) -> CommandOutcome:
         sid = parsed.session_id
         if not sid:
-            return CommandOutcome(kind="error", message="No active session - open a session first.")
+            return CommandOutcome(kind="error", message="No active session.")
         record = repository.getSync("session", sid)
         recs = record.skill_usage if record else []
         if not recs:
             return CommandOutcome(kind="result", result={"title": "Skill usage (0)", "lines": ["(no skill usage recorded this session)"]})
-        lines = [f"{r.get('skill_name', '?')}  [{r.get('source', '?')}]  {r.get('user_task', '')}" for r in recs]
+        lines = [f"{r.get('skill_name', '?')}  {r.get('user_task', '')}" for r in recs]
         return CommandOutcome(kind="result", result={"title": f"Skill usage ({len(recs)})", "lines": lines})
 
     def _run(parsed) -> CommandOutcome:

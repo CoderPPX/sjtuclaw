@@ -62,10 +62,10 @@ class CommandRegistry:
     ) -> CommandOutcome:
         text = input.strip()
         if not text.startswith("/"):
-            return CommandOutcome(kind="error", message="Not a command (commands start with /)")
+            return CommandOutcome(kind="error", message="Not a command")
         body = text[1:].strip()
         if not body:
-            return CommandOutcome(kind="error", message="Empty command - type / for available commands")
+            return CommandOutcome(kind="error", message="Empty command")
         token_texts = [t.text for t in tokenize(body)]
         cmd = matchCommand(token_texts, self._commands)
         if cmd is None:

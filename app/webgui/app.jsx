@@ -3,14 +3,14 @@ import { createRoot } from "react-dom/client";
 import { API, errorMessage, parseSSE, requestJson } from "./lib/api.js";
 import {
   approvalImageIds, contextId, ownerKey, ownerQuery, selectedContextForMode, selectionAfterDelete,
-  isNativePreview, isTextAttachment, formatRunDuration, short, fmtTime, fmtTaskTime,
+  isNativePreview, isTextAttachment, isRasterAttachment, formatRunDuration, fmtSize, fmtTime, fmtTaskTime,
   WEEKDAYS, pad2, localDateInputValue, localTimeInputValue, isoWithLocalOffset,
   localDateTimeToIso,
 } from "./lib/context.js";
 import { renderAssistantMarkdown, highlightAttachment, whenMathReady } from "./lib/markdown.js";
 import {
   asCopyText, isLongToolText,
-  groupRunMessages, groupToolRuns, toolGroupCopyText,
+  groupRunMessages, groupToolRuns,
   dropRedundantAttachmentChips, groupImageRuns,
 } from "./lib/messages.js";
 import { resizeComposerTextarea } from "./lib/composer.js";
@@ -82,23 +82,21 @@ function ToolDisclosure({ kind, toolName, text, isError=false, open=false }) {
   let parsed;
   try { parsed = typeof text === "string" ? JSON.parse(text) : text; } catch {}
   const wrapped = kind !== "call" && parsed && typeof parsed.truncated === "boolean" && "content" in parsed;
-  const value = (wrapped && parsed.truncated ? tr("settings.resultTruncated") + "\n" : "") + asCopyText(wrapped ? parsed.content : text);
+  const value = asCopyText(wrapped ? parsed.content : text);
   const isCall = kind === "call";
   const long = isLongToolText(value, isCall ? 140 : 300, isCall ? 4 : 7);
   if (!long) {
     return isCall
-      ? <div className="tool-chip"><span className="tool-tag">use</span><span className="tool-name">{toolName}</span><span className="tool-args">{value}</span></div>
-      : <><div className="observation-label">{isError?"tool error":"observation"}</div><div className={"observation"+(isError?" error":"")}>{value}</div></>;
+      ? <div className="tool-chip"><span className="tool-name">{toolName}</span><span className="tool-args">{value}</span></div>
+      : <>{isError && <div className="observation-label">tool error</div>}<div className={"observation"+(isError?" error":"")}>{value}</div></>;
   }
-  const lines = value.split("\n").length;
-  const summary = value.split("\n").find(line => line.trim()) || "No content";
+  const summary = value.split("\n").find(line => line.trim()) || "";
   return (
     <details open={open} className={"tool-disclosure "+(isCall?"call":"result")+(isError?" error":"")}>
       <summary>
-        <span className="tool-disclosure-kind">{isCall ? "USE" : isError ? "TOOL ERROR" : "OBSERVATION"}</span>
+        {isError && <span className="tool-disclosure-kind">TOOL ERROR</span>}
         {toolName && <span className="tool-disclosure-name">{toolName}</span>}
         <span className="tool-disclosure-preview">{summary}</span>
-        <span className="tool-disclosure-size">{lines > 1 ? `${lines} lines` : `${value.length} chars`}</span>
         <span className="tool-disclosure-arrow">⌄</span>
       </summary>
       <pre>{value}</pre>
@@ -107,41 +105,22 @@ function ToolDisclosure({ kind, toolName, text, isError=false, open=false }) {
 }
 
 function ToolGroup({ group }) {
-  const steps = group.steps || [];
-  const errors = steps.filter(step => step.result && step.result.is_error).length;
-  const stepCount = steps.length;
-  return (
-    <StepFrame kind="tool_group" copyText={toolGroupCopyText(group)}>
-      <details className={"tool-chain"+(errors?" error":"")}>
-        <summary>
-          <span className="tool-chain-called">Called {stepCount} {stepCount===1?"tool":"tools"}</span>
-          <span className="tool-chain-arrow">⌄</span>
-        </summary>
-        <div className="tool-chain-core">
-          {steps.map((step, index) => {
-            const call = step.call;
-            const result = step.result;
-            const toolName = (call && call.tool_name) || (result && result.tool_name) || "tool";
-            const args = call ? asCopyText(call.arguments || {}) : "";
-            const output = result ? asCopyText(result.result) : "Waiting for result...";
-            return (
-              <div className={"tool-chain-row"+(result && result.is_error ? " error" : "")} key={(step.id||toolName)+"-"+index}>
-                <div className="tool-chain-detail">
-                  <div className="tool-chain-row-head">
-                    <span>{toolName}</span>
-                    {result && <small>{result.is_error ? "failed" : "returned"}</small>}
-                    {!result && <small>pending</small>}
-                  </div>
-                  {call && <ToolDisclosure kind="call" toolName={toolName} text={args}/>}
-                  <ToolDisclosure kind="result" toolName={toolName} text={output} isError={!!(result && result.is_error)}/>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </details>
-    </StepFrame>
-  );
+  return <StepFrame kind="tool_group">
+    <div className="tool-chain-core">
+      {(group.steps || []).map((step, index) => {
+        const call = step.call;
+        const result = step.result;
+        const toolName = call?.tool_name || result?.tool_name || "tool";
+        return <div className={"tool-chain-row"+(result?.is_error ? " error" : "")} key={(step.id||toolName)+"-"+index}>
+          <div className="tool-chain-detail">
+            <div className="tool-chain-row-head"><span>{toolName}</span>{result?.is_error && <small>failed</small>}</div>
+            {call && <ToolDisclosure kind="call" text={asCopyText(call.arguments || {})}/>}
+            {result && <ToolDisclosure kind="result" text={asCopyText(result.result)} isError={!!result.is_error}/>}
+          </div>
+        </div>;
+      })}
+    </div>
+  </StepFrame>;
 }
 
 function ConversationAttachment({ att, meta, ownerId, ownerType, onPreview }) {
@@ -220,11 +199,11 @@ function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
         <ImageTile att={imageAttachmentOf(msg)} ownerId={ownerId} ownerType={ownerType} onPreviewImage={onPreviewImage}/>
       </StepFrame>);
   }
-  if (t === "error") return <StepFrame kind="error" copyText={msg.content}><div className="error-card"><span className="err-label">Something went wrong</span>{msg.content}</div></StepFrame>;
+  if (t === "error") return <StepFrame kind="error" copyText={msg.content}><div className="error-card">{msg.content}</div></StepFrame>;
   if (t === "cmd") {
     const r = msg.result||{}; const lines = Array.isArray(r.lines)?r.lines:[];
-    const text = [r.title||"Command result", ...lines].join("\n");
-    return <StepFrame kind="cmd" copyText={text}><div className="cmd-result"><div className="cmd-result-title">{r.title||"Command result"}</div>{lines.map((l,i)=><div key={i} className="cmd-result-line">{l}</div>)}</div></StepFrame>;
+    const text = [r.title, ...lines].filter(Boolean).join("\n");
+    return <StepFrame kind="cmd" copyText={text}><div className="cmd-result">{r.title && <div className="cmd-result-title">{r.title}</div>}{lines.map((l,i)=><div key={i} className="cmd-result-line">{l}</div>)}</div></StepFrame>;
   }
   if (t === "uploaded") {
     const att = msg.attachment || {filename:msg.filename};
@@ -239,7 +218,7 @@ function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
     const idMatch = firstLine.match(/^\[Attachment id=([^\]]+)\]/);
     const m = firstLine.match(/^\[Attachment id=[^\]]*\]\s+(.+?)\s+\((\d+)\s*bytes,\s*([^,]+),\s*(.+)\)$/);
     const filename = m ? m[1] : firstLine.replace(/^\[Attachment id=[^\]]*\]\s*/, "");
-    const meta = m ? (m[2] + " bytes · " + m[3] + " · " + m[4]) : "";
+    const meta = m ? fmtSize(Number(m[2])) : "";
     const att = {attachment_id:idMatch ? idMatch[1] : "", filename, mime_type:m ? m[3] : ""};
     return <StepFrame kind="user" copyText={filename}><ConversationAttachment att={att} meta={meta} ownerId={ownerId} ownerType={ownerType} onPreview={onPreviewImage}/></StepFrame>;
   }
@@ -267,12 +246,12 @@ const MemoizedImageGroup = React.memo(ImageGroup);
 // latency (+16ms worst case, still ~30fps feel).
 const STREAM_RENDER_INTERVAL_MS = 32;
 
-// Truncate text to at most `maxLines` lines, appending an ellipsis if cut.
+// Keep approval excerpts bounded without adding explanatory copy.
 function truncateLines(text, maxLines) {
   if (!text) return "";
   const lines = String(text).split("\n");
   if (lines.length <= maxLines) return text;
-  return lines.slice(0, maxLines).join("\n") + `\n… (${lines.length - maxLines} more lines)`;
+  return lines.slice(0, maxLines).join("\n");
 }
 
 function defaultTaskDraft() {
@@ -358,7 +337,7 @@ function buildRecurringSchedule(d) {
 
 function taskPreview(d) {
   if (d.kind === "once") {
-    if (!d.once_date || !d.once_time) return { text:"Pick a date and time for a one-time run.", muted:true };
+    if (!d.once_date || !d.once_time) return { text:"", muted:true };
     const out = localDateTimeToIso(d.once_date, d.once_time);
     if (out.error) return { text:out.error, error:true };
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "local time";
@@ -366,7 +345,7 @@ function taskPreview(d) {
   }
   const out = buildRecurringSchedule(d);
   if (out.error) return { text:out.error, error:true };
-  return { text:`${out.label} · cron ${out.cron}` };
+  return { text:out.label };
 }
 
 function describeCron(expr) {
@@ -405,7 +384,7 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
   if (tool_name === "run_command") {
     return (<div className="ad">
       <div className="ad-cmd">{a.command || ""}</div>
-      {<div className="ad-meta">workdir: {a.workdir || "."} · timeout: {a.timeout ?? "default"}s {a.shell || ""}</div>}
+      <div className="ad-meta">{a.workdir || "."}</div>
       {hint && <div className="ad-risk">⚠ {hint}</div>}
     </div>);
   }
@@ -430,7 +409,6 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
   }
   if (tool_name === "copy_attachment_to_workspace") {
     return (<div className="ad">
-      <div className="ad-meta">attachment: {a.attachment_id || "?"}</div>
       <div className="ad-path">→ {a.target_path || "?"}</div>
     </div>);
   }
@@ -469,7 +447,6 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
 function Hero({ onStart }) { return (
   <div className="empty session-empty">
     <section className="hero-copy session-hero-copy">
-      <h1 className="hero-thesis">{tr("hero.sessionQ1")} <em>{tr("hero.sessionQ2")}</em></h1>
       <div className="session-hero-actions">
         <button className="hero-primary" onClick={onStart}>
           <span>{tr("hero.chooseWorkspace")}</span>
@@ -479,12 +456,6 @@ function Hero({ onStart }) { return (
     </section>
   </div>);}
 
-function ChatHero() { return (
-  <div className="empty chat-empty">
-    <section className="hero-copy chat-hero-copy">
-      <h1 className="hero-thesis">{tr("hero.askAnything")}</h1>
-    </section>
-  </div>);}
 
 function CommandProgress({command}) {
   const [now, setNow] = useState(Date.now());
@@ -511,7 +482,7 @@ function RunGroup({group, ownerId, ownerType, onPreviewImage, mathTick}) {
   const duration = running ? Math.max(0, now - Date.parse(group.run.started_at)) : group.run.duration_ms;
   const label = tr(running ? "run.working" : `run.${group.run.status}`, {time:formatRunDuration(duration, currentLocale())});
   const render = (message, index, process = false) => {
-    if (message.type === "thinking") return <div key={index} className="run-thinking">{tr("run.thinking")}</div>;
+    if (message.type === "thinking") return null;
     if (message.type === "tool_group") return <MemoizedToolGroup key={index} group={message}/>;
     if (message.type === "image_group") return <MemoizedImageGroup key={index} group={message} ownerId={ownerId} ownerType={ownerType} onPreviewImage={onPreviewImage}/>;
     return <MemoizedStep key={index} msg={message} streaming={!process && running && message.type === "assistant"} ownerId={ownerId} ownerType={ownerType} onPreviewImage={onPreviewImage} mathTick={mathTick}/>;
@@ -520,7 +491,7 @@ function RunGroup({group, ownerId, ownerType, onPreviewImage, mathTick}) {
     <details className={"run-process run-"+group.run.status} open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary><span className="run-chevron">›</span><span>{label}</span></summary>
       <div className="run-process-body">
-        {group.process.length ? group.process.map((message,index) => render(message,index,true)) : <div className="run-thinking">{tr(running?"run.thinking":"run.noActivity")}</div>}
+        {group.process.map((message,index) => render(message,index,true))}
       </div>
     </details>
     {group.visible.map((message,index) => render(message,index))}
@@ -838,10 +809,8 @@ function RuntimeTab({ flash, notice }) {
       {field("max_model_requests_per_run")}{field("agent_run_timeout_seconds")}
       <div className="settings-field"><label>{tr("settings.shell")}</label>
         <input list="shell-list" value={vals.shell||""} placeholder="auto" onChange={e=>setVals({...vals,shell:e.target.value})}/>
-        <datalist id="shell-list">{shells.map(s=><option key={s.name} value={s.name}>{s.path} [{s.family}]</option>)}</datalist>
-        <div className="settings-note">{!vals.shell && shells.find(s=>s.is_default) ? `auto → ${shells.find(s=>s.is_default).path}` : vals.shell}</div>
+        <datalist id="shell-list">{shells.map(s=><option key={s.name} value={s.name}>{s.path}</option>)}</datalist>
         {shellError && <div role="alert">{shellError}</div>}
-        <div className="settings-note">{tr("settings.noSandbox")}</div>
       </div>
     </details>
     <div className="settings-save-row"><button disabled={!dirty||saving} onClick={()=>setVals({...saved})}>Revert</button><button className="dialog-confirm" onClick={save} disabled={!dirty||saving||!!parseRuntimeDraft(vals).error}>{saving?"Saving…":tr("common.save")}</button></div>
@@ -1017,7 +986,7 @@ async function loadPreviewText(url, signal) {
 function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect, onClose }) {
   const rawUrl = API + "/attachments/" + att.attachment_id + "?" + ownerQuery(ownerType, ownerId) + "&inline=true";
   const downloadUrl = API + "/attachments/" + att.attachment_id + "?" + ownerQuery(ownerType, ownerId);
-  const isImg = (att.mime_type || "").startsWith("image/");
+  const isImg = isRasterAttachment(att);
   const isPdf = att.mime_type === "application/pdf" || /\.pdf$/i.test(att.filename || "");
   const isText = !isImg && !isPdf && isTextAttachment(att);
   const previewable = attachments.filter(isNativePreview);
@@ -1051,13 +1020,12 @@ function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect
         </div>
         <div className="preview-actions">
           {isText && <button className="preview-text-action" onClick={() => setWrap(v=>!v)}>{tr(wrap?"preview.noWrap":"preview.wrap")}</button>}
-          {isText && !current.loading && !current.error && <span className="preview-copy" title={tr(current.truncated?"preview.copyVisible":"preview.copyAll")}><CopyButton text={current.text} label={tr(current.truncated?"preview.copyVisible":"preview.copyAll")}/></span>}
+          {isText && !current.loading && !current.error && <span className="preview-copy" title={tr("common.copy")}><CopyButton text={current.text} label={tr("common.copy")}/></span>}
           {isImg && <button className="preview-text-action" onClick={() => setZoomed(v=>!v)}>{tr(zoomed?"preview.fit":"preview.actual")}</button>}
           <a className="preview-action" href={downloadUrl} download={att.filename} title={tr("common.download", {filename:att.filename})} aria-label={tr("common.download", {filename:att.filename})}>↓</a>
           <button className="preview-action" onClick={onClose} title={tr("composer.closePreview")} aria-label={tr("composer.closePreview")}>×</button>
         </div>
       </div>
-      {isText && current.truncated && <div className="preview-notice" role="status">{tr("preview.partial")}</div>}
       <div className={"preview-body"+(isImg?" image":"")+(isText?" text":"")}>
         {(isText || isImg) && current.loading && <div className="preview-loading" role="status">{tr("preview.loading")}</div>}
         {current.error && <div className="preview-error" role="alert">{tr("preview.failed")} {current.error} <button onClick={()=>setRetry(v=>v+1)}>{tr("preview.retry")}</button></div>}
@@ -1181,7 +1149,7 @@ function AuthTab({ flash, notice }) {
   const loginInProgress = () => (
     <div>
       {active.dialog
-        ? <p className="settings-note">{tr("settings.auth.finishInWindow")}</p>
+        ? null
         : <iframe src={active.login_url} title={active.label} style={frame}
                   sandbox="allow-scripts allow-same-origin allow-forms allow-popups"/>}
       <div className="dialog-row">
@@ -1406,9 +1374,8 @@ function WorkspaceDialog({ onClose, createSession }) {
     <div className="overlay" onClick={e=>{if(e.target===e.currentTarget) onClose();}}>
       <div className="dialog ws-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-dialog-title">
         <div className="dialog-title" id="workspace-dialog-title">Select Workspace</div>
-        <div className="ws-thesis">Where does this session live?</div>
         <div className="settings-field" style={{position:"relative"}}>
-          <label>Workspace directory — absolute path</label>
+          <label>Workspace directory</label>
           <input ref={inputRef} value={path} spellCheck={false}
                  onChange={e=>{setPath(e.target.value); setVal(null); setErr(""); scheduleComplete(e.target.value);}}
                  onBlur={()=>{ /* defer so pickCompletion (mousedown) runs first and updates path */ setTimeout(() => validate(path), 80); }}
@@ -1436,12 +1403,12 @@ function WorkspaceDialog({ onClose, createSession }) {
             </div>
           )}
         </div>
-        <div className="ws-validation">
+        {(checking || val) && <div className="ws-validation">
           {checking ? <span className="ws-checking">Checking…</span>
            : val && val.valid ? <span className="ws-ok">✓ exists · directory <span className="ws-resolved">{val.resolved}</span></span>
-           : val ? <span className="ws-err">Not an existing directory. Pick a real folder on this machine.</span>
-           : <span className="ws-hint">The agent reads and writes files in this folder. It can't be changed later.</span>}
-        </div>
+           : val ? <span className="ws-err">Not an existing directory.</span>
+           : null}
+        </div>}
         <div className="settings-field">
           <label>Session title</label>
           <input value={title} onChange={e=>setTitle(e.target.value)} placeholder="New Session"/>
@@ -1473,10 +1440,10 @@ function CommandPopup({items, selected, onSelect, popupRef}) {
 }
 
 const PERMISSION_MODES = [
-  {value: "ask", label: "ask", hint: "Approve each tool call"},
-  {value: "accept_edits", label: "accept edits", hint: "Auto-accept file edits"},
-  {value: "plan", label: "plan", hint: "Plan before changing files"},
-  {value: "full", label: "full", hint: "Allow all available tools"},
+  {value: "ask", label: "ask"},
+  {value: "accept_edits", label: "accept edits"},
+  {value: "plan", label: "plan"},
+  {value: "full", label: "full"},
 ];
 
 /* Native <select> popups cannot be consistently rounded or positioned above
@@ -1556,7 +1523,6 @@ function PermissionPicker({value, onChange, disabled}) {
               onClick={() => choose(item.value)}>
               <span className="perm-mode-option-copy">
                 <strong>{item.label}</strong>
-                <small>{item.hint}</small>
               </span>
               {item.value === selected.value && <Icon name="check" size={15}/>}
             </button>
@@ -1777,7 +1743,6 @@ function App() {
     if (params.get("auth") === "complete") {
       setSettingsTab("auth");
       setShowSettings(true);
-      showNotice("SJTU login finished");
       params.delete("auth");
       params.delete("site");
       const next = params.toString();
@@ -2098,7 +2063,7 @@ function App() {
   }, [flash, openTasks]);
 
   const triggerTaskNow = useCallback(async (tid) => {
-    try { await fetch(API+"/tasks/"+tid+"/trigger", {method:"POST"}); showNotice("Task triggered - run will appear in its history shortly."); }
+    try { await fetch(API+"/tasks/"+tid+"/trigger", {method:"POST"}); showNotice("Task triggered."); }
     catch (e) { flash("Couldn't trigger the task."); }
   }, [flash, showNotice]);
 
@@ -2175,7 +2140,6 @@ function App() {
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({kind:"allow", tool:tool_name, pattern, scope:"persistent"}),
       });
-      showNotice(`Rule added: ${tool_name} "${pattern}" will auto-approve next time.`);
     } catch (e) { /* the rule is a bonus; the approval below still stands */ }
     resolveApproval("approve");
   };
@@ -2202,7 +2166,7 @@ function App() {
       setRunsByOwner(prev => restorePending(prev, key, "approval", interaction));
       flash(e?.status === 404
         ? "That approval is no longer known to the run. Stop and resend."
-        : "Couldn't send the decision - try again.");
+        : "Couldn't send the decision.");
     } finally {
       resolvingRef.current.delete(aid);
     }
@@ -2226,7 +2190,7 @@ function App() {
       setRunsByOwner(prev => restorePending(prev, key, "ask", interaction));
       flash(e?.status === 404
         ? "That question is no longer known to the run. Stop and resend."
-        : "Couldn't send the answer - try again.");
+        : "Couldn't send the answer.");
     } finally {
       resolvingRef.current.delete(aid);
     }
@@ -2415,7 +2379,7 @@ function App() {
       if (targetMode === "chat") setChats(p => p.map(c => c.chat_id===ownerId ? {...c, title:newName} : c));
       else setSessions(p => p.map(s => s.session_id===ownerId ? {...s, title:newName} : s));
       setCtxMenu(null);
-    } catch(e) { flash("Couldn't rename. The name might be taken."); }
+    } catch(e) { flash("Couldn't rename."); }
   };
 
   const deleteContext = async (ownerId, targetMode=mode, ev) => {
@@ -2853,7 +2817,6 @@ function App() {
               return {...prev, [runKey]: {...run, status:nextStatus}};
             });
           }
-          if (backendStatus.startsWith("Compacted") && isViewingRun()) showNotice(backendStatus);
         } else if (ev.type === "approval_required") {
           setOwnerRun(runKey, {
             status:"approval",
@@ -2872,11 +2835,6 @@ function App() {
           dropExpiredApproval(runKey, ev.approval_id, isViewingRun()
             ? `Approval expired after ${ev.timeout_seconds}s - the tool was denied.`
             : "");
-        } else if (ev.type === "approval_auto_approved") {
-          const label = ev.tool_name === "select_skill"
-            ? `skill '${(ev.arguments||{}).skill_name||"?"}'`
-            : ev.tool_name;
-          if (isViewingRun()) showNotice(`✓ Auto-approved ${label} — ${ev.reason||"by rule/mode"}`);
         }
       }
       flushTextNow();
@@ -3020,7 +2978,6 @@ function App() {
                 {mode !== "chat" && wsName && <span className="session-ws">📁 {wsName}</span>}
               </div>
               {ownerRun && <span className={"run-badge "+runKind}>{runKind === "approval" ? tr("session.approval") : tr("session.running")}</span>}
-              <span className="session-id">{short(ownerId)}</span>
               <button className="more-btn" onClick={(e)=>showCtx(ownerId,mode,e)}
                 aria-label={tr("session.moreOptions", { title: item.title })} title={tr("common.moreOptions")}>⋯</button>
             </div>
@@ -3063,7 +3020,7 @@ function App() {
         <div className="workspace-stage" ref={convRef}>
           <div className="conversation">
             <div className={"drop-zone"+(dropActive?" active":"")}>{tr("dropzone.files")}</div>
-            {!currentId && empty ? (mode === "chat" ? <ChatHero/> : <Hero onStart={startContext}/>) : empty ? <div className="empty-mini">{mode === "chat" ? tr("hero.emptyChat") : tr("hero.emptySession")}</div> : (
+            {!currentId && empty ? (mode === "chat" ? null : <Hero onStart={startContext}/>) : empty ? null : (
               <>
                 {renderedMessages.map((m,i,grouped) => {
                   const isLast = i===grouped.length-1;
@@ -3089,7 +3046,7 @@ function App() {
               <div className="ab-head">
                 <span className="ab-tool">🔧 {pendingApproval.tool_name === "select_skill"
                   ? `Skill '${(pendingApproval.arguments||{}).skill_name || "?"}'`
-                  : pendingApproval.tool_name}</span> needs approval
+                  : pendingApproval.tool_name}</span>
                 {approvalCountdown > 0 &&
                   <span className="ab-countdown">⏱ {approvalCountdown}s</span>}
               </div>
@@ -3110,7 +3067,7 @@ function App() {
               <div className="ab-actions">
                 {signatureFor(pendingApproval.tool_name, pendingApproval.arguments) &&
                   <button className="ab-always" onClick={alwaysAllow}
-                          title={"Always allow this exact " + pendingApproval.tool_name + " (adds a persistent rule)"}>Always allow</button>}
+                          title={"Always allow this exact " + pendingApproval.tool_name}>Always allow</button>}
                 <button className="ab-approve" onClick={()=>resolveApproval("approve")}>Approve</button>
                 <button className="ab-reject" onClick={()=>setRejecting(true)}>Reject</button>
               </div>
@@ -3120,9 +3077,6 @@ function App() {
           {pendingAsk && (
           <div className="ask-banner" role="dialog" aria-label="Question from the agent">
             <div className="ab-text">
-              <div className="ab-head">
-                <span className="ab-tool">❓ The agent needs your input</span>
-              </div>
               <div className="ask-question">{pendingAsk.question}</div>
             </div>
             <div className="ask-actions">
@@ -3193,7 +3147,7 @@ function App() {
                         // queued measurement has run, avoiding a one-frame clip.
                         requestAnimationFrame(() => textarea.classList.remove("is-composing"));
                       }}
-                      placeholder={mode === "chat" ? tr("composer.placeholder") : tr("composer.placeholderSession")}
+                      placeholder={mode === "chat" ? tr("composer.placeholder") : ""}
                       rows={mode === "session" ? 3 : 1}/>
             <div className="composer-actions">
               <div className="composer-leading">
@@ -3244,10 +3198,6 @@ function App() {
               <div className="task-create">
                 <div className="task-create-inner">
                   <div className="task-create-top">
-                    <div>
-                      <div className="task-kicker">Schedule composer</div>
-                      <div className="task-title">Create a timed run</div>
-                    </div>
                     <div className="task-toggle" role="tablist" aria-label="Task schedule kind">
                       <button type="button" role="tab" aria-selected={taskDraft.kind==="once"}
                         className={taskDraft.kind==="once"?"active":""}
@@ -3265,7 +3215,7 @@ function App() {
                     </label>
                     <label className="task-field wide">
                       <span>Prompt</span>
-                      <input className="task-input" placeholder="What should claw do when this fires?" value={taskDraft.prompt}
+                      <input className="task-input" value={taskDraft.prompt}
                         onChange={e=>setTaskDraft(d=>({...d, prompt:e.target.value}))} />
                     </label>
                   </div>
@@ -3372,10 +3322,10 @@ function App() {
                       )}
                     </div>
                   )}
-                  <div className={"task-preview"+(schedulePreview.error?" error":"")+(schedulePreview.muted?" muted":"")}>
+                  {schedulePreview.text && <div className={"task-preview"+(schedulePreview.error?" error":"")+(schedulePreview.muted?" muted":"")}>
                     <span className="task-preview-dot"></span>
                     <span>{schedulePreview.text}</span>
-                  </div>
+                  </div>}
                   <button className="task-create-btn" onClick={createTask}
                           disabled={!currentId}>
                     <span>Add task</span>
@@ -3395,7 +3345,7 @@ function App() {
                     {describeTaskSchedule(t)}
                     {t.next_run_at && " · next: "+fmtTaskTime(t.next_run_at)}
                   </div>
-                  <div className="hist-meta">{t.owner_type === "chat" ? "chat" : "session"}: {String(t.owner_id || t.session_id || "").slice(0,8)} · {t.prompt}</div>
+                  <div className="hist-meta">{t.prompt}</div>
                   <div className="task-actions">
                     <button className="task-mini" onClick={()=>triggerTaskNow(t.task_id)}>Run now</button>
                     <button className="task-mini" onClick={()=>toggleTaskRuns(t.task_id)}>{taskRuns[t.task_id] ? "Hide runs" : "Runs"}</button>

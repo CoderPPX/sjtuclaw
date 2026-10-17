@@ -27,7 +27,7 @@ def buildFileCommands(file_reader, attachment_service, file_completer) -> list[S
     def _file(parsed) -> CommandOutcome:
         sid = parsed.session_id
         if not sid:
-            return CommandOutcome(kind="error", message="No active session - open a session first.")
+            return CommandOutcome(kind="error", message="No active session.")
         if not parsed.positional:
             return CommandOutcome(kind="error", message="Usage: /file <path>")
         path = parsed.positional[0]
@@ -47,8 +47,7 @@ def buildFileCommands(file_reader, attachment_service, file_completer) -> list[S
         return CommandOutcome(kind="result", result={
             "title": "File attached",
             "lines": [
-                f"{att.filename}  ({att.size} bytes, {att.mime_type})",
-                f"source: /file  path: {att.original_path}",
+                att.filename,
             ],
         })
 

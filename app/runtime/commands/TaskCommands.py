@@ -3,12 +3,11 @@
 Tasks are owner-scoped (session or chat); these commands operate on the active
 owner from the dispatch context (``parsed.session_id`` + ``parsed.context_type``).
 They execute directly in the Runtime (resolve calls SchedulerManager) and return
-a ``CommandOutcome(kind="result")``, shared by the web UI slash popup and the
-CLI via ``/commands/dispatch`` - no new router needed.
+a ``CommandOutcome(kind="result")`` through ``/commands/dispatch``.
 
   /task add <name> --cron "<expr>" <prompt>   -> recurring cron task
   /task add <name> --at "<iso>" <prompt>      -> one-shot task
-  /task list                                   -> list this owner's tasks (name + id)
+  /task list                                   -> list this owner's tasks
   /task delete <name>                          -> delete by name (default)
   /task delete --id <id>                       -> delete by id instead
 """
@@ -35,7 +34,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
     def _add(parsed) -> CommandOutcome:
         owner_id, owner_type = _owner(parsed)
         if not owner_id:
-            return CommandOutcome(kind="error", message="Start a session/chat first; tasks are scoped to one.")
+            return CommandOutcome(kind="error", message="Start a session/chat first.")
         if len(parsed.positional) < 2:
             return CommandOutcome(
                 kind="error",
@@ -61,7 +60,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
             return CommandOutcome(kind="error", message=str(e))
         return CommandOutcome(
             kind="result",
-            result={"title": "Task added", "lines": [f"{t.name}  {t.taskId}  {_schedule(t)}"]},
+            result={"title": "Task added", "lines": [f"{t.name}  {_schedule(t)}"]},
         )
 
     def _list(parsed) -> CommandOutcome:
@@ -71,7 +70,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
         tasks = _owned(scheduler_manager.listTasks(), owner_id, owner_type)
         if not tasks:
             return CommandOutcome(kind="result", result={"title": "Tasks (0)", "lines": ["(no tasks)"]})
-        lines = [f"{t.name}  {t.taskId}  {_schedule(t)}  {t.status}" for t in tasks]
+        lines = [f"{t.name}  {_schedule(t)}  {t.status}" for t in tasks]
         return CommandOutcome(kind="result", result={"title": f"Tasks ({len(tasks)})", "lines": lines})
 
     def _delete(parsed) -> CommandOutcome:
@@ -85,7 +84,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
                 return CommandOutcome(kind="error", message=f"No task with id: {tid}")
             scheduler_manager.deleteTask(tid)
             return CommandOutcome(
-                kind="result", result={"title": "Task deleted", "lines": [f"{tid}  (by id)"]},
+                kind="result", result={"title": "Task deleted", "lines": []},
             )
         if not parsed.positional:
             return CommandOutcome(
@@ -104,7 +103,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
         t = matches[0]
         scheduler_manager.deleteTask(t.taskId)
         return CommandOutcome(
-            kind="result", result={"title": "Task deleted", "lines": [f"{t.name}  {t.taskId}"]},
+            kind="result", result={"title": "Task deleted", "lines": [t.name]},
         )
 
     return [

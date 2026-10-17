@@ -30,7 +30,7 @@ cd sjtuclaw
 python3 -m pip install --break-system-packages -r requirements.txt
 ```
 
-复制并填写运行所需配置（至少包括模型、运行时、文档解析和人格设定）：
+复制并填写运行所需配置（至少包括模型、运行时和人格设定）：
 
 ```bash
 cp config/models.example.json config/models.json
@@ -43,10 +43,10 @@ cp config/soul.example.md config/soul.md
 启动 Web UI（适合常驻部署）：
 
 ```bash
-python -m app.webserver --host 0.0.0.0 --port 8000
+python -m app.webserver --host 127.0.0.1 --port 8000
 ```
 
-然后访问 `http://<服务器地址>:8000`。Qt 桌面入口使用 `python -m app.webgui`；Session 通过侧栏创建并选择真实工作区。修改 Web UI 源码后再执行 `npm install` 和 `./scripts/build-webgui.sh`。
+然后访问 <http://127.0.0.1:8000>。Qt 桌面入口使用 `python -m app.webgui`；Session 通过侧栏创建并选择真实工作区。修改 Web UI 源码后再执行 `npm install` 和 `./scripts/build-webgui.sh`。
 
 ## 配置
 
@@ -72,13 +72,19 @@ Qt WebGUI：
 python -m app.webgui
 ```
 
-WebServer（默认监听 `0.0.0.0:8000`）：
+WebServer（默认监听 `127.0.0.1:8000`）：
 
 ```bash
 python -m app.webserver
 ```
 
 浏览器打开 <http://127.0.0.1:8000>。Gateway 会统一调用已有 Session/Chat Runtime，不会在前端单独调用 LLM。
+
+远程个人访问使用 SSH 转发，例如 `ssh -N -L 127.0.0.1:18000:127.0.0.1:8000 user@server`，然后打开本机 `http://127.0.0.1:18000`。页面与 API 保持同源，不需要开放 CORS。
+
+Gateway 检查 Host 并拒绝跨来源的浏览器 API 请求；默认接受 localhost、127.0.0.1 和 ::1。反向代理部署使用 `SJTUCLAW_ALLOWED_HOSTS=agent.example.com` 显式添加域名（逗号分隔，不含协议、端口或通配符），保留请求 Host 并正确传递 HTTPS scheme。该选项不是认证；公网访问必须由入口代理提供 HTTPS 与访问认证，后端端口保持不可从公网直接访问。Qt 的 icourse 登录窗口、Cookie 捕获及 Python 客户端请求不受这些入站检查影响。
+
+附件 URL 只服务已存在的 Chat/Session。新文件以随机 ID 存储，原始文件名只作元数据；旧附件无需迁移。仅 PDF 和验证后的 PNG/JPEG/GIF/WebP 支持内联显示，HTML/SVG 等通过源码预览或下载查看。
 
 `app/pet`、`app/feishu` 为保留的旧入口源码，不属于当前运行兼容性与测试范围。
 

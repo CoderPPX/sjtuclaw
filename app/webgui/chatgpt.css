@@ -844,7 +844,7 @@ button:active:not(:disabled) {
 
 .tool-chain-core {
   margin: 0;
-  padding: 0 0 2px 14px;
+  padding: 0 0 2px;
   border: 0;
   border-radius: 0;
   background: transparent;

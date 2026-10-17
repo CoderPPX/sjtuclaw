@@ -1,15 +1,42 @@
 import asyncio
+from pathlib import Path
+from typing import Any, Callable
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Query
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Query
 from fastapi.responses import FileResponse
+from PIL import Image, UnidentifiedImageError
 
-from agent.attachments.Attachment import SOURCE_WEB_UPLOAD, SOURCES
-from gateway.AttachmentStore import AttachmentStore, AttachmentIndex, AttachmentStoreError
+from agent.attachments.Attachment import Attachment, SOURCE_WEB_UPLOAD, SOURCES
+from gateway.AttachmentStore import AttachmentStore, AttachmentIndex, AttachmentStoreError, validateStorageId
 from gateway.GatewaySchemas import AttachmentResponse
 from gateway.OwnerId import resolveOwnerId
+from agent.conversations.ConversationRepository import ConversationRepository
 
 
-def _toResponse(att, owner_id: str, owner_kind: str) -> AttachmentResponse:
+def _inlineMime(path: Path) -> str | None:
+    """Only verified raster images and PDF signatures may render inline."""
+    with path.open("rb") as handle:
+        if handle.read(5) == b"%PDF-":
+            return "application/pdf"
+    try:
+        with Image.open(path) as image:
+            mime = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}.get(image.format)
+            if mime is not None:
+                image.verify()
+                return mime
+    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+        pass
+    return None
+
+
+async def _storageCall(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    try:
+        return await asyncio.to_thread(function, *args, **kwargs)
+    except AttachmentStoreError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+def _toResponse(att: Attachment, owner_id: str, owner_kind: str) -> AttachmentResponse:
     d = att.toDict()
     return AttachmentResponse(
         attachment_id=d["attachment_id"],
@@ -27,83 +54,92 @@ def _toResponse(att, owner_id: str, owner_kind: str) -> AttachmentResponse:
 def createAttachmentRouter(
     attachment_store: AttachmentStore,
     attachment_index: AttachmentIndex,
+    repository: ConversationRepository,
 ) -> APIRouter:
     router = APIRouter(prefix="/attachments", tags=["attachments"])
 
-    @router.post("", response_model=AttachmentResponse)
-    async def uploadAttachment(
+    async def requireOwner(
+        request: Request,
         session_id: str | None = Query(None),
         chat_id: str | None = Query(None),
+    ) -> tuple[str, str]:
+        owner_id, owner_kind = resolveOwnerId(session_id, chat_id)
+        try:
+            validateStorageId(owner_id)
+            if "attachment_id" in request.path_params:
+                validateStorageId(request.path_params["attachment_id"])
+        except AttachmentStoreError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if await repository.get(owner_kind, owner_id) is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        return owner_id, owner_kind
+
+    @router.post("", response_model=AttachmentResponse)
+    async def uploadAttachment(
+        owner: tuple[str, str] = Depends(requireOwner),
         file: UploadFile = File(...),
         source: str = Query(SOURCE_WEB_UPLOAD, description="How the file entered: web_upload/paste/drag_drop"),
     ) -> AttachmentResponse:
-        owner_id, owner_kind = resolveOwnerId(session_id, chat_id)
+        owner_id, owner_kind = owner
         if not file.filename:
             raise HTTPException(status_code=400, detail="Filename required")
         if source not in SOURCES:
             raise HTTPException(status_code=400, detail=f"Invalid source: {source}")
         content = await file.read()
         # Unified funnel: web/paste/drag all become an Attachment via createAttachment.
-        try:
-            # Writing bytes plus a locked index read-modify-write is real disk
-            # work; the backend has one event loop shared by every stream.
-            att = await asyncio.to_thread(
-                attachment_index.createAttachment,
-                session_id=owner_id,
-                content=content,
-                filename=file.filename,
-                mime_type=file.content_type or "application/octet-stream",
-                source=source,
-                original_path=None,
-            )
-        except AttachmentStoreError as e:
-            raise HTTPException(status_code=507, detail=str(e))
+        # Disk work stays off the backend's shared event loop.
+        att = await _storageCall(
+            attachment_index.createAttachment,
+            session_id=owner_id,
+            content=content,
+            filename=file.filename,
+            mime_type=file.content_type or "application/octet-stream",
+            source=source,
+            original_path=None,
+        )
         return _toResponse(att, owner_id, owner_kind)
 
     @router.get("", response_model=list[AttachmentResponse])
     async def listAttachments(
-        session_id: str | None = Query(None),
-        chat_id: str | None = Query(None),
+        owner: tuple[str, str] = Depends(requireOwner),
     ) -> list[AttachmentResponse]:
-        owner_id, owner_kind = resolveOwnerId(session_id, chat_id)
-        attachments = await asyncio.to_thread(attachment_index.list, owner_id)
+        owner_id, owner_kind = owner
+        attachments = await _storageCall(attachment_index.list, owner_id)
         return [_toResponse(attachment, owner_id, owner_kind) for attachment in attachments]
 
     @router.get("/{attachment_id}")
     async def getAttachment(
-        session_id: str | None = Query(None),
-        chat_id: str | None = Query(None),
+        owner: tuple[str, str] = Depends(requireOwner),
         attachment_id: str = "",
         inline: bool = Query(False, description="Render supported files in the browser instead of downloading."),
     ) -> FileResponse:
-        owner_id, _ = resolveOwnerId(session_id, chat_id)
-        att = await asyncio.to_thread(attachment_index.get, owner_id, attachment_id)
+        owner_id, _ = owner
+        att = await _storageCall(attachment_index.get, owner_id, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="Attachment not found")
-        path = await asyncio.to_thread(attachment_store.getPath, owner_id, attachment_id)
+        path = await _storageCall(attachment_store.getPath, owner_id, attachment_id)
         if path is None:
             raise HTTPException(status_code=404, detail="Attachment file not found")
+        mime = await asyncio.to_thread(_inlineMime, path) if inline else None
         return FileResponse(
             path,
-            media_type="application/pdf" if inline and att.filename.lower().endswith(".pdf") else att.mime_type,
+            media_type=mime or "application/octet-stream",
             filename=att.filename,
-            content_disposition_type="inline" if inline else "attachment",
+            content_disposition_type="inline" if mime else "attachment",
+            headers={"X-Content-Type-Options": "nosniff",
+                     "Content-Security-Policy": "sandbox; default-src 'none'"} if mime is None else {"X-Content-Type-Options": "nosniff"},
         )
 
     @router.delete("/{attachment_id}")
     async def deleteAttachment(
-        session_id: str | None = Query(None),
-        chat_id: str | None = Query(None),
+        owner: tuple[str, str] = Depends(requireOwner),
         attachment_id: str = "",
     ) -> dict[str, bool]:
-        owner_id, _ = resolveOwnerId(session_id, chat_id)
-        att = await asyncio.to_thread(attachment_index.get, owner_id, attachment_id)
+        owner_id, _ = owner
+        att = await _storageCall(attachment_index.get, owner_id, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail="Attachment not found")
-        try:
-            await asyncio.to_thread(attachment_index.delete, owner_id, attachment_id)
-        except AttachmentStoreError as e:
-            raise HTTPException(status_code=500, detail=str(e))
+        await _storageCall(attachment_index.delete, owner_id, attachment_id)
         return {"ok": True}
 
     return router

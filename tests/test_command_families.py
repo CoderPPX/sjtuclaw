@@ -72,16 +72,17 @@ class MemoryCommandTest(unittest.TestCase):
         o = self.reg.dispatch('/memory add preference "prefer Chinese replies"')
         self.assertEqual(o.kind, "result")
         line = o.result["lines"][0]
-        # line format: "name  id  content"
-        name, mid, _ = line.split("  ", 2)
+        # Display names/content; internal IDs remain in storage.
+        name, content = line.split("  ", 1)
+        mid = self.store.list()[0].memoryId
         self.assertEqual(name, "preference")
-        self.assertTrue(mid)
+        self.assertEqual(content, "prefer Chinese replies")
 
-        # list shows both name and id
+        # list omits internal IDs
         o = self.reg.dispatch("/memory list")
         self.assertEqual(o.result["title"], "Memories (1)")
         self.assertIn("preference", o.result["lines"][0])
-        self.assertIn(mid, o.result["lines"][0])
+        self.assertNotIn(mid, o.result["lines"][0])
 
         # delete by name (default)
         o = self.reg.dispatch(f"/memory delete {name}")
@@ -92,7 +93,7 @@ class MemoryCommandTest(unittest.TestCase):
 
     def test_delete_by_id_flag(self):
         self.reg.dispatch('/memory add preference "prefer Chinese replies"')
-        mid = self.reg.dispatch("/memory list").result["lines"][0].split("  ")[1]
+        mid = self.store.list()[0].memoryId
         o = self.reg.dispatch(f"/memory delete --id {mid}")
         self.assertEqual(o.result["title"], "Memory deleted")
         self.assertEqual(self.reg.dispatch("/memory list").result["title"], "Memories (0)")
@@ -104,7 +105,7 @@ class MemoryCommandTest(unittest.TestCase):
         self.assertEqual(o.kind, "error")
         self.assertIn("Multiple", o.message)
         # --id disambiguates
-        mid = self.reg.dispatch("/memory list").result["lines"][0].split("  ")[1]
+        mid = self.store.list()[0].memoryId
         self.assertEqual(self.reg.dispatch(f"/memory delete --id {mid}").kind, "result")
 
     def test_add_requires_name_and_content(self):
@@ -137,7 +138,8 @@ class SkillCommandTest(unittest.TestCase):
     def test_show(self):
         o = self.reg.dispatch("/skill show shuiyuan-deepsearch")
         self.assertEqual(o.kind, "result")
-        self.assertTrue(any("shuiyuan-deepsearch" in l for l in o.result["lines"]))
+        skill = SkillRegistry().get("shuiyuan-deepsearch")
+        self.assertEqual(o.result["lines"][0], skill.display_name or skill.name)
 
     def test_show_unknown(self):
         self.assertEqual(self.reg.dispatch("/skill show nope").kind, "error")
@@ -273,7 +275,7 @@ class CompactThroughTheGatewayTest(unittest.TestCase):
             repo = ConversationRepository(Path(tmp)/"db"); repo.initializeSync()
             app = createGatewayApp(ConversationService(repo,"session"), command_registry=registry,
                 scheduler_manager=manager, pydantic_runner=runner, conversation_repository=repo)
-            with TestClient(app) as client:
+            with TestClient(app, base_url="http://localhost") as client:
                 body = client.post("/commands/dispatch", json={
                     "input": "/compact", "session_id": "c9", "context_type": "chat",
                 }).json()

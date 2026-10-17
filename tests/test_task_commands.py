@@ -1,6 +1,6 @@
 """Tests for the /task slash command family (name-based, owner-scoped).
 
-Covers add (cron + one-shot), list (name+id, owner-scoped), delete by name
+Covers add (cron + one-shot), list (name/schedule, owner-scoped), delete by name
 (default) and by --id, ambiguity handling, and owner-scoping (a task from
 another session is invisible).
 """
@@ -74,19 +74,20 @@ class TaskCommandTest(unittest.TestCase):
         o = self._dispatch('/task add daily --cron "*/5 * * * *" run the report')
         self.assertEqual(o.kind, "result")
         line = o.result["lines"][0]
-        name, tid, _ = line.split("  ", 2)
+        name, schedule = line.split("  ", 1)
+        tid = next(iter(self.sm.tasks))
         self.assertEqual(name, "daily")
-        self.assertTrue(tid)
+        self.assertEqual(schedule, "*/5 * * * *")
 
         o = self._dispatch("/task list")
         self.assertEqual(o.result["title"], "Tasks (1)")
         self.assertIn("daily", o.result["lines"][0])
-        self.assertIn(tid, o.result["lines"][0])
+        self.assertNotIn(tid, o.result["lines"][0])
 
         # delete by name (default)
         o = self._dispatch(f"/task delete {name}")
         self.assertEqual(o.result["title"], "Task deleted")
-        # task still listed (canceled, not removed) but name+id visible
+        # task still listed with its name/schedule after cancellation
         self.assertEqual(self._dispatch("/task list").result["title"], "Tasks (1)")
 
     def test_add_one_shot_with_at(self):
@@ -96,7 +97,7 @@ class TaskCommandTest(unittest.TestCase):
 
     def test_delete_by_id_flag(self):
         self._dispatch('/task add daily --cron "0 9 * * * *" run')
-        tid = self._dispatch("/task list").result["lines"][0].split("  ")[1]
+        tid = next(iter(self.sm.tasks))
         o = self._dispatch(f"/task delete --id {tid}")
         self.assertEqual(o.result["title"], "Task deleted")
 
@@ -106,7 +107,7 @@ class TaskCommandTest(unittest.TestCase):
         o = self._dispatch("/task delete dup")
         self.assertEqual(o.kind, "error")
         self.assertIn("Multiple", o.message)
-        tid = self._dispatch("/task list").result["lines"][0].split("  ")[1]
+        tid = next(iter(self.sm.tasks))
         self.assertEqual(self._dispatch(f"/task delete --id {tid}").kind, "result")
 
     def test_list_is_owner_scoped(self):
