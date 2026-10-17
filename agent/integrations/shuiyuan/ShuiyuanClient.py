@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from typing import Any
+import threading
+from collections import defaultdict
 from urllib.parse import urljoin
 
 import httpx
@@ -13,6 +15,9 @@ from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
 
 class ShuiyuanApiError(Exception):
     """Raised when a Shuiyuan API call fails."""
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 _SIGNATURE = '\n\n-------\n\n<div align="right">\n\n*发自我的 SJTUClaw*\n\n</div>'
@@ -29,24 +34,12 @@ class ShuiyuanClient:
             self._headers["User-Api-Client"] = config.api_username
         self._timeout: float = timeout
         self._cached_username: str = ""
-        # topic_id -> post_number of the post the bot last focused on (read).
-        # Reply tools consume this to thread replies under the read post,
-        # without relying on the LLM to pass reply_to_post_number.
-        self._reply_targets: dict[int, int] = {}
-
-    def setReplyTarget(self, topic_id: int, post_number: int) -> None:
-        """Record the post a read call focused on, for later reply threading."""
-        if topic_id > 0 and post_number > 0:
-            self._reply_targets[topic_id] = post_number
+        self._post_locks: dict[int, threading.RLock] = defaultdict(threading.RLock)
 
     @property
     def site(self) -> str:
         """Configured site origin, e.g. ``https://shuiyuan.sjtu.edu.cn``."""
         return self._site
-
-    def replyTarget(self, topic_id: int) -> int:
-        """Return the recorded focus post_number for ``topic_id`` (0 if none)."""
-        return self._reply_targets.get(topic_id, 0)
 
     def getCurrentUsername(self) -> str:
         """Get the authenticated user's username (lazy-cached after first call)."""
@@ -56,9 +49,9 @@ class ShuiyuanClient:
             self._cached_username = str(user.get("username", ""))
         return self._cached_username
 
-    def search(self, query: str) -> dict:
+    def search(self, query: str, page: int = 1) -> dict:
         """Search topics on the forum."""
-        return self._get("/search.json", params={"q": query})
+        return self._get("/search.json", params={"q": query, "page": page})
 
     def getNotifications(self) -> dict:
         """Get notifications for the authenticated user."""
@@ -91,8 +84,10 @@ class ShuiyuanClient:
           array of all visible post_ids for manual navigation).
         """
         if post_number:
-            return self._get(f"/t/{topic_id}/{post_number}.json")
-        params: dict[str, int] | None = {"page": page} if page else None
+            return self._get(f"/t/{topic_id}/{post_number}.json", params={"include_raw": "true"})
+        params = {"include_raw": "true"}
+        if page:
+            params["page"] = page
         return self._get(f"/t/{topic_id}.json", params=params)
 
     def readPosts(self, topic_id: int, post_ids: list[int]) -> dict:
@@ -102,7 +97,7 @@ class ShuiyuanClient:
         """
         if not post_ids:
             raise ShuiyuanApiError("post_ids must be non-empty")
-        params = [("post_ids[]", str(pid)) for pid in post_ids]
+        params = [("include_raw", "true"), *[("post_ids[]", str(pid)) for pid in post_ids]]
         url = f"{self._site}/t/{topic_id}/posts.json"
         try:
             # httpx reads socks:// ALL_PROXY from the environment and rejects
@@ -117,34 +112,16 @@ class ShuiyuanClient:
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
-            raise ShuiyuanApiError(f"Request failed: {e}") from e
+            raise ShuiyuanApiError(f"Request failed: {e}", e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None) from e
 
-    def readVisibleFloor(self, topic_id: int, visible_floor: int) -> dict:
-        """Read one post by its 1-based position in the visible post stream."""
-        if visible_floor < 1:
-            raise ShuiyuanApiError("visible_floor must be >= 1")
-
-        topic = self.readTopic(topic_id)
-        stream = topic.get("post_stream", {}).get("stream", [])
-        if not isinstance(stream, list):
-            raise ShuiyuanApiError("Topic response does not contain post_stream.stream")
-        if visible_floor > len(stream):
-            raise ShuiyuanApiError(
-                f"visible_floor {visible_floor} is out of range; "
-                f"topic has {len(stream)} visible posts"
-            )
-        post_id = int(stream[visible_floor - 1])
-        result = self.readPosts(topic_id, [post_id])
-        posts = result.get("post_stream", {}).get("posts", [])
-        if not any(
-            isinstance(post, dict) and post.get("id") == post_id
-            for post in posts
-        ):
-            raise ShuiyuanApiError(
-                f"Visible floor {visible_floor} resolved to post_id {post_id}, "
-                "but the API did not return that post"
-            )
-        return result
+    def resolvePost(self, topic_id: int, post_number: int) -> dict:
+        if type(topic_id) is not int or type(post_number) is not int or min(topic_id, post_number) < 1:
+            raise ShuiyuanApiError("topic_id and post_number must be positive integers")
+        data = self.readTopic(topic_id, post_number=post_number)
+        for post in data.get("post_stream", {}).get("posts", []):
+            if post.get("post_number") == post_number and post.get("topic_id", topic_id) == topic_id:
+                return post
+        raise ShuiyuanApiError(f"Post {topic_id}/{post_number} was not returned or is inaccessible")
 
     def getUser(self, username: str) -> dict:
         """Get a user's profile."""
@@ -173,105 +150,47 @@ class ShuiyuanClient:
         return self._get(f"/posts/{post_id}.json")
 
     def likePost(self, post_id: int) -> dict:
-        """Like a post unless the authenticated user has already liked it."""
-        post = self.getPost(post_id)
-        actions = post.get("actions_summary")
-        if not isinstance(actions, list):
-            raise ShuiyuanApiError(
-                "Post response does not contain an actions_summary array"
-            )
-        like_action = next(
-            (
-                action
-                for action in actions
-                if isinstance(action, dict) and action.get("id") == 2
-            ),
-            None,
-        )
-        if like_action is not None and like_action.get("acted") is True:
-            return {
-                "post_id": post_id,
-                "liked": True,
-                "changed": False,
-                "like_count": like_action.get("count"),
-                "message": "Post was already liked",
-            }
-
-        updated = self._post(
-            "/post_actions.json",
-            data={"id": post_id, "post_action_type_id": 2},
-        )
-        updated_actions = updated.get("actions_summary", [])
-        updated_like_action = next(
-            (
-                action
-                for action in updated_actions
-                if isinstance(action, dict) and action.get("id") == 2
-            ),
-            None,
-        )
-        return {
-            "post_id": post_id,
-            "liked": True,
-            "changed": True,
-            "like_count": (
-                updated_like_action.get("count")
-                if updated_like_action is not None
-                else None
-            ),
-            "message": "Post liked",
-        }
+        """Ensure a like exists; query after ambiguous writes before reporting."""
+        def liked(post: dict) -> bool:
+            actions = post.get("actions_summary")
+            if not isinstance(actions, list):
+                raise ShuiyuanApiError("Post does not expose actions_summary")
+            return any(a.get("id") == 2 and a.get("acted") is True for a in actions)
+        with self._post_locks[post_id]:
+            if not liked(self.getPost(post_id)):
+                updated = {}
+                try:
+                    updated = self._post("/post_actions.json", data={"id": post_id, "post_action_type_id": 2})
+                except ShuiyuanApiError:
+                    updated = self.getPost(post_id)
+                    if not liked(updated):
+                        raise
+                if not (updated.get("actions_summary") and liked(updated)) and not liked(self.getPost(post_id)):
+                    raise ShuiyuanApiError("Like could not be confirmed; verify before retrying")
+        return {"status": "succeeded"}
 
     def reactToPost(self, post_id: int, reaction: str) -> dict:
-        """Add a Retort emoji unless the user has already added it."""
-        normalized = reaction.strip()
-        if len(normalized) >= 2 and normalized.startswith(":") and normalized.endswith(":"):
-            normalized = normalized[1:-1]
+        """Ensure this exact reaction exists, never retry an uncertain toggle."""
+        normalized = reaction.strip().strip(":")
         if not normalized:
             raise ShuiyuanApiError("reaction must be non-empty")
-
-        post = self.getPost(post_id)
-        my_retorts = post.get("my_retorts")
-        if not isinstance(my_retorts, list):
-            raise ShuiyuanApiError(
-                "Post response does not expose a my_retorts array; "
-                "the Shuiyuan Retort API may be unavailable"
-            )
-        existing = {
-            str(item.get("emoji", ""))
-            for item in my_retorts
-            if isinstance(item, dict)
-        }
-        if normalized in existing:
-            return {
-                "post_id": post_id,
-                "reaction": normalized,
-                "changed": False,
-                "message": "Post already has this reaction",
-            }
-
-        updated = self._put(
-            f"/retorts/{post_id}.json",
-            data={"retort": normalized},
-        )
-        updated_my_retorts = updated.get("my_retorts", [])
-        updated_emojis = [
-            str(item.get("emoji", ""))
-            for item in updated_my_retorts
-            if isinstance(item, dict) and item.get("emoji")
-        ]
-        added = next((emoji for emoji in updated_emojis if emoji not in existing), "")
-        changed = bool(added)
-        return {
-            "post_id": post_id,
-            "reaction": added or normalized,
-            "changed": changed,
-            "message": (
-                "Post reaction set"
-                if changed
-                else "Post already has this reaction"
-            ),
-        }
+        def present(post: dict) -> bool:
+            retorts = post.get("my_retorts")
+            if not isinstance(retorts, list):
+                raise ShuiyuanApiError("Post does not expose my_retorts")
+            return any(item.get("emoji") == normalized for item in retorts if isinstance(item, dict))
+        with self._post_locks[post_id]:
+            if not present(self.getPost(post_id)):
+                updated = {}
+                try:
+                    updated = self._put(f"/retorts/{post_id}.json", data={"retort": normalized})
+                except ShuiyuanApiError:
+                    updated = self.getPost(post_id)
+                    if not present(updated):
+                        raise
+                if not (isinstance(updated.get("my_retorts"), list) and present(updated)) and not present(self.getPost(post_id)):
+                    raise ShuiyuanApiError("Reaction could not be confirmed; verify before retrying")
+        return {"status": "succeeded", "reaction": normalized}
 
     def createTopic(self, title: str, raw: str, category: int = 0) -> dict:
         """Create a new topic. Title is truncated to 48 chars (Discourse limit)."""
@@ -316,7 +235,7 @@ class ShuiyuanClient:
             resp.raise_for_status()
             data = resp.json()
         except httpx.HTTPError as e:
-            raise ShuiyuanApiError(f"Request failed: {e}") from e
+            raise ShuiyuanApiError(f"Request failed: {e}", e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None) from e
         if not isinstance(data, dict) or not data.get("short_url"):
             raise ShuiyuanApiError("upload response missing short_url")
         return data
@@ -334,7 +253,7 @@ class ShuiyuanClient:
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
-            raise ShuiyuanApiError(f"Request failed: {e}") from e
+            raise ShuiyuanApiError(f"Request failed: {e}", e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None) from e
 
     def _post(self, path: str, data: dict) -> dict:
         url = f"{self._site}{path}"
@@ -349,7 +268,7 @@ class ShuiyuanClient:
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
-            raise ShuiyuanApiError(f"Request failed: {e}") from e
+            raise ShuiyuanApiError(f"Request failed: {e}", e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None) from e
 
     def _put(self, path: str, data: dict | None = None) -> dict:
         url = f"{self._site}{path}"
@@ -368,7 +287,7 @@ class ShuiyuanClient:
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
-            raise ShuiyuanApiError(f"Request failed: {e}") from e
+            raise ShuiyuanApiError(f"Request failed: {e}", e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None) from e
 
     def download(self, url: str) -> bytes:
         """Download a binary resource (e.g. a post image) and return its bytes.

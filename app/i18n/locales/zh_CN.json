@@ -119,5 +119,10 @@
   "settings.site.my_sjtu": "门户",
   "settings.shell": "Shell（仅会话）",
   "composer.permissionMode": "权限模式",
-  "approval.rejectWhy": "拒绝原因"
+  "approval.rejectWhy": "拒绝原因",
+  "settings.contextSize": "上下文长度",
+  "settings.compactionThreshold": "压缩阈值",
+  "settings.resultTruncated": "结果尾部已省略",
+  "settings.advanced": "高级",
+  "settings.noSandbox": "命令未启用 OS sandbox。Full 允许工作区外路径；Shell 与超时修改对新任务生效。"
 }

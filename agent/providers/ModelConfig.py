@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from decimal import Decimal
+import re
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 Effort = Literal["low", "medium", "high", "xhigh"]
@@ -37,7 +39,47 @@ class ReasoningConfig(BaseModel):
         return self
 
 
-class ModelDefinition(BaseModel):
+def parseContextSize(value: Any) -> int:
+    """Parse decimal token counts, including K/M; never round fractions."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError("context size must be an integer or decimal K/M string")
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*", str(value))
+    if not match:
+        raise ValueError("invalid context size")
+    number = Decimal(match[1]) * {"": 1, "k": 1000, "m": 1000000}[match[2].lower()]
+    if number != number.to_integral_value() or not 1 <= number <= 1000000:
+        raise ValueError("context size must be a whole token count from 1 to 1M")
+    return int(number)
+
+
+class ContextConfig(BaseModel):
+    context_size: int = 1_000_000
+    compaction_threshold: int = 900_000
+
+    @model_validator(mode="before")
+    @classmethod
+    def contextDefaults(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "compaction_threshold" not in value:
+            value = dict(value)
+            value["compaction_threshold"] = parseContextSize(value.get("context_size", 1000000)) * 9 // 10
+        return value
+
+    @field_validator("context_size", "compaction_threshold", mode="before")
+    @classmethod
+    def parseSize(cls, value: Any) -> int:
+        return parseContextSize(value)
+
+    @model_validator(mode="after")
+    def validateContext(self) -> "ContextConfig":
+        if self.compaction_threshold >= self.context_size:
+            raise ValueError("compaction_threshold must be smaller than context_size")
+        reserve = getattr(self, "max_tokens", 0)
+        if reserve + min(2048, max(1, self.context_size // 100)) >= self.context_size:
+            raise ValueError("context_size must leave input space after max_tokens and safety reserve")
+        return self
+
+
+class ModelDefinition(ContextConfig):
     max_tokens: int = Field(default=8192, ge=1)
     capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
     reasoning: ReasoningConfig = Field(default_factory=ReasoningConfig)
@@ -117,7 +159,7 @@ class ModelCatalogConfig(BaseModel):
         return self
 
 
-class ModelConfig(BaseModel):
+class ModelConfig(ContextConfig):
     """Flattened immutable configuration for one resolved provider/model."""
 
     type: str = Field(..., pattern=r"^(openai|anthropic)$")

@@ -119,5 +119,10 @@
   "settings.site.my_sjtu": "Portal",
   "settings.shell": "Shell (Session only)",
   "composer.permissionMode": "Permission mode",
-  "approval.rejectWhy": "Why reject?"
+  "approval.rejectWhy": "Why reject?",
+  "settings.contextSize": "Context size",
+  "settings.compactionThreshold": "Compaction threshold",
+  "settings.resultTruncated": "Result tail omitted",
+  "settings.advanced": "Advanced",
+  "settings.noSandbox": "Commands run without an OS sandbox. Full permits paths outside the workspace. Shell and timeout changes apply to new runs."
 }

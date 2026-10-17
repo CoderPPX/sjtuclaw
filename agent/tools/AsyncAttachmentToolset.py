@@ -14,6 +14,7 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from agent.documents.DocumentParser import DocumentParseError
 from agent.runtime.RunDeps import PydanticRunDeps
+from agent.runtime.ToolResultPolicy import limitResult
 from agent.workspace.PathResolver import PathResolverError
 
 
@@ -58,10 +59,7 @@ def _authorize(ctx: RunContext[PydanticRunDeps], name: str, args: dict[str, Any]
 
 
 def _format_document(parsed: Any, max_chars: int) -> str:
-    text = parsed.text
-    if len(text) > max_chars:
-        text = text[:max_chars] + f"\n...[truncated, {len(text) - max_chars} more chars]"
-    return text
+    return parsed.text
 
 
 def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionToolset:
@@ -109,9 +107,7 @@ def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionTo
             return header + note + "]\n" + _format_document(parsed, max_bytes)
         if _is_text(attachment.mime_type):
             text = content[:max_bytes].decode("utf-8", errors="replace")
-            if len(content) > max_bytes:
-                text += f"\n...[truncated, {len(content) - max_bytes} more bytes]"
-            return header + "]\n" + text
+            return limitResult(header + "]\n" + text, truncated=len(content) > max_bytes)
         if attachment.mime_type.startswith("image/"):
             # Images are delivered as BinaryContent via prompt injection, so
             # pointing at the workspace tools would dead-end in Chat (they are
@@ -149,7 +145,7 @@ def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionTo
             if content is None:
                 raise ToolFailed(f"Attachment not found: {attachment_id}")
             try:
-                target = resolver.resolve(target_path)
+                target = resolver.resolve(target_path, allow_external=ctx.deps.owner.approval_mode == "full")
             except PathResolverError as error:
                 raise ToolFailed(str(error)) from error
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
@@ -170,7 +166,7 @@ def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionTo
             if resolver is None:
                 raise ToolFailed("No workspace bound to this Session")
             try:
-                target = resolver.resolve(path)
+                target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
             except PathResolverError as error:
                 raise ToolFailed(str(error)) from error
             if not target.exists():

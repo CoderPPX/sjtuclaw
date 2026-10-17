@@ -10,14 +10,15 @@ import re
 import tempfile
 from typing import Any
 
+from pydantic import StrictInt
 from pydantic_ai import ApprovalRequired, RunContext, ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
 
 from agent.runtime.RunDeps import PydanticRunDeps
+from agent.runtime.ToolResultPolicy import limitResult
 from agent.workspace.PathResolver import PathResolver, PathResolverError
 
 
-_OUTPUT_CAP = 10_000
 
 
 def _resolver(ctx: RunContext[PydanticRunDeps]) -> PathResolver:
@@ -48,7 +49,7 @@ def _authorize(
     if decision.action == "deny":
         raise ToolFailed(decision.reason)
     if decision.action == "approval" and not ctx.tool_call_approved:
-        raise ApprovalRequired(metadata={"reason": decision.reason})
+        raise ApprovalRequired(metadata={"reason": decision.reason, "arguments": arguments})
 
 
 def _atomicWrite(path: Path, content: str) -> None:
@@ -89,10 +90,10 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         ctx: RunContext[PydanticRunDeps],
         path: str = "",
     ) -> str:
-        """List files and directories under a relative workspace path."""
+        """List files and directories under a workspace-relative or permitted absolute path."""
         resolver = _resolver(ctx)
         try:
-            target = resolver.resolve(path) if path else resolver.resolve(".")
+            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full") if path else resolver.resolve(".", allow_external=ctx.deps.owner.approval_mode == "full")
         except PathResolverError as error:
             raise ToolFailed(str(error)) from error
         if not target.is_dir():
@@ -111,20 +112,22 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         path: str,
         max_bytes: int = 200_000,
     ) -> str:
-        """Read a UTF-8 text file inside the Session workspace."""
+        """Read a UTF-8 text file at a workspace-relative or permitted absolute path."""
         resolver = _resolver(ctx)
         try:
-            target = resolver.resolve(path)
+            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
         except PathResolverError as error:
             raise ToolFailed(str(error)) from error
         if not target.is_file():
             raise ToolFailed(f"Not a file: {path}")
-        data = await asyncio.to_thread(target.read_bytes)
+        limit = max(1, min(int(max_bytes), 1_000_000))
+        def read() -> bytes:
+            with target.open("rb") as handle:
+                return handle.read(limit + 1)
+        data = await asyncio.to_thread(read)
         limit = max(1, min(int(max_bytes), 1_000_000))
         text = data[:limit].decode("utf-8", errors="replace")
-        if len(data) > limit:
-            text += f"\n...[truncated, {len(data) - limit} more bytes]"
-        return text
+        return limitResult(text, truncated=len(data) > limit)
 
     @toolset.tool
     async def search_file(
@@ -137,7 +140,7 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         """Search text files below a workspace path."""
         resolver = _resolver(ctx)
         try:
-            root = resolver.resolve(path) if path else resolver.resolve(".")
+            root = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full") if path else resolver.resolve(".", allow_external=ctx.deps.owner.approval_mode == "full")
         except PathResolverError as error:
             raise ToolFailed(str(error)) from error
         expression = re.compile(pattern) if regex else None
@@ -150,6 +153,8 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
                 if len(results) >= cap or not candidate.is_file():
                     continue
                 if any(part in {".git", "node_modules", "__pycache__", ".venv"} for part in candidate.parts):
+                    continue
+                if ctx.deps.owner.approval_mode != "full" and not resolver.validate(candidate):
                     continue
                 try:
                     text = candidate.read_text(encoding="utf-8", errors="replace")
@@ -175,7 +180,7 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         _authorize(ctx, "create_file", {"path": path}, "workspace_write")
         resolver = _resolver(ctx)
         try:
-            target = resolver.resolve(path)
+            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
         except PathResolverError as error:
             raise ToolFailed(str(error)) from error
         if target.exists():
@@ -193,7 +198,7 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         _authorize(ctx, "overwrite_file", {"path": path}, "workspace_write")
         resolver = _resolver(ctx)
         try:
-            target = resolver.resolve(path)
+            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
         except PathResolverError as error:
             raise ToolFailed(str(error)) from error
         await asyncio.to_thread(_atomicWrite, target, content)
@@ -211,7 +216,7 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         _authorize(ctx, "edit_file", {"path": path}, "workspace_write")
         resolver = _resolver(ctx)
         try:
-            target = resolver.resolve(path)
+            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
         except PathResolverError as error:
             raise ToolFailed(str(error)) from error
         text = await asyncio.to_thread(target.read_text, encoding="utf-8")
@@ -229,55 +234,36 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         return f"Edited: {path}"
 
     @toolset.tool(sequential=True)
-    async def new_shell(ctx: RunContext[PydanticRunDeps]) -> str:
-        """Start a fresh reusable shell in the Session workspace."""
-        manager = ctx.deps.workspace_manager
-        shell = ctx.deps.shell_manager
-        if manager is None or shell is None:
-            raise ToolFailed("No workspace or shell manager is configured")
-        _authorize(ctx, "new_shell", {}, "shell")
-        workspace = manager.getWorkspace(ctx.deps.owner_id)
-        if workspace is None:
-            raise ToolFailed("No workspace bound to this Session")
-        state = await asyncio.to_thread(shell.start, ctx.deps.owner_id, Path(workspace.rootPath))
-        return f"Shell started. cwd={state.cwd}"
-
-    @toolset.tool(sequential=True)
     async def run_command(
         ctx: RunContext[PydanticRunDeps],
         command: str,
-        timeout: int = 30,
-    ) -> str:
-        """Run a command in the Session reusable shell."""
-        manager = ctx.deps.workspace_manager
-        shell = ctx.deps.shell_manager
-        if manager is None or shell is None:
-            raise ToolFailed("No workspace or shell manager is configured")
-        _authorize(ctx, "run_command", {"command": command}, "shell")
-        resolver = _resolver(ctx)
-        state = shell.get(ctx.deps.owner_id)
-        if state is None:
-            raise ToolFailed("No active shell. Call new_shell first.")
-        if not resolver.validate(state.cwd):
-            shell.close(ctx.deps.owner_id)
-            raise ToolFailed(f"cwd is outside workspace: {state.cwd}")
-        stdout, stderr, code, new_cwd, timed_out = await shell.runCommandAsync(
-            state, command, max(1, min(int(timeout), 3600))
-        )
-        if not resolver.validate(new_cwd):
-            shell.close(ctx.deps.owner_id)
-            raise ToolFailed(f"cwd escaped workspace: {new_cwd}")
-        shell.updateCwd(ctx.deps.owner_id, new_cwd)
-        parts = [
-            f"exit_code={code}",
-            f"cwd={new_cwd}",
-            "[stdout]",
-            stdout[:_OUTPUT_CAP],
-        ]
-        if stderr:
-            parts.extend(["[stderr]", stderr[:_OUTPUT_CAP]])
-        if timed_out:
-            parts.append(f"[timed out after {timeout}s]")
-        return "\n".join(parts)
+        workdir: str = ".",
+        timeout: StrictInt | None = None,
+    ) -> dict[str, Any]:
+        """Execute a foreground, noninteractive command in the current host Shell.
+
+        Each call starts independently: cd/export/venv activation do not persist.
+        workdir is relative to the fixed Session workspace or an absolute path;
+        external paths require Full permission. No OS sandbox is enabled.
+        timeout is 1..3600 seconds; omitted uses the run's configured default.
+        Output preserves a bounded prefix; truncated=true means the tail was omitted.
+        """
+        if not command.strip() or "\0" in command:
+            raise ToolFailed("command must not be empty or contain NUL")
+        if timeout is not None and (type(timeout) is not int or not 1 <= timeout <= 3600):
+            raise ToolFailed("timeout must be an integer from 1 to 3600")
+        executor, options = ctx.deps.command_executor, ctx.deps.command_options
+        if executor is None or options is None:
+            raise ToolFailed("Command execution is not configured")
+        try:
+            target = _resolver(ctx).resolve(workdir, allow_external=ctx.deps.owner.approval_mode == "full")
+            if not target.is_dir():
+                raise ToolFailed(f"Not a directory: {workdir}")
+            _authorize(ctx, "run_command", {"command": command, "workdir": str(target),
+                "timeout": timeout or options.default_timeout, "shell": options.shell.executable}, "shell")
+            target = _resolver(ctx).resolve(workdir, allow_external=ctx.deps.owner.approval_mode == "full")
+            return await executor.executeShell(command, target, options, timeout)
+        except (OSError, PathResolverError) as error:
+            raise ToolFailed(str(error)) from error
 
     return toolset

@@ -81,6 +81,8 @@ class ModelCatalog:
                     "models": {
                         model_name: {
                             "max_tokens": model.max_tokens,
+                            "context_size": model.context_size,
+                            "compaction_threshold": model.compaction_threshold,
                             "capabilities": model.capabilities.model_dump(mode="json"),
                             "reasoning": model.reasoning.model_dump(mode="json"),
                         }
@@ -146,9 +148,9 @@ class ModelCatalog:
 
     def replace(self, data: dict[str, Any], persist: bool = True) -> ModelCatalogConfig:
         candidate = self._parse(data)
-        if persist:
-            atomicWriteJson(self._path, candidate.model_dump(mode="json"))
         with self._lock:
+            if persist:
+                atomicWriteJson(self._path, candidate.model_dump(mode="json"))
             self._config = candidate
             self._legacyAliases = self._selectionAliases(data)
             self._revision += 1
@@ -187,6 +189,8 @@ class ModelCatalog:
                 api_key=provider.api_key,
                 model=selection.model_name,
                 max_tokens=model.max_tokens,
+                context_size=model.context_size,
+                compaction_threshold=model.compaction_threshold,
                 provider_id=selection.provider_id,
                 model_name=selection.model_name,
                 capabilities=model.capabilities,

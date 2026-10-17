@@ -24,7 +24,7 @@ from agent.context.TokenEstimator import TokenEstimator
 from agent.context.Summarizer import Summarizer
 from agent.context.CompactionManager import CompactionManager
 from agent.memory.MemoryStore import MemoryStore
-from agent.shell.ShellManager import ShellManager
+from agent.shell.CommandExecutor import CommandExecutor
 from agent.integrations.shuiyuan.ShuiyuanConfig import loadShuiyuanConfig
 from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanClient
 from agent.integrations.mcp import loadMCPConfig
@@ -73,7 +73,7 @@ _chat_manager: ConversationService | None = None
 _memory_store: MemoryStore | None = None
 _skill_registry: SkillRegistry | None = None
 _workspace_manager: WorkspaceManager | None = None
-_shell_manager: ShellManager | None = None
+_command_executor: CommandExecutor | None = None
 _attachment_store: AttachmentStore | None = None
 _attachment_index: AttachmentIndex | None = None
 _download_registry: DownloadRegistry | None = None
@@ -117,7 +117,7 @@ def buildRuntime() -> None:
 def _buildRuntime() -> None:
     """Initialize the single native backend and optional integrations once."""
     global _session_manager, _chat_manager, _memory_store, _skill_registry
-    global _workspace_manager, _shell_manager, _attachment_store, _attachment_index, _download_registry, _preview_service
+    global _workspace_manager, _command_executor, _attachment_store, _attachment_index, _download_registry, _preview_service
     global _permission_rules, _scheduler_manager
     global _interaction_broker, _pydantic_runner, _conversation_repository
     global _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
@@ -140,10 +140,10 @@ def _buildRuntime() -> None:
     _context_builder = cb
     te = TokenEstimator()
     summarizer = Summarizer(auxiliary_client)
-    cm = CompactionManager(summarizer, te, rc)
+    cm = CompactionManager(summarizer, te, rc, _model_catalog)
 
     _workspace_manager = WorkspaceManager()
-    _shell_manager = ShellManager(rc.shell)
+    _command_executor = CommandExecutor()
     _attachment_store = AttachmentStore()
     _attachment_index = AttachmentIndex(_attachment_store)
     _multimodal_backend = LLMMultimodalDocumentBackend(
@@ -348,7 +348,7 @@ def _buildRuntime() -> None:
         interaction_broker=_interaction_broker,
         repository=_conversation_repository,
         workspace_manager=_workspace_manager,
-        shell_manager=_shell_manager,
+        command_executor=_command_executor,
         attachment_service=_attachment_index,
         document_parser=_document_parser,
         download_registry=_download_registry,
@@ -377,7 +377,6 @@ def _buildRuntime() -> None:
     # Cascade session-scoped data on session delete (attachments, shells,
     # approvals, skill-usage, scheduler tasks) - README §2.5 lifecycle.
     _session_manager.registerCleaner(_attachment_index)
-    _session_manager.registerCleaner(_shell_manager)
     _session_manager.registerCleaner(_scheduler_manager)
     # Chat has no workspace, shell, or skill state. Attachments, approvals, and
     # Chat-owned scheduled tasks are the owner-scoped stores it can create.
@@ -437,9 +436,6 @@ def getWorkspaceManager() -> WorkspaceManager:
     assert _workspace_manager is not None
     return _workspace_manager
 
-def getShellManager() -> ShellManager:
-    assert _shell_manager is not None
-    return _shell_manager
 
 def getAttachmentStore() -> AttachmentStore:
     assert _attachment_store is not None
@@ -504,22 +500,6 @@ def reloadModels() -> str:
         return _model_name
     except Exception:
         return _model_name
-
-def reloadShell() -> str:
-    """Re-read config/runtime.json and re-resolve the active shell.
-
-    Called by the config router after the user changes the ``shell`` field.
-    Returns the resolved shell display name (or empty string on failure).
-    Existing per-session shells are reset by ShellManager.setShell since env
-    files are not portable across shell families.
-    """
-    if _shell_manager is None:
-        return ""
-    try:
-        getRuntimeConfig().reload()
-        return getShellManager().setShell(getRuntimeConfig().shell)
-    except Exception:
-        return getShellManager().configuredShell()
 
 #: Desktop shell registers its embedded-login-window opener here (set after
 #: buildRuntime, so AuthRouter resolves it lazily at request time). The
@@ -637,7 +617,6 @@ def buildGatewayApp(session_manager: ConversationService):
         runtime_config=getRuntimeConfig(),
         model_reloader=reloadModels,
         model_catalog=getModelCatalog(),
-        shell_reloader=reloadShell,
         sjtu_reloader=reloadSjtu,
         sjtu_login_opener=getSjtuLoginOpener,
         workspace_manager=getWorkspaceManager(),

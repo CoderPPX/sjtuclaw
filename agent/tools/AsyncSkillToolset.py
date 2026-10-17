@@ -106,7 +106,7 @@ def buildAsyncSkillToolset() -> FunctionToolset:
         skill_name: str,
         script_path: str,
         args: list[str],
-    ) -> str:
+    ) -> dict:
         """Run a bundled Python, shell, or JavaScript Skill script."""
         registry = ctx.deps.skill_registry
         if registry is None:
@@ -135,30 +135,13 @@ def buildAsyncSkillToolset() -> FunctionToolset:
                 raise ToolFailed(decision.reason)
             if decision.action == "approval" and not ctx.tool_call_approved:
                 raise ApprovalRequired(metadata={"reason": decision.reason})
-        process = await asyncio.create_subprocess_exec(
-            *factory(script), *args,
-            cwd=skill_dir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        executor, options = ctx.deps.command_executor, ctx.deps.command_options
+        if executor is None or options is None:
+            raise ToolFailed("Command execution is not configured")
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=120)
-        except asyncio.CancelledError:
-            if process.returncode is None:
-                process.terminate()
-                await process.wait()
-            raise
-        except asyncio.TimeoutError as error:
-            if process.returncode is None:
-                process.terminate()
-                await process.wait()
-            raise ToolFailed("Skill script timed out after 120 seconds") from error
-        return json.dumps({
-            "skill_name": skill_name,
-            "script_path": script_path,
-            "stdout": stdout.decode("utf-8", errors="replace"),
-            "stderr": stderr.decode("utf-8", errors="replace"),
-            "exit_code": process.returncode,
-        }, ensure_ascii=False)
+            return await executor.executeArgv([*factory(script), *args], skill_dir,
+                options.default_timeout, options.base_env)
+        except OSError as error:
+            raise ToolFailed(str(error)) from error
 
     return toolset

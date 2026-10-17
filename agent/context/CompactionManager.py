@@ -25,19 +25,28 @@ class CompactionManager:
         summarizer: Summarizer,
         token_estimator: TokenEstimator,
         runtime_config: RuntimeConfig,
+        model_catalog: Any = None,
     ) -> None:
         self._summarizer = summarizer
         self._token_estimator = token_estimator
         self._runtime_config = runtime_config
+        self._catalog = model_catalog
+
+    def _threshold(self) -> int:
+        if self._catalog:
+            config = self._catalog.currentContext().config
+            return min(config.compaction_threshold, config.context_size - config.max_tokens - min(2048, max(1, config.context_size // 100)))
+        return 900_000
 
     def compactIfNeeded(
         self,
         session: Any,
         context_messages: list[ModelMessage],
         tool_definitions: list[Any] | None = None,
+        threshold: int | None = None,
     ) -> dict:
         """Compact oldest whole turns until the request approaches its target."""
-        threshold = self._runtime_config.contextCompactionThreshold
+        threshold = threshold or self._threshold()
         target = max(1, int(threshold * self._runtime_config.compactionTargetRatio))
         definitions = tool_definitions or []
         before = self._token_estimator.estimate(context_messages, definitions)
@@ -89,7 +98,7 @@ class CompactionManager:
         definitions = tool_definitions or []
         context = context_messages or self._fallbackContext(session)
         scaffold = self._contextScaffold(session, context)
-        threshold = self._runtime_config.contextCompactionThreshold
+        threshold = self._threshold()
         target = max(1, int(threshold * self._runtime_config.compactionTargetRatio))
         before = self._token_estimator.estimate(context, definitions)
         compacted_count = 0
@@ -141,7 +150,19 @@ class CompactionManager:
         uncompacted = self._uncompacted(session)
         spans = conversationTurnSpans(uncompacted)
         if len(spans) <= 1:
-            return []
+            # Within a long task retain the latest complete call/result group.
+            # Never split a tool call from its return or summarize reveal state.
+            from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
+            boundaries = []
+            for i, message in enumerate(uncompacted[:-2]):
+                if isinstance(message, ModelRequest) and any(isinstance(p, ToolReturnPart) for p in message.parts):
+                    preceding = uncompacted[:i+1]
+                    calls = {p.tool_call_id for m in preceding for p in m.parts if isinstance(p, ToolCallPart)}
+                    returns = {p.tool_call_id for m in preceding for p in m.parts if isinstance(p, ToolReturnPart)}
+                    protocol = any(type(p).__name__ in {"ToolAvailabilityDeltaPart", "ToolSearchReturnPart", "ToolSearchCallPart"} for m in preceding for p in m.parts)
+                    if calls <= returns and not protocol:
+                        boundaries.append(i+1)
+            return uncompacted[:boundaries[-1]] if boundaries else []
 
         # First remove history older than the configured recent-turn
         # preference.  If the latest N turns themselves exceed the budget,
@@ -189,13 +210,11 @@ class CompactionManager:
         # can eventually consume the context they are meant to save.
         max_summary_tokens = max(
             128,
-            min(1024, self._runtime_config.contextCompactionThreshold // 4),
+            min(1024, self._threshold() // 4),
         )
-        new_content = self._token_estimator.truncateText(
-            new_content.strip(),
-            max_summary_tokens,
-            marker="\n…[summary truncated to compaction budget]",
-        )
+        if self._token_estimator.estimateText(new_content.strip()) > max_summary_tokens:
+            return "Summary exceeds its internal token budget; cursor unchanged"
+        new_content = new_content.strip()
         session.summary = new_content
         session.compacted_up_to += len(old_turns)
         return ""
@@ -248,7 +267,7 @@ class CompactionManager:
         return self._buildContextView(session, [], self._uncompacted(session))
 
     def _hasCompactableTurn(self, session: Any) -> bool:
-        return len(conversationTurnSpans(self._uncompacted(session))) > 1
+        return bool(self._selectTurnsForBudget(session, [], [], 1))
 
     @staticmethod
     def _result(

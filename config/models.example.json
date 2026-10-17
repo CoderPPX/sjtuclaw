@@ -20,7 +20,9 @@
           "reasoning": {
             "wire_format": "none",
             "budgets": {}
-          }
+          },
+          "context_size": 1000000,
+          "compaction_threshold": 900000
         }
       }
     },
@@ -44,7 +46,9 @@
               "high": 16384,
               "xhigh": 24576
             }
-          }
+          },
+          "context_size": 1000000,
+          "compaction_threshold": 900000
         }
       }
     }

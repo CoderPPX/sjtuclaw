@@ -1,5 +1,5 @@
 pydantic
-pydantic-ai-slim[openai,anthropic,mcp,retries]>=2.31,<3
+pydantic-ai-slim[openai,anthropic,mcp,retries]==2.32.1
 anyio>=4.7,<5
 httpx[socks]
 PyYAML

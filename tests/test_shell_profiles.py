@@ -36,7 +36,6 @@ from agent.shell import (  # noqa: E402
     resolveShell,
 )
 from agent.shell.ShellProfiles import _profileFor  # noqa: E402
-from agent.shell.ShellManager import ShellManager  # noqa: E402
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -46,7 +45,7 @@ class DiscoveryTests(unittest.TestCase):
         for s in shells:
             self.assertTrue(s.name)
             self.assertTrue(s.path)
-            self.assertIn(s.family, ("posix", "cmd", "powershell"))
+            self.assertIn(s.family, ("posix", "fish", "cmd", "powershell"))
 
     def test_is_shell_available(self) -> None:
         shells = discoverShells()
@@ -118,65 +117,18 @@ class DiscoveryTests(unittest.TestCase):
 class ProfileContentTests(unittest.TestCase):
     def test_posix_wrapper(self) -> None:
         p = PosixShellProfile("/usr/bin/bash")
-        self.assertEqual(p.envFileSuffix, ".sh")
-        self.assertEqual(p.wrapperSuffix, ".sh")
-        w = p.buildWrapper("echo hi", Path("/d/env.sh"), Path("/d/cwd"))
-        # POSIX dot-source restore, portable export capture, cwd capture, exit.
-        self.assertIn('. "/d/env.sh"', w)
-        self.assertIn("echo hi", w)
-        self.assertIn("export -p > \"/d/env.sh\"", w)
-        self.assertIn("pwd > \"/d/cwd\"", w)
-        self.assertIn("exit $__ec", w)
-        self.assertEqual(p.invocation(Path("/d/wrapper.sh")),
-                         ["/usr/bin/bash", "/d/wrapper.sh"])
-        self.assertEqual(p.parseCwd("  /tmp/x\n"), "/tmp/x")
-        self.assertEqual(p.emptyEnvContent(), "")
+        self.assertEqual(p.invocation('echo "hi"'), [p.executable, "-c", 'echo "hi"'])
 
     def test_cmd_wrapper(self) -> None:
-        p = CmdShellProfile(r"C:\Windows\System32\cmd.exe")
-        self.assertEqual(p.envFileSuffix, ".bat")
-        self.assertEqual(p.wrapperSuffix, ".bat")
-        w = p.buildWrapper("dir", Path("/d/env.bat"), Path("/d/cwd"))
-        self.assertIn("@echo off", w)
-        self.assertIn('call "/d/env.bat"', w)
-        self.assertIn("dir", w)
-        self.assertIn("set __ec=%errorlevel%", w)
-        self.assertIn('cd > "/d/cwd"', w)
-        self.assertIn('set > "/d/env.raw"', w)
-        self.assertIn("exit /b %__ec%", w)
-        self.assertEqual(p.invocation(Path("/d/wrapper.bat")),
-                         [r"C:\Windows\System32\cmd.exe", "/c", "/d/wrapper.bat"])
+        p = CmdShellProfile("cmd.exe")
+        self.assertEqual(p.invocation("dir"), ["cmd.exe", "/d", "/s", "/c", "dir"])
 
-    def test_cmd_finalize_env_transforms_set_output(self) -> None:
-        tmp = Path(tempfile.mkdtemp(prefix="sjtuclaw_cmdenv_"))
-        try:
-            env_bat = tmp / "env.bat"
-            raw = tmp / "env.raw"
-            # Raw `set` output: K=V lines (plus a non-pair line to skip).
-            raw.write_text("PATH=/usr/bin\nFOO=bar\nNOT_A_PAIR\nEMPTY=\n",
-                           encoding="utf-8")
-            CmdShellProfile("cmd.exe").finalizeEnv(env_bat)
-            text = env_bat.read_text(encoding="utf-8")
-            self.assertIn('@set "PATH=/usr/bin"', text)
-            self.assertIn('@set "FOO=bar"', text)
-            self.assertIn('@set "EMPTY="', text)
-            self.assertNotIn("NOT_A_PAIR", text)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+    def test_cmd_has_no_environment_roundtrip(self) -> None:
+        self.assertFalse(hasattr(CmdShellProfile("cmd.exe"), "finalizeEnv"))
 
     def test_powershell_wrapper(self) -> None:
-        p = PowerShellProfile("/usr/bin/pwsh")
-        self.assertEqual(p.envFileSuffix, ".json")
-        self.assertEqual(p.wrapperSuffix, ".ps1")
-        w = p.buildWrapper("Get-Date", Path("/d/env.json"), Path("/d/cwd"))
-        self.assertIn("ConvertFrom-Json", w)
-        self.assertIn("Get-ChildItem env:", w)
-        self.assertIn("ConvertTo-Json", w)
-        self.assertIn("(Get-Location).Path", w)
-        self.assertIn("exit $__ec", w)
-        self.assertEqual(p.invocation(Path("/d/wrapper.ps1")),
-                         ["/usr/bin/pwsh", "-NoProfile", "-File", "/d/wrapper.ps1"])
-        self.assertEqual(p.emptyEnvContent(), "{}")
+        p = PowerShellProfile("pwsh")
+        self.assertEqual(p.invocation("Get-Date"), ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Get-Date"])
 
     def test_profile_for_each_family(self) -> None:
         self.assertIsInstance(
@@ -190,7 +142,7 @@ class ProfileContentTests(unittest.TestCase):
             PowerShellProfile)
 
 
-class ShellManagerTests(unittest.TestCase):
+class CommandOptionsTests(unittest.TestCase):
     def setUp(self) -> None:
         self._cwd = os.getcwd()
         self._tmp = tempfile.mkdtemp(prefix="sjtuclaw_sm_")
@@ -201,36 +153,32 @@ class ShellManagerTests(unittest.TestCase):
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def test_configured_and_available(self) -> None:
-        sm = ShellManager()
-        self.assertIn(sm.configuredShell(), [s.name for s in sm.availableShells()])
+        from agent.shell.CommandExecutor import CommandExecutor
+        self.assertIn(CommandExecutor().options().shell.name, [s.name for s in discoverShells()])
 
     def test_set_shell_unknown_raises(self) -> None:
-        sm = ShellManager()
+        from agent.shell.CommandExecutor import CommandExecutor
         with self.assertRaises(ShellNotFoundError):
-            sm.setShell("no-such-shell-xyz")
+            CommandExecutor().options("no-such-shell-xyz")
 
-    def test_set_shell_clears_sessions(self) -> None:
-        sm = ShellManager()
-        # Plant a fake per-session shell dir + in-memory state.
-        sm.start("sess", Path(self._tmp))
-        self.assertTrue(sm.has("sess"))
-        # Switching to a valid (auto) shell discards existing shell state.
-        sm.setShell(None)
-        self.assertFalse(sm.has("sess"))
+    def test_options_are_run_snapshots(self) -> None:
+        from agent.shell.CommandExecutor import CommandExecutor
+        executor = CommandExecutor()
+        first = executor.options(timeout=60)
+        second = executor.options(timeout=100)
+        self.assertEqual(first.default_timeout, 60)
+        self.assertEqual(second.default_timeout, 100)
+        self.assertIsNot(first.base_env, second.base_env)
 
     @unittest.skipUnless(os.name != "nt" and isShellAvailable("sh"),
                          "requires a posix host with sh")
     def test_run_command_with_explicit_sh(self) -> None:
-        """End-to-end run_command through a non-bash posix profile (sh)."""
-        ws = Path(self._tmp) / "ws"
-        ws.mkdir()
-        sm = ShellManager("sh")
-        self.assertEqual(sm.shellFamily(), "posix")
-        state = sm.start("sess", ws)
-        out, err, code, new_cwd, timed = sm.runCommand(state, "echo shell-ok", 10)
-        self.assertEqual(code, 0)
-        self.assertIn("shell-ok", out)
-        self.assertEqual(new_cwd, ws)
+        import asyncio
+        from agent.shell.CommandExecutor import CommandExecutor
+        executor = CommandExecutor()
+        result = asyncio.run(executor.executeShell("echo shell-ok", Path(self._tmp), executor.options("sh"), 10))
+        self.assertEqual(result["content"]["exit_code"], 0)
+        self.assertIn("shell-ok", result["content"]["stdout"])
 
 
 if __name__ == "__main__":

@@ -178,3 +178,15 @@ tests/       Python unittest 测试
 生产只保留 `PydanticConversationRunner`；会话服务直接使用 SQLite repository，无 JSON 写入 fallback 或全局 current owner。模型原生 history 直接存储，UI 投影仅用于展示。权限规则由 `PermissionRules` 管理，审批/提问通过 `InteractionBroker` 与 repository 记录。旧 JSON 与 schema v1 数据由独立的只读导入/升级逻辑迁移，原数据文件保留。
 
 详见 [当前架构](doc/architecture-current.md)。历史 Step 文档与旧 API 参考属于演进记录，不代表当前内部接口。WebGUI 验证范围为 PC 浏览器，不要求移动端兼容。
+
+### 模型上下文、工具结果与命令
+
+每个模型可配置 `context_size`（默认/上限 `1M`）和 `compaction_threshold`（默认 `900K`）。K/M 为十进制；小窗口未设阈值时按 90% 推导，模型实际部署容量应匹配配置。每次模型请求前检查预算，压缩不删除原始历史；工具循环也可压缩已完成的安全工具组。
+
+业务工具结果统一为 `{truncated, content}`，最多 20,000 Unicode 字符，超限省略尾部并保留合法 JSON。达到任务请求/工具限制会保存进展，用户可发送“继续”。辅助摘要用量单独记录，未合并到主任务 token 硬上限。
+
+Session 命令使用 `run_command(command, workdir=".", timeout=None)`，无需 new_shell。每次执行独立，cd/export/venv 激活不跨调用保留；可用显式 venv 解释器或同一命令内激活。默认超时 60 秒，可覆盖为 1..3600 秒。Settings 中 Shell/超时修改对新 run 生效。
+
+相对路径基于绑定 workspace，绝对路径可用；非 Full 要求最终路径在 workspace 内，Full 允许外部路径。当前未启用 OS sandbox，Shell 进程仍可访问 OS 允许的资源。保留旧 data/shells 文件但不恢复其状态。平台验证范围见 [当前架构](doc/architecture-current.md)。
+
+水源工具统一以 `topic_id + post_number` 定位，正文名 `content`；回复整个话题默认楼号 1。批量读取使用 `post_numbers`，点赞/表情重复调用确保添加。创建话题和检查回复通知暂不加载。

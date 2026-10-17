@@ -48,7 +48,6 @@ class Rule:
       run_command                       -> the command text
       create_file/overwrite_file/edit_file -> the path
       copy_attachment_to_workspace      -> target_path
-      new_shell                         -> the cwd (or "")
       select_skill                      -> the skill_name
     """
 

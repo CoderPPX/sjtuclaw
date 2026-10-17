@@ -48,6 +48,10 @@ export function validateCatalogDraft(catalog) {
     for (const [modelName, model] of Object.entries(models)) {
       if (!modelName.trim()) return `Models in ${providerId} need a name.`;
       if (!Number.isInteger(model.max_tokens) || model.max_tokens < 1) return `${providerId}/${modelName} needs a positive max token count.`;
+      const size = parseContextSize(model.context_size ?? 1000000);
+      const threshold = parseContextSize(model.compaction_threshold ?? Math.floor(size * .9));
+      if (!size || !threshold || threshold >= size) return `${providerId}/${modelName}: context size must be <=1M and compaction threshold smaller than context size.`;
+      if (model.max_tokens + Math.min(2048, Math.max(1, Math.floor(size/100))) >= size) return `${providerId}/${modelName}: max output tokens must leave space for input.`;
       const reasoning = model.reasoning || {};
       if (reasoning.wire_format === "anthropic_thinking") {
         const missing = EFFORT_LEVELS.find(effort => !(Number(reasoning.budgets?.[effort]) > 0));
@@ -58,4 +62,23 @@ export function validateCatalogDraft(catalog) {
   return findModel(catalog, catalog.default)
     ? ""
     : "Choose an available default provider and model.";
+}
+
+export function parseContextSize(value) {
+  if (typeof value !== "number" && typeof value !== "string") return NaN;
+  const text = String(value);
+  if (text.length > 256) return NaN;
+  const match = text.match(/^\s*(\d+)(?:\.(\d+))?\s*([kKmM]?)\s*$/);
+  if (!match) return NaN;
+  const decimals = match[2] || "";
+  const numerator = BigInt(match[1] + decimals) * ({"":1n,k:1000n,m:1000000n}[match[3].toLowerCase()]);
+  const denominator = 10n ** BigInt(decimals.length);
+  if (numerator % denominator) return NaN;
+  const n = numerator / denominator;
+  return n > 0n && n <= 1000000n ? Number(n) : NaN;
+}
+
+export function formatContextSize(value) {
+  if (typeof value !== "number") return value;
+  return value >= 1000000 ? `${value / 1000000}M` : value >= 1000 ? `${value / 1000}K` : String(value);
 }

@@ -17,7 +17,7 @@ import { resizeComposerTextarea } from "./lib/composer.js";
 import { clearPending, restorePending } from "./lib/runs.js";
 // `t` is already taken by theme/option lambdas throughout this file, so the translator is aliased.
 import { t as tr, tOr, setLocale as applyLocale, normalizeLocale, currentLocale, LOCALES, LOCALE_LABELS } from "./lib/i18n.js";
-import { DEFAULT_EFFORT, EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "./lib/models.js";
+import { DEFAULT_EFFORT, EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft, parseContextSize, formatContextSize } from "./lib/models.js";
 import { useConversationState } from "./hooks/useConversationState.js";
 function Icon({ name, size=18 }) {
   const common = {
@@ -72,14 +72,17 @@ function StepFrame({ kind, copyText, children, streaming=false }) {
       <div className="gutter"><span className="node"></span></div>
       <div className="step-body">
         {children}
-        <div className="message-actions"><CopyButton text={copyText}/></div>
+        {kind !== "tool_group" && asCopyText(copyText).trim() && <div className="message-actions"><CopyButton text={copyText}/></div>}
       </div>
     </div>
   );
 }
 
 function ToolDisclosure({ kind, toolName, text, isError=false, open=false }) {
-  const value = asCopyText(text);
+  let parsed;
+  try { parsed = typeof text === "string" ? JSON.parse(text) : text; } catch {}
+  const wrapped = kind !== "call" && parsed && typeof parsed.truncated === "boolean" && "content" in parsed;
+  const value = (wrapped && parsed.truncated ? tr("settings.resultTruncated") + "\n" : "") + asCopyText(wrapped ? parsed.content : text);
   const isCall = kind === "call";
   const long = isLongToolText(value, isCall ? 140 : 300, isCall ? 4 : 7);
   if (!long) {
@@ -402,7 +405,7 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
   if (tool_name === "run_command") {
     return (<div className="ad">
       <div className="ad-cmd">{a.command || ""}</div>
-      {a.cwd && <div className="ad-meta">cwd: {a.cwd}</div>}
+      {<div className="ad-meta">workdir: {a.workdir || "."} · timeout: {a.timeout ?? "default"}s {a.shell || ""}</div>}
       {hint && <div className="ad-risk">⚠ {hint}</div>}
     </div>);
   }
@@ -428,9 +431,6 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
       <div className="ad-path">→ {a.target_path || "?"}</div>
     </div>);
   }
-  if (tool_name === "new_shell") {
-    return (<div className="ad"><div className="ad-meta">start a new shell (cwd: {a.cwd || "workspace"})</div></div>);
-  }
   if (tool_name === "select_skill") {
     return (<div className="ad"><div className="ad-meta">reason: {a.reason || ""}</div></div>);
   }
@@ -438,10 +438,11 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
     const dice = a.dice_nums && a.dice_max;
     const images = approvalImageIds(a);
     return (<div className="ad">
-      <div className="ad-meta">reply to topic {a.topic_id || "?"}</div>
+      <div className="ad-meta">reply to topic {a.topic_id || "?"} / post {a.post_number ?? 1}</div>
+      {a.target_author && <div className="ad-meta">{a.target_author}: {a.target_excerpt}</div>}
       {dice
         ? <div className="ad-meta">🎲 dice: {a.dice_nums}d{a.dice_max}</div>
-        : <pre className="ad-code">{truncateLines(a.raw || "", 15)}</pre>}
+        : <pre className="ad-code">{truncateLines(a.content || "", 15)}</pre>}
       {images.length > 0 && (
         <div className="ad-images">
           {images.map(id => {
@@ -503,22 +504,25 @@ function ProvidersTab({ flash, notice }) {
   const [cfg, setCfg] = useState(null);
   const [draft, setDraft] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [reveal, setReveal] = useState({});
 
   const load = useCallback(async () => {
+    setLoadError("");
     try {
       const value = await requestJson("/config/models");
       setCfg(value);
       setDraft(JSON.parse(JSON.stringify(value)));
     } catch(e) {
       console.error(e);
-      flash(tr("settings.loadFailed"));
+      setLoadError(errorMessage(e,tr("settings.loadFailed")));
     }
   }, [flash]);
   useEffect(() => { load(); }, [load]);
 
   const save = async () => {
-    if (!draft) return;
+    if (!draft && loadError) return <div role="alert">{loadError}<button onClick={load}>Retry</button></div>;
+  if (!draft) return;
     // Belt and braces: the button is disabled and the reason is shown inline,
     // so this must not also raise a toast for the same problem.
     if (validateCatalogDraft(draft)) return;
@@ -545,6 +549,15 @@ function ProvidersTab({ flash, notice }) {
     return {...current, providers:{...current.providers, [providerId]:{
       ...provider, models:{...provider.models, [modelId]:{...provider.models[modelId], [field]:value}},
     }}};
+  });
+  const updateContextSize = (providerId, modelId, value) => setDraft(current => {
+    const provider = current.providers[providerId], model = provider.models[modelId];
+    const oldSize = parseContextSize(model.context_size ?? 1000000);
+    const automatic = parseContextSize(model.compaction_threshold ?? oldSize * .9) === Math.floor(oldSize * .9);
+    const parsed = parseContextSize(value);
+    const updated = {...model, context_size:value};
+    if (automatic && parsed) updated.compaction_threshold = Math.floor(parsed * .9);
+    return {...current, providers:{...current.providers, [providerId]:{...provider, models:{...provider.models,[modelId]:updated}}}};
   });
   const updateBudget = (providerId, modelId, effort, value) => setDraft(current => {
     const provider = current.providers[providerId];
@@ -587,7 +600,7 @@ function ProvidersTab({ flash, notice }) {
     return candidate;
   };
   const newModel = () => ({
-    max_tokens:8192,
+    max_tokens:8192, context_size:1000000, compaction_threshold:900000,
     capabilities:{tools:true, vision:false},
     reasoning:{wire_format:"none", budgets:{}},
   });
@@ -644,6 +657,7 @@ function ProvidersTab({ flash, notice }) {
     return {...current, default:nextDefault, providers:{...current.providers,[providerId]:{...provider,models}}};
   });
 
+  if (!draft && loadError) return <div role="alert">{loadError}<button onClick={load}>Retry</button></div>;
   if (!draft) return <div className="settings-note">Loading provider catalog…</div>;
   const dirty = JSON.stringify(cfg) !== JSON.stringify(draft);
   const validationError = validateCatalogDraft(draft);
@@ -674,6 +688,8 @@ function ProvidersTab({ flash, notice }) {
                     return true;
                   }}/></div>
                   <div className="mc-field"><label>Max tokens</label><input className="mc-input mono" type="number" min="1" value={model.max_tokens} onChange={e=>updateModel(providerId,modelId,"max_tokens",Number(e.target.value)||1)}/></div>
+                  <div className="mc-field"><label>{tr("settings.contextSize")}</label><input className="mc-input mono" value={formatContextSize(model.context_size ?? "1M")} onChange={e=>updateContextSize(providerId,modelId,e.target.value)}/></div>
+                  <div className="mc-field"><label>{tr("settings.compactionThreshold")}</label><input className="mc-input mono" value={formatContextSize(model.compaction_threshold ?? "900K")} onChange={e=>updateModel(providerId,modelId,"compaction_threshold",e.target.value)}/></div>
                   <div className="mc-field"><label>Reasoning format</label><select className="mc-input" value={model.reasoning.wire_format} onChange={e=>changeWireFormat(providerId,modelId,e.target.value)}><option value="none">None</option><option value="reasoning_effort">reasoning_effort</option><option value="openrouter_reasoning">OpenRouter reasoning</option><option value="anthropic_thinking">Anthropic thinking</option><option value="enable_thinking">enable_thinking</option></select></div>
                   {model.reasoning.wire_format==="anthropic_thinking" && EFFORT_LEVELS.map(effort=><div className="mc-field" key={effort}><label>{effort} token budget</label><input className="mc-input mono" type="number" min="1" value={model.reasoning.budgets?.[effort]||1} onChange={e=>updateBudget(providerId,modelId,effort,e.target.value)}/></div>)}
                 </div>
@@ -692,32 +708,12 @@ function ProvidersTab({ flash, notice }) {
 }
 
 /* ── Settings: Runtime tab ────────────────────────────────────────── */
-const RUNTIME_NUMERIC_RULES = {
-  context_compaction_threshold: {
-    label:"Context Compaction Threshold", integer:true, min:1,
-    requirement:"a positive integer",
-  },
-  keep_recent_turns: {
-    label:"Keep Recent Turns", integer:true, min:1,
-    requirement:"a positive integer",
-  },
-  compaction_target_ratio: {
-    label:"Compaction Target Ratio", integer:false, min:0.5, maxExclusive:1,
-    requirement:"a number between 0.5 and 0.99",
-  },
-  max_tool_result_context_tokens: {
-    label:"Tool Result Context Budget", integer:true, min:128,
-    requirement:"an integer greater than or equal to 128",
-  },
-  max_tool_result_chars: {
-    label:"Tool Result Truncate Limit", integer:true, min:256,
-    requirement:"an integer greater than or equal to 256",
-  },
-  max_tool_calls_per_run: {
-    label:"Max Tool Calls Per Run", integer:true, min:1,
-    requirement:"a positive integer",
-  },
-};
+const RUNTIME_NUMERIC_RULES = Object.fromEntries([
+  ["max_tool_calls_per_run", "Max tool calls per run"],
+  ["command_timeout_seconds", "Command default timeout (seconds)"],
+  ["max_model_requests_per_run", "Max model requests per run"],
+  ["agent_run_timeout_seconds", "Run timeout (seconds)"],
+].map(([key,label])=>[key,{label,integer:true,min:1,requirement:"a positive integer"}]));
 
 function runtimeDraft(config) {
   const draft = {...config};
@@ -735,7 +731,8 @@ function parseRuntimeDraft(draft) {
     const invalid = !Number.isFinite(value)
       || (rule.integer && !Number.isInteger(value))
       || value < rule.min
-      || (rule.maxExclusive != null && value >= rule.maxExclusive);
+      || (rule.maxExclusive != null && value >= rule.maxExclusive)
+      || (key === "command_timeout_seconds" && value > 3600);
     if (invalid) {
       return {error:`${rule.label} must be ${rule.requirement}.`};
     }
@@ -758,63 +755,53 @@ function RuntimeNumberField({label, value, onValueChange, hint, step="1", min}) 
 }
 
 function RuntimeTab({ flash, notice }) {
-  const [vals, setVals] = useState(() => runtimeDraft({
-    context_compaction_threshold:4000,
-    keep_recent_turns:8,
-    compaction_target_ratio:0.8,
-    max_tool_result_context_tokens:8192,
-    max_tool_result_chars:8000,
-    max_tool_calls_per_run:64,
-    shell:null,
-  }));
+  const [vals, setVals] = useState(null);
+  const [saved, setSaved] = useState(null);
   const [shells, setShells] = useState([]);
+  const [error, setError] = useState("");
+  const [shellError, setShellError] = useState("");
   const [saving, setSaving] = useState(false);
-  useEffect(() => { fetch(API+"/config/runtime").then(r=>r.json()).then(c=>setVals(runtimeDraft(c))).catch(()=>{}); }, []);
-  useEffect(() => { fetch(API+"/config/shells").then(r=>r.json()).then(setShells).catch(()=>{}); }, []);
+  const load = useCallback(async () => {
+    setError("");
+    try {
+      const data = runtimeDraft(await requestJson("/config/runtime"));
+      setVals(data); setSaved(data);
+    } catch(e) { setError(errorMessage(e, tr("settings.loadFailed"))); }
+  }, []);
+  useEffect(()=>{ load(); },[load]);
+  useEffect(()=>{ requestJson("/config/shells").then(setShells).catch(e=>setShellError(errorMessage(e,"Shell discovery failed"))); },[]);
   const save = async () => {
+    if (!vals || saving) return;
     const parsed = parseRuntimeDraft(vals);
     if (parsed.error) { flash(parsed.error); return; }
+    if (parsed.body.command_timeout_seconds > 3600) { flash("Command timeout must be <=3600 seconds"); return; }
     setSaving(true);
-    const body = parsed.body;
     try {
-      await requestJson("/config/runtime", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
-      setVals(runtimeDraft(body));
-      notice(tr("settings.saved"));
-    } catch(e) {
-      console.error(e);
-      flash(errorMessage(e, tr("settings.saveFailed")));
-    }
-    setSaving(false);
+      const body = await requestJson("/config/runtime", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(parsed.body)});
+      const normalized = runtimeDraft(body);
+      setVals(normalized); setSaved(normalized); notice(tr("settings.saved"));
+    } catch(e) { flash(errorMessage(e,tr("settings.saveFailed"))); }
+    finally { setSaving(false); }
   };
-  const setNumber = (key, value) => {
-    setVals(current=>({...current, [key]:value}));
-  };
-  return (
-    <div>
-      <RuntimeNumberField label="Context Compaction Threshold (tokens)" value={vals.context_compaction_threshold}
-        onValueChange={value=>setNumber("context_compaction_threshold", value)} min="1"/>
-      <RuntimeNumberField label="Keep Recent Turns" value={vals.keep_recent_turns}
-        onValueChange={value=>setNumber("keep_recent_turns", value)} min="1"/>
-      <RuntimeNumberField label="Compaction Target Ratio" value={vals.compaction_target_ratio}
-        onValueChange={value=>setNumber("compaction_target_ratio", value)} step="0.05" min="0.5"
-        hint="After summarizing, aim for this fraction of the threshold."/>
-      <RuntimeNumberField label="Tool Result Context Budget (tokens)" value={vals.max_tool_result_context_tokens}
-        onValueChange={value=>setNumber("max_tool_result_context_tokens", value)} min="128"/>
-      <RuntimeNumberField label="Tool Result Truncate Limit (characters)" value={vals.max_tool_result_chars}
-        onValueChange={value=>setNumber("max_tool_result_chars", value)} min="256"/>
-      <RuntimeNumberField label="Max Tool Calls Per Run" value={vals.max_tool_calls_per_run}
-        onValueChange={value=>setNumber("max_tool_calls_per_run", value)} min="1"/>
-      <div className="settings-field">
-        <label>{tr("settings.shell")}</label>
-        <input list="shell-list" value={vals.shell || ""} placeholder="(auto - platform default)"
-               onChange={e=>setVals({...vals, shell:e.target.value})}/>
-        <datalist id="shell-list">
-          {shells.map(s => <option key={s.name} value={s.name}>{s.name} - {s.path} [{s.family}]</option>)}
-        </datalist>
+  if (error) return <div role="alert">{error}<button onClick={load}>Retry</button></div>;
+  if (!vals) return <div className="settings-note">Loading…</div>;
+  const dirty = JSON.stringify(vals)!==JSON.stringify(saved);
+  const field = key => <RuntimeNumberField key={key} label={RUNTIME_NUMERIC_RULES[key].label} value={vals[key]} min="1" onValueChange={value=>setVals(current=>({...current,[key]:value}))}/>;
+  return <div>
+    {field("max_tool_calls_per_run")}
+    {field("command_timeout_seconds")}
+    <details><summary>{tr("settings.advanced")}</summary>
+      {field("max_model_requests_per_run")}{field("agent_run_timeout_seconds")}
+      <div className="settings-field"><label>{tr("settings.shell")}</label>
+        <input list="shell-list" value={vals.shell||""} placeholder="auto" onChange={e=>setVals({...vals,shell:e.target.value})}/>
+        <datalist id="shell-list">{shells.map(s=><option key={s.name} value={s.name}>{s.path} [{s.family}]</option>)}</datalist>
+        <div className="settings-note">{!vals.shell && shells.find(s=>s.is_default) ? `auto → ${shells.find(s=>s.is_default).path}` : vals.shell}</div>
+        {shellError && <div role="alert">{shellError}</div>}
+        <div className="settings-note">{tr("settings.noSandbox")}</div>
       </div>
-      <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving}>Save</button></div>
-    </div>
-  );
+    </details>
+    <div className="settings-save-row"><button disabled={!dirty||saving} onClick={()=>setVals({...saved})}>Revert</button><button className="dialog-confirm" onClick={save} disabled={!dirty||saving||!!parseRuntimeDraft(vals).error}>{saving?"Saving…":tr("common.save")}</button></div>
+  </div>;
 }
 
 /* ── Settings: persona field (General tab) ────────────────────────── */
@@ -1940,7 +1927,6 @@ function App() {
     if (toolName === "run_command") return a.command || "";
     if (toolName === "create_file" || toolName === "overwrite_file" || toolName === "edit_file") return a.path || "";
     if (toolName === "copy_attachment_to_workspace") return a.target_path || "";
-    if (toolName === "new_shell") return a.cwd || "";
     if (toolName === "select_skill") return a.skill_name || "";
     return "";
   };

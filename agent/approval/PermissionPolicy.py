@@ -100,7 +100,6 @@ class PermissionPolicy:
             "overwrite_file": "path",
             "edit_file": "path",
             "copy_attachment_to_workspace": "target_path",
-            "new_shell": "cwd",
             "select_skill": "skill_name",
         }
         key = mapping.get(tool_name)

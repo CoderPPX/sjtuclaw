@@ -39,14 +39,8 @@ _KSEED_MAX = 2**64 - 1
 _SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
 
 
-def _truncate(data: Any, max_chars: int | None = None) -> str:
-    text = json.dumps(data, ensure_ascii=False, indent=2)
-    return text if len(text) <= max_chars else text[:max_chars] + f"\n...[truncated, {len(text) - max_chars} chars]"
-
-
-def _charLimit(ctx: RunContext[PydanticRunDeps]) -> int:
-    limit = getattr(ctx.deps, "tool_result_char_limit", None)
-    return int(limit) if limit and int(limit) > 0 else 8000
+def _payload(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False)
 
 
 def _client(ctx: RunContext[PydanticRunDeps]) -> ComfyUIClient:
@@ -229,7 +223,7 @@ def buildAsyncComfyUIToolset() -> FunctionToolset:
             binary_content.append(BinaryContent(data=data, media_type=mime_type))
 
         return ToolReturn(
-            return_value=_truncate({
+            return_value=_payload({
                 "template": template_config.name,
                 "images": stored,
                 "seed": actual_seed,
@@ -237,7 +231,7 @@ def buildAsyncComfyUIToolset() -> FunctionToolset:
                 "note": "图片已存入附件库并随本结果直接注入：你现在就能看到图片；"
                         "下一轮用户发言时仍会重新注入一次，之后仅保留引用。"
                         "跨轮引用用 attachment_id（如 reply_shuiyuan 发帖携带）。",
-            }, _charLimit(ctx)),
+            }),
             content=binary_content,
             # ``return_value`` is char-truncated for the model, so the runner reads
             # the image list from metadata instead: it never reaches the model and

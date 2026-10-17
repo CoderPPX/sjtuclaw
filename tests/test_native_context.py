@@ -39,9 +39,9 @@ class NativeContextTest(unittest.TestCase):
     def test_tool_result_budget_never_modifies_canonical_metadata_or_content(self):
         self.owner.history=[ModelRequest(parts=[ToolReturnPart(tool_name='read',tool_call_id='c',content='x'*5000,metadata={'extra':'keep'})])]
         before=historyToJson(self.owner.history)
-        bounded=self.builder.boundToolResults(self.owner.history)
-        self.assertLess(len(bounded[0].parts[0].content),5000)
-        self.assertEqual(bounded[0].parts[0].metadata,{'extra':'keep'})
+        bounded=self.builder.build(self.owner)
+        self.assertEqual(len(bounded[-1].parts[0].content),5000)
+        self.assertEqual(bounded[-1].parts[0].metadata,{'extra':'keep'})
         self.assertEqual(historyToJson(self.owner.history),before)
     def test_explicit_selected_skill_only_in_session_scaffold(self):
         self.owner.selected_skill='demo'
@@ -57,7 +57,7 @@ class NativeContextTest(unittest.TestCase):
         history=[ModelRequest(parts=[UserPromptPart(content='question')]),ModelRequest(parts=[ToolReturnPart(tool_name='read',content='secret tool body',tool_call_id='c')]),ModelResponse(parts=[TextPart(content='answer')])]
         self.assertEqual(Summarizer(SimpleNamespace(chatStream=stream)).summarize('',history),'summary')
         prompt=captured[0].parts[-1].content
-        self.assertIn('question',prompt);self.assertIn('answer',prompt);self.assertNotIn('secret tool body',prompt)
+        self.assertIn('question',prompt);self.assertIn('answer',prompt);self.assertIn('secret tool body',prompt)
 
 class NativeConfigPublicationTest(unittest.TestCase):
     def test_runtime_settings_save_preserves_unexposed_native_budgets(self):
@@ -71,7 +71,7 @@ class NativeConfigPublicationTest(unittest.TestCase):
             path.write_text(json.dumps(value))
             app=FastAPI();app.include_router(ConfigRouter().createRouter())
             with patch('gateway.ConfigRouter.RUNTIME_PATH',path),TestClient(app) as client:
-                response=client.put('/config/runtime',json=RuntimeConfigPayload(max_tool_calls_per_run=7).model_dump())
+                response=client.put('/config/runtime',json={"max_tool_calls_per_run":7})
             self.assertEqual(response.status_code,200,response.text)
             saved=json.loads(path.read_text())
             self.assertEqual((saved['max_model_requests_per_run'],saved['max_total_tokens_per_run'],saved['max_concurrent_runs']),(9,3000,2))
@@ -83,11 +83,11 @@ class NativeConfigPublicationTest(unittest.TestCase):
         from gateway.ConfigRouter import ConfigRouter, RuntimeConfigPayload
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'runtime.json';path.write_text(json.dumps(RuntimeConfigPayload().model_dump()))
-            before=path.read_bytes();payload=RuntimeConfigPayload().model_dump();payload['keep_recent_turns']=0
+            before=path.read_bytes();payload=RuntimeConfigPayload().model_dump();payload['command_timeout_seconds']=3601
             app=FastAPI();app.include_router(ConfigRouter().createRouter())
             with patch('gateway.ConfigRouter.RUNTIME_PATH',path),TestClient(app) as client:
                 response=client.put('/config/runtime',json=payload)
-            self.assertEqual(response.status_code,400)
+            self.assertEqual(response.status_code,422)
             self.assertEqual(path.read_bytes(),before)
 
 class AuxiliaryNativeStreamTest(unittest.TestCase):

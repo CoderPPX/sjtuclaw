@@ -24,7 +24,7 @@ def riskHint(tool_name: str, arguments: dict[str, Any]) -> str:
         # Overwrite replaces an existing file's full content (unlike edit_file
         # which changes a region) - worth a heads-up.
         return "overwrites an existing file"
-    # create_file / edit_file / copy_attachment_to_workspace / new_shell /
+    # create_file / edit_file / copy_attachment_to_workspace /
     # select_skill: no notable risk hint (edit_file is a scoped change;
     # create_file only writes a new file).
     return ""

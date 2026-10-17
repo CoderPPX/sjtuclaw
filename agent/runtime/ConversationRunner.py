@@ -1,4 +1,9 @@
 from __future__ import annotations
+from agent.runtime.RuntimeCapability import RuntimeCapability
+from agent.providers.AuxiliaryUsage import auxiliaryUsage
+from dataclasses import asdict
+from agent.runtime.ToolResultPolicy import serialize
+from agent.shell.CommandExecutor import CommandExecutor
 
 import asyncio
 from contextlib import nullcontext
@@ -8,6 +13,7 @@ from typing import Any, Callable
 import uuid
 
 from pydantic_ai import (
+    capture_run_messages,
     Agent,
     AgentRunResultEvent,
     CancellationToken,
@@ -78,7 +84,7 @@ class PydanticConversationRunner:
         interaction_broker: InteractionBroker | None = None,
         repository: Any,
         workspace_manager: Any = None,
-        shell_manager: Any = None,
+        command_executor: CommandExecutor | None = None,
         attachment_service: Any = None,
         document_parser: Any = None,
         download_registry: Any = None,
@@ -107,7 +113,7 @@ class PydanticConversationRunner:
         self._interaction_broker = interaction_broker
         self._repository = repository
         self._workspace_manager = workspace_manager
-        self._shell_manager = shell_manager
+        self._command_executor = command_executor
         self._attachment_service = attachment_service
         self._document_parser = document_parser
         self._download_registry = download_registry
@@ -217,6 +223,8 @@ class PydanticConversationRunner:
                     {"message": user_message},
                 )
             prompt = user_message
+            auxiliary_calls: list[dict[str, Any]] = []
+            auxiliary_token = auxiliaryUsage.set(auxiliary_calls)
             catalog_token = None
             history = owner.history[owner.compacted_up_to:]
             final_result = None
@@ -251,7 +259,7 @@ class PydanticConversationRunner:
                     self._recordSkillUse(owner, skill_name, "explicit", user_message)
                 scaffold = await asyncio.to_thread(prepareScaffold)
                 instructions = self._instructions(owner, scaffold)
-                history = self._context_builder.boundToolResults(owner.history[owner.compacted_up_to:])
+                history = owner.history[owner.compacted_up_to:]
                 deps = PydanticRunDeps(
                     owner_id=owner_id,
                     owner_type=owner_type,
@@ -260,12 +268,9 @@ class PydanticConversationRunner:
                     interaction_broker=self._interaction_broker,
                     run_id=run_id,
                     event_sink=emit,
-                    tool_result_char_limit=(
-                        self._runtime_config.maxToolResultChars
-                        if self._runtime_config is not None else 8000
-                    ),
                     workspace_manager=self._workspace_manager,
-                    shell_manager=self._shell_manager,
+                    command_executor=self._command_executor,
+                    command_options=(self._command_executor.options(self._runtime_config.shell if self._runtime_config else None, self._runtime_config.commandTimeoutSeconds if self._runtime_config else 60) if self._command_executor and owner_type == "session" else None),
                     attachment_service=self._attachment_service,
                     document_parser=self._document_parser,
                     download_registry=self._download_registry,
@@ -339,26 +344,27 @@ class PydanticConversationRunner:
                         deferred=owner_type == "session",
                     )
                 if self._shuiyuan_client is not None:
-                    add_toolset(
-                        buildAsyncShuiyuanToolset(
-                            include_writes=(
-                                owner_type == "session"
-                                or allowed_tool_names is None
-                                or bool(allowed_tool_names & frozenset({
-                                    "like_shuiyuan_post",
-                                    "react_shuiyuan_post",
-                                    "create_shuiyuan_topic",
-                                    "reply_shuiyuan",
-                                }))
-                            ),
-                            include_images=(
-                                owner_type == "session"
-                                or allowed_tool_names is None
-                                or "extract_shuiyuan_images" in allowed_tool_names
-                            ),
+                    shuiyuan_toolset = buildAsyncShuiyuanToolset(
+                        include_writes=(
+                            owner_type == "session"
+                            or allowed_tool_names is None
+                            or bool(allowed_tool_names & frozenset({
+                                "like_shuiyuan_post",
+                                "react_shuiyuan_post",
+                                "reply_shuiyuan",
+                            }))
                         ),
-                        deferred=owner_type == "session",
+                        include_images=(
+                            owner_type == "session"
+                            or allowed_tool_names is None
+                            or "extract_shuiyuan_images" in allowed_tool_names
+                        ),
                     )
+                    # Keep these implementations available, but exclude them
+                    # before schema collection and deferred ToolSearch loading.
+                    for name in ("create_shuiyuan_topic", "check_shuiyuan_replies"):
+                        shuiyuan_toolset.tools.pop(name, None)
+                    add_toolset(shuiyuan_toolset, deferred=owner_type == "session")
                 for _sjtu_toolset in buildAsyncSjtuToolsets(
                     jcourse_client=self._jcourse_client,
                     jwxt_client=self._jwxt_client,
@@ -379,19 +385,19 @@ class PydanticConversationRunner:
                 if owner_type == "session":
                     for toolset in self._mcp_toolsets:
                         add_toolset(toolset, deferred=True)
-                if self._compaction_manager is not None:
-                    outcome = await asyncio.to_thread(self._compaction_manager.compactIfNeeded, owner, scaffold, tool_schemas)
-                    if outcome["failed"]:
-                        raise RuntimeError(f"Context compaction failed: {outcome['error']}")
-                    scaffold = await asyncio.to_thread(self._context_builder.build, owner, owner_type == "session")
-                    instructions = self._instructions(owner, scaffold)
-                    history = self._context_builder.boundToolResults(owner.history[owner.compacted_up_to:])
+                if deps.command_options and owner_type == "session":
+                    options = deps.command_options
+                    instructions += (f"\n当前命令 Shell：{options.shell.executable}（{options.shell.family} 语法）。"
+                        f"默认超时 {options.default_timeout} 秒。每次独立执行，workdir 基于 Session workspace；cd/export/激活不跨调用保留。"
+                        "仅前台非交互命令；未启用 OS sandbox。")
+                instructions += "\n工具结果统一包含 truncated/content；truncated=true 表示尾部省略，不能声称完整阅读。补读使用原业务工具。"
+                capability = RuntimeCapability(owner, self._compaction_manager, model_context.config if model_context else None, emit, self._repository)
                 final_result = None
                 deferred_history = None
                 usage = RunUsage()
                 usage_limits = self._usageLimits()
                 while True:
-                    with self._agent.parallel_tool_call_execution_mode("sequential"):
+                    with capture_run_messages() as captured_messages, self._agent.parallel_tool_call_execution_mode("sequential"):
                         async with self._agent.run_stream_events(
                             prompt if deferred_history is None else None,
                             message_history=(
@@ -402,6 +408,7 @@ class PydanticConversationRunner:
                             model=selected_model,
                             instructions=instructions if deferred_history is None else None,
                             deps=deps,
+                            capabilities=[capability],
                             toolsets=toolsets,
                             cancellation_token=token,
                             usage_limits=usage_limits,
@@ -443,7 +450,7 @@ class PydanticConversationRunner:
                                         emit(ToolResultEvent(
                                             tool_call_id=event.tool_call_id,
                                             tool_name=part.tool_name,
-                                            result=str(part.content),
+                                            result=serialize(part.content) if not isinstance(part.content, str) else part.content,
                                             is_error=part.outcome != "success",
                                         ))
                                         for image in imageRefsFromToolMetadata(
@@ -511,13 +518,15 @@ class PydanticConversationRunner:
                         if not allow_interactions:
                             approvals[request.tool_call_id] = False
                             continue
+                        metadata = final_result.output.metadata.get(request.tool_call_id, {}) if final_result.output.metadata else {}
+                        approval_arguments = metadata.get("arguments", request.args_as_dict())
                         interaction = await self._interaction_broker.create(
                             run_id,
                             "approval",
                             request.tool_call_id,
                             {
                                 "tool_name": request.tool_name,
-                                "arguments": request.args_as_dict(),
+                                "arguments": approval_arguments,
                             },
                             owner_type=owner_type, owner_id=owner_id,
                         )
@@ -532,7 +541,7 @@ class PydanticConversationRunner:
                         emit(ApprovalRequiredEvent(
                             approval_id=interaction.interaction_id,
                             tool_name=request.tool_name,
-                            arguments=request.args_as_dict(),
+                            arguments=approval_arguments,
                         ))
                         timeout = self._approvalTimeout()
                         try:
@@ -588,15 +597,15 @@ class PydanticConversationRunner:
                             approvals=approvals,
                         ),
                     )
-                self._persistHistory(owner, final_result.all_messages())
+                capability.capture(final_result.all_messages())
                 await self._save(owner_type, owner_id, owner, expected_version)
                 if self._repository is not None and expected_version is not None:
-                    await self._repository.finishRun(run_id, "completed")
+                    await self._repository.finishRun(run_id, "completed", usage={"main": asdict(usage), "auxiliary": auxiliary_calls})
                 emit(AssistantDoneEvent(text=str(final_result.output)))
                 emit(StatusEvent(status="Idle"))
                 return str(final_result.output)
             except RunCancelled as cancelled:
-                self._persistHistory(owner, cancelled.all_messages())
+                capability.capture(cancelled.all_messages())
                 await self._save(owner_type, owner_id, owner, expected_version)
                 if self._repository is not None and expected_version is not None:
                     await self._repository.finishRun(run_id, "cancelled")
@@ -604,14 +613,15 @@ class PydanticConversationRunner:
                 emit(StatusEvent(status="Idle"))
                 return "(aborted)"
             except asyncio.CancelledError:
-                cancelled_history = (
+                cancelled_history = captured_messages if "captured_messages" in locals() and captured_messages else (
                     deferred_history[0]
                     if isinstance(deferred_history, tuple)
                     else final_result.all_messages()
                     if final_result is not None
                     else history
                 )
-                self._persistHistory(owner, cancelled_history)
+                if "capability" in locals():
+                    capability.capture(cancelled_history)
                 await self._save(owner_type, owner_id, owner, expected_version)
                 if self._repository is not None and expected_version is not None:
                     await self._repository.finishRun(run_id, "cancelled")
@@ -624,9 +634,15 @@ class PydanticConversationRunner:
                 # card. Metadata distinguishes failures from ordinary text.
                 # Persistence failures must not mask the original error.
                 try:
-                    await self._persistFailedTurn(
-                        owner, prompt, str(error)
-                    )
+                    if "captured_messages" in locals() and captured_messages and "capability" in locals():
+                        capability.capture(captured_messages)
+                    from pydantic_ai.exceptions import UsageLimitExceeded
+                    limited = isinstance(error, UsageLimitExceeded)
+                    message = f"达到本轮上限：{error}。已保存进展，可发送‘继续’。" if limited else str(error)
+                    if "capability" in locals() and capability.messages:
+                        owner.history.append(ModelResponse(parts=[TextPart(content=message)], metadata={"error": True, **({"limit_reached": True} if limited else {})}))
+                    else:
+                        await self._persistFailedTurn(owner, prompt, message)
                     await self._save(owner_type, owner_id, owner, expected_version)
                 except Exception as persist_error:
                     print(
@@ -636,11 +652,17 @@ class PydanticConversationRunner:
                 if self._repository is not None and expected_version is not None:
                     await self._repository.finishRun(
                         run_id,
-                        "failed",
+                        "limited" if isinstance(error, UsageLimitExceeded) else "failed",
                         error=str(error),
+                        usage={"main": asdict(usage) if "usage" in locals() else {}, "auxiliary": auxiliary_calls},
                     )
+                if isinstance(error, UsageLimitExceeded):
+                    emit(AssistantDoneEvent(text=message))
+                    emit(StatusEvent(status="Idle"))
+                    return message
                 raise
             finally:
+                auxiliaryUsage.reset(auxiliary_token)
                 if catalog_token is not None:
                     self._catalog.reset(catalog_token)
                 if self._interaction_broker is not None:
@@ -721,7 +743,7 @@ class PydanticConversationRunner:
     def _instructions(owner: ConversationRecord, scaffold: list[Any]) -> str:
         history_ids = {id(message) for message in owner.history}
         return "\n\n".join(part.content for message in scaffold if id(message) not in history_ids
-                            for part in message.parts if isinstance(part, SystemPromptPart))
+                            for part in message.parts if isinstance(part, SystemPromptPart) and not part.content.startswith("[Summary] "))
 
     @staticmethod
     def _recordSkillUse(owner: ConversationRecord, skill_name: str, source: str, task: str, reason: str = "") -> None:
@@ -794,12 +816,6 @@ class PydanticConversationRunner:
                 ids.append(attachment.attachment_id)
                 pixels.append(BinaryContent(data=data, media_type=attachment.mime_type, identifier=attachment.attachment_id))
         return [TextContent(content=user_message, metadata={"attachment_ids": ids}), *pixels]
-
-    @staticmethod
-    def _persistHistory(owner: ConversationRecord, history: list[Any]) -> None:
-        # all_messages contains the active window plus this run; retain the
-        # archived prefix exactly, including native capability/provider parts.
-        owner.history = [*owner.history[:owner.compacted_up_to], *history]
 
     async def _persistFailedTurn(self, owner: ConversationRecord, prompt: Any, error_text: str) -> None:
         owner.history.extend([ModelRequest(parts=[UserPromptPart(content=prompt)]),

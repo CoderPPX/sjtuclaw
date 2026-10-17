@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from typing import Any, Iterator
+from dataclasses import asdict
+from agent.providers.AuxiliaryUsage import auxiliaryUsage
 
 from pydantic_ai import Agent, BinaryContent
 
@@ -23,9 +25,15 @@ class PydanticCatalogClient:
         context = self._catalog.currentContext()
         config = context.config
         settings: dict[str, Any] = {
-            "max_tokens": config.max_tokens,
+            "max_tokens": min(config.max_tokens, 4096),
+            "timeout": 90,
         }
         return buildPydanticModel(config, settings), settings
+
+    @property
+    def summaryInputBudget(self) -> int:
+        config = self._catalog.currentContext().config
+        return max(1, min(24000, config.context_size - min(config.max_tokens, 4096) - 2048))
 
     def chatStream(
         self,
@@ -41,6 +49,9 @@ class PydanticCatalogClient:
                 for text in result.stream_text(delta=True):
                     if text:
                         yield AuxiliaryStreamDelta(type="text", text=text)
+                collector = auxiliaryUsage.get()
+                if collector is not None:
+                    collector.append({"model": self._catalog.currentContext().config.model, **asdict(result.usage())})
                 stop = "max_tokens" if result.response.finish_reason == "length" else "end_turn"
                 yield AuxiliaryStreamDelta(type="done", stop_reason=stop)
         except Exception as error:

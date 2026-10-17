@@ -89,7 +89,7 @@ class RuntimeConfigShellTests(unittest.TestCase):
         self.assertEqual(rc.shell, "bash")
 
 
-class RuntimeToolResultCharsTest(unittest.TestCase):
+class RuntimeCommandTimeoutTest(unittest.TestCase):
     """max_tool_result_chars: per-tool-result char cap (default 8000, >= 256)."""
 
     def setUp(self) -> None:
@@ -108,19 +108,19 @@ class RuntimeToolResultCharsTest(unittest.TestCase):
         return {"context_compaction_threshold": 4000, "keep_recent_turns": 8}
 
     def test_default_when_absent(self) -> None:
-        self.assertEqual(self._load(self._base()).maxToolResultChars, 8000)
+        self.assertEqual(self._load(self._base()).commandTimeoutSeconds, 60)
 
     def test_custom_value_loads(self) -> None:
-        payload = self._base() | {"max_tool_result_chars": 1200}
-        self.assertEqual(self._load(payload).maxToolResultChars, 1200)
+        payload = self._base() | {"command_timeout_seconds": 1200}
+        self.assertEqual(self._load(payload).commandTimeoutSeconds, 1200)
 
     def test_below_minimum_raises(self) -> None:
         with self.assertRaises(RuntimeConfigError):
-            self._load(self._base() | {"max_tool_result_chars": 100})
+            self._load(self._base() | {"command_timeout_seconds": 3601})
 
     def test_non_integer_raises(self) -> None:
         with self.assertRaises(RuntimeConfigError):
-            self._load(self._base() | {"max_tool_result_chars": "big"})
+            self._load(self._base() | {"command_timeout_seconds": "big"})
 
 
 if __name__ == "__main__":

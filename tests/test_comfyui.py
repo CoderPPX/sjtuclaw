@@ -430,7 +430,6 @@ class ComfyUIToolsetTest(unittest.IsolatedAsyncioTestCase):
                 owner_id="chat-1", owner_type="chat", owner=None,
                 comfyui_client=client,
                 attachment_service=service,
-                tool_result_char_limit=limit,
             ),
             model=None, usage=None,
         )
@@ -567,9 +566,10 @@ class ComfyUIToolsetTest(unittest.IsolatedAsyncioTestCase):
         service = _FakeAttachmentService()
         result = await self._tool()(self._ctx(client, service, limit=256), prompt="x")
         assert isinstance(result, ToolReturn)
-        self.assertIn("truncated", result.return_value)
+        from agent.runtime.ToolResultPolicy import normalizeResult
+        self.assertFalse(normalizeResult(result).return_value["truncated"])
         # the suffix carries the dropped-char count, so allow a few extra chars
-        self.assertLess(len(result.return_value), 256 + 40)
+        self.assertGreater(len(result.return_value), 256)
 
     async def test_generation_failure_surfaces_as_tool_failure(self) -> None:
         client = self._mockClient(Path(self._tmp.name))

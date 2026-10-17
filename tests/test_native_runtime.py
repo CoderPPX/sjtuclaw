@@ -237,6 +237,104 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result,'done')
         self.assertEqual((self.root/'snapshot.txt').read_text(),'data')
 
+    async def test_unified_result_reaches_model_events_and_saved_history(self):
+        tools = FunctionToolset()
+        @tools.tool_plain
+        def evidence() -> dict:
+            return {"topic_id": 42, "content": "界" * 30000}
+        seen = []
+        async def stream(messages, info):
+            results = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+            if not results:
+                yield {0: DeltaToolCall(name="evidence", json_args="{}", tool_call_id="evidence-1")}
+            else:
+                seen.append(results[-1].content)
+                yield "done"
+        events=[]
+        await self.runner(extra_toolsets=[tools]).runStream('chat','chat','read',events.append, model=FunctionModel(stream_function=stream))
+        from agent.runtime.ToolResultPolicy import serialize
+        self.assertTrue(seen[0]['truncated'])
+        self.assertEqual(seen[0]['content']['topic_id'],42)
+        self.assertLessEqual(len(serialize(seen[0]['content'])),20000)
+        saved=await self.repo.get('chat','chat')
+        returned=[p for m in saved.history for p in m.parts if isinstance(p,ToolReturnPart)][0]
+        self.assertEqual(returned.content,seen[0])
+        event=next(e for e in events if type(e).__name__=='ToolResultEvent')
+        self.assertEqual(json.loads(event.result),seen[0])
+
+    async def test_loop_compaction_preserves_canonical_tool_evidence(self):
+        from agent.providers.ModelConfig import ModelConfig
+        config=ModelConfig(type='openai',base_url='http://invalid',api_key='',model='fake',context_size=4000,compaction_threshold=2500,max_tokens=100)
+        catalog=SimpleNamespace(resolve=lambda selection:SimpleNamespace(config=config),bind=lambda context:None,reset=lambda token:None)
+        summaries=[]
+        def summarize(old,messages):
+            summaries.extend(messages)
+            return 'Evidence summary; source topic 42; partial reading.'
+        manager=CompactionManager(SimpleNamespace(summarize=summarize),TokenEstimator(),SimpleNamespace(compactionTargetRatio=.8,keepRecentTurns=2))
+        tools=FunctionToolset()
+        @tools.tool_plain
+        def evidence() -> str:
+            return '界'*1800
+        calls=0
+        async def stream(messages,info):
+            nonlocal calls
+            if calls<5:
+                calls+=1
+                yield {0:DeltaToolCall(name='evidence',json_args='{}',tool_call_id=f'loop-{calls}')}
+            else:
+                yield 'done'
+        result=await self.runner(extra_toolsets=[tools],model_catalog=catalog,compaction_manager=manager).runStream('chat','chat','read',model=FunctionModel(stream_function=stream))
+        self.assertEqual(result,'done')
+        saved=await self.repo.get('chat','chat')
+        returns=[p for m in saved.history for p in m.parts if isinstance(p,ToolReturnPart)]
+        self.assertEqual(len(returns),5)
+        self.assertTrue(saved.compacted_up_to>0)
+        self.assertTrue(any(isinstance(p,ToolReturnPart) for m in summaries for p in m.parts))
+
+    async def test_request_limit_preserves_tool_progress_for_continue(self):
+        tools=FunctionToolset()
+        @tools.tool_plain
+        def evidence() -> str:
+            return 'confirmed source 42/7'
+        runtime=SimpleNamespace(agentRunTimeoutSeconds=0,maxModelRequestsPerRun=1,maxToolCallsPerRun=64,maxTotalTokensPerRun=0)
+        result=await self.runner(extra_toolsets=[tools],runtime_config=runtime).runStream('chat','chat','read',model=modelCalling('evidence',{}))
+        self.assertIn('达到本轮上限',result)
+        saved=await self.repo.get('chat','chat')
+        self.assertTrue(any(isinstance(p,ToolReturnPart) and '42/7' in str(p.content) for m in saved.history for p in m.parts))
+        self.assertEqual(await self.runner().runStream('chat','chat','继续',model=TestModel(call_tools=[],custom_output_text='continued')),'continued')
+
+    async def test_command_needs_no_shell_initialization_and_full_allows_external_workdir(self):
+        from agent.shell.CommandExecutor import CommandExecutor
+        manager=WorkspaceManager()
+        self.session.approval_mode='full'
+        await self.repo.update(self.session,0)
+        with tempfile.TemporaryDirectory() as external:
+            runner=self.runner(workspace_manager=manager,command_executor=CommandExecutor(),permission_policy=PermissionPolicy())
+            result=await runner.runStream('session','session','run',model=modelCalling('run_command',{'command':'printf completed','workdir':external,'timeout':3}))
+            self.assertEqual(result,'done')
+            record=await self.repo.get('session','session')
+            returned=next(p for m in record.history for p in m.parts if isinstance(p,ToolReturnPart))
+            self.assertEqual(returned.content['content']['workdir'],external)
+            self.assertEqual(returned.content['content']['stdout'],'completed')
+            self.assertNotIn('new_shell',buildAsyncWorkspaceToolset().tools)
+
+    async def test_file_external_paths_depend_on_current_mode(self):
+        with tempfile.TemporaryDirectory() as external:
+            file=Path(external)/'source.txt';file.write_text('outside source')
+            manager=WorkspaceManager()
+            self.session.approval_mode='full';await self.repo.update(self.session,0)
+            await self.runner(workspace_manager=manager).runStream('session','session','read',model=modelCalling('read_file',{'path':str(file)}))
+            saved=await self.repo.get('session','session')
+            returned=next(p for m in saved.history for p in m.parts if isinstance(p,ToolReturnPart))
+            self.assertIn('outside source',str(returned.content))
+            self.session=ConversationRecord(owner_type='session',owner_id='limited',title='limited',workspace_path=str(self.root))
+            await self.repo.create(self.session)
+            await self.runner(workspace_manager=manager).runStream('session','limited','read',model=modelCalling('read_file',{'path':str(file)}))
+            saved=await self.repo.get('session','limited')
+            returned=next(p for m in saved.history for p in m.parts if isinstance(p,ToolReturnPart))
+            self.assertEqual(returned.outcome,'failed')
+            self.assertIn('escapes workspace',str(returned.content))
+
 
 class NativeHistoryAndMigrationTest(unittest.TestCase):
     def test_user_turns_include_tool_batches_and_skip_binary_relays(self):

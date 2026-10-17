@@ -201,8 +201,8 @@ class ShuiyuanClientTest(unittest.TestCase):
         )
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
         result = client.likePost(9671613)
-        self.assertTrue(result["liked"])
-        self.assertTrue(result["changed"])
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(result["status"], "succeeded")
         self.assertIn("/posts/9671613.json", mock_get.call_args[0][0])
         self.assertIn("/post_actions.json", mock_post.call_args[0][0])
         self.assertEqual(
@@ -221,10 +221,8 @@ class ShuiyuanClientTest(unittest.TestCase):
         )
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
         result = client.likePost(9671613)
-        self.assertTrue(result["liked"])
-        self.assertFalse(result["changed"])
-        self.assertEqual(result["like_count"], 8)
-        self.assertEqual(result["message"], "Post was already liked")
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(result["status"], "succeeded")
         mock_post.assert_not_called()
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
@@ -252,7 +250,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
         result = client.reactToPost(9671613, ":heart:")
         self.assertEqual(result["reaction"], "heart")
-        self.assertTrue(result["changed"])
+        self.assertEqual(result["status"], "succeeded")
         self.assertIn("/retorts/9671613.json", mock_put.call_args[0][0])
         self.assertEqual(mock_put.call_args.kwargs["data"], {"retort": "heart"})
 
@@ -281,7 +279,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         )
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
         result = client.reactToPost(9671613, "heart")
-        self.assertFalse(result["changed"])
+        self.assertEqual(result["status"], "succeeded")
         self.assertEqual(result["reaction"], "heart")
         mock_put.assert_not_called()
 
@@ -297,9 +295,8 @@ class ShuiyuanClientTest(unittest.TestCase):
             200, {"id": 9671613, "my_retorts": [{"emoji": "x_ray"}]}
         )
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
-        result = client.reactToPost(9671613, "xray")
-        self.assertFalse(result["changed"])
-        self.assertEqual(result["message"], "Post already has this reaction")
+        with self.assertRaisesRegex(ShuiyuanApiError, "could not be confirmed"):
+            client.reactToPost(9671613, "xray")
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.put")
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
@@ -338,35 +335,24 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertEqual(params.get("page"), 5)
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
-    def test_read_visible_floor(self, mock_get) -> None:
-        mock_get.side_effect = [
-            self._mockResp(200, {"post_stream": {"stream": [101, 202, 303]}}),
-            self._mockResp(200, {"post_stream": {"posts": [{"id": 202}]}}),
-        ]
-        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
-        result = client.readVisibleFloor(42, 2)
-        self.assertEqual(result["post_stream"]["posts"][0]["id"], 202)
-        params = mock_get.call_args_list[1].kwargs["params"]
-        self.assertEqual(params, [("post_ids[]", "202")])
+    def test_resolve_exact_number_with_gaps(self, mock_get) -> None:
+        mock_get.return_value = self._mockResp(200, {"post_stream":{"posts":[{"id":202,"post_number":7},{"id":303,"post_number":9}]}})
+        client=ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        self.assertEqual(client.resolvePost(42,7)["id"],202)
+        self.assertEqual(mock_get.call_args.kwargs["params"]["include_raw"],"true")
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
-    def test_read_visible_floor_out_of_range(self, mock_get) -> None:
-        mock_get.return_value = self._mockResp(
-            200, {"post_stream": {"stream": [101, 202]}}
-        )
-        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
-        with self.assertRaisesRegex(ShuiyuanApiError, "2 visible posts"):
-            client.readVisibleFloor(42, 3)
+    def test_resolve_missing_number_does_not_use_visible_position(self, mock_get) -> None:
+        mock_get.return_value = self._mockResp(200, {"post_stream":{"posts":[{"id":202,"post_number":7}]}})
+        client=ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        with self.assertRaisesRegex(ShuiyuanApiError,"not returned"):
+            client.resolvePost(42,1)
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
-    def test_read_visible_floor_rejects_missing_post(self, mock_get) -> None:
-        mock_get.side_effect = [
-            self._mockResp(200, {"post_stream": {"stream": [101]}}),
-            self._mockResp(200, {"post_stream": {"posts": []}}),
-        ]
-        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
-        with self.assertRaisesRegex(ShuiyuanApiError, "did not return"):
-            client.readVisibleFloor(42, 1)
+    def test_resolve_rejects_missing_post(self, mock_get) -> None:
+        mock_get.return_value = self._mockResp(200, {"post_stream":{"posts":[]}})
+        with self.assertRaisesRegex(ShuiyuanApiError,"not returned"):
+            ShuiyuanClient(ShuiyuanConfig(api_key="k")).resolvePost(42,1)
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_401_raises(self, mock_get) -> None:
@@ -421,18 +407,10 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertEqual(sent["topic_id"], 50)
         self.assertEqual(sent["reply_to_post_number"], 905)  # threaded under post 905
 
-    def test_reply_target_cache(self) -> None:
-        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
-        self.assertEqual(client.replyTarget(464811), 0)  # unknown topic -> 0
-        client.setReplyTarget(464811, 612)
-        self.assertEqual(client.replyTarget(464811), 612)
-        # re-reading the same topic overwrites the focus post
-        client.setReplyTarget(464811, 700)
-        self.assertEqual(client.replyTarget(464811), 700)
-        # invalid ids are ignored
-        client.setReplyTarget(0, 5)
-        client.setReplyTarget(464811, 0)
-        self.assertEqual(client.replyTarget(464811), 700)
+    def test_client_has_no_implicit_reply_target(self) -> None:
+        client=ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        self.assertFalse(hasattr(client,"_reply_targets"))
+        self.assertFalse(hasattr(client,"setReplyTarget"))
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.post")
     def test_post_401_raises(self, mock_post) -> None:
@@ -665,7 +643,6 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
                 owner_id="chat-1", owner_type="chat", owner=None,
                 shuiyuan_client=client,
                 attachment_service=service,
-                tool_result_char_limit=limit,
             ),
             model=None, usage=None,
         )
@@ -673,6 +650,7 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def _client() -> mock.Mock:
         client = mock.Mock(spec=ShuiyuanClient)
+        client.postUrl.side_effect = lambda tid,n: f"https://shuiyuan.sjtu.edu.cn/t/topic/{tid}/{n}"
         client.avatarSize = 240
         client.avatarUrl.side_effect = (
             lambda template, size: f"https://shuiyuan.sjtu.edu.cn{template}".replace("{size}", str(size))
@@ -685,11 +663,13 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_search_truncated_to_configured_limit(self) -> None:
         client = self._client()
-        client.search.return_value = {"topics": [{"title": "x" * 3000}]}
+        client.search.return_value = {"topics": [{"id":1,"title": "x" * 30000}], "posts":[{"topic_id":1,"post_number":1}]}
         tool = buildAsyncShuiyuanToolset(include_writes=False, include_images=False).tools["search_shuiyuan"].function
         result = await tool(self._ctx(client, limit=500), query="t")
-        self.assertIn("truncated", result)
-        self.assertLessEqual(len(result), 500 + len("\n...[truncated, 99999 chars]"))
+        from agent.runtime.ToolResultPolicy import normalizeResult, serialize
+        bounded = normalizeResult(result)
+        self.assertTrue(bounded["truncated"])
+        self.assertLessEqual(len(serialize(bounded["content"])), 20000)
 
     async def test_default_limit_keeps_small_result(self) -> None:
         client = self._client()
@@ -719,13 +699,13 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
         tool = buildAsyncShuiyuanToolset(include_writes=False).tools["get_shuiyuan_user_avatar"].function
         result = await tool(
             self._ctx(client, service=ShuiyuanAvatarTest._attachments()),
-            username="jet", template="/user_avatar/x/{size}/a.png",
+            username="jet",
         )
         self.assertIsInstance(result, ToolReturn)
         payload = json.loads(result.return_value)
         self.assertEqual(payload["avatar"]["size"], 240)
         self.assertEqual(payload["avatar"]["url"], "https://shuiyuan.sjtu.edu.cn/user_avatar/x/240/a.png")
-        client.getUser.assert_not_called()
+        client.getUser.assert_called_once_with("jet")
 
     @staticmethod
     def _reply_service(*attachments: Attachment) -> mock.Mock:
@@ -741,7 +721,7 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_reply_with_images_uploads_and_embeds_markdown(self) -> None:
         client = self._client()
-        client.replyTarget.return_value = 3
+        client.resolvePost.return_value = {"id": 33, "post_number": 3}
         client.reply.return_value = {"id": 901, "topic_id": 5}
         client.uploadImage.side_effect = [
             {"short_url": "upload://a.png"}, {"short_url": "upload://b.png"},
@@ -754,7 +734,7 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
         )
         ctx = self._ctx(client, service=service)
         result = await self._reply_tool()(
-            ctx, topic_id=5, raw="Look:", attachment_ids=["att-1", "att-2"],
+            ctx, topic_id=5, post_number=3, content="Look:", attachment_ids=["att-1", "att-2"],
         )
         payload = json.loads(result)
         self.assertEqual(payload["images"], 2)
@@ -768,9 +748,9 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_reply_without_images_unchanged(self) -> None:
         client = self._client()
-        client.replyTarget.return_value = 0
+        client.resolvePost.return_value = {"id": 11, "post_number": 1}
         client.reply.return_value = {"id": 902, "topic_id": 5}
-        result = await self._reply_tool()(self._ctx(client), topic_id=5, raw="hi")
+        result = await self._reply_tool()(self._ctx(client), topic_id=5, content="hi")
         payload = json.loads(result)
         self.assertEqual(payload["images"], 0)
         client.uploadImage.assert_not_called()
@@ -785,7 +765,7 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(ToolFailed):
             await self._reply_tool()(
-                self._ctx(client, service=service), topic_id=5, raw="x",
+                self._ctx(client, service=service), topic_id=5, content="x",
                 attachment_ids=["doc"],
             )
         client.uploadImage.assert_not_called()
@@ -796,7 +776,7 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
         service = self._reply_service()
         with self.assertRaises(ToolFailed):
             await self._reply_tool()(
-                self._ctx(client, service=service), topic_id=5, raw="x",
+                self._ctx(client, service=service), topic_id=5, content="x",
                 attachment_ids=["nope"],
             )
         client.reply.assert_not_called()
@@ -805,7 +785,7 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
         client = self._client()
         with self.assertRaises(ToolFailed):
             await self._reply_tool()(
-                self._ctx(client, service=mock.Mock()), topic_id=5, raw="x",
+                self._ctx(client, service=mock.Mock()), topic_id=5, content="x",
                 attachment_ids=["a", "b", "c", "d", "e"],
             )
         client.reply.assert_not_called()
@@ -840,7 +820,6 @@ class ShuiyuanTopicUrlTest(unittest.IsolatedAsyncioTestCase):
             deps=PydanticRunDeps(
                 owner_id="chat-1", owner_type="chat", owner=None,
                 shuiyuan_client=client,
-                tool_result_char_limit=limit,
             ),
             model=None, usage=None,
         )
@@ -882,7 +861,7 @@ class ShuiyuanTopicUrlTest(unittest.IsolatedAsyncioTestCase):
         )
         client.readTopic.assert_called_once_with(467752, post_number=1695, page=0)
         self.assertIn("1695", result)
-        client.setReplyTarget.assert_called_once_with(467752, 1695)
+        self.assertFalse(hasattr(client, "setReplyTarget"))
 
     async def test_url_without_tail_reads_whole_topic(self) -> None:
         client = self._client()

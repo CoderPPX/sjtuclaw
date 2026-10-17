@@ -1,4 +1,4 @@
-# 当前核心架构（2026-10-14）
+# 当前核心架构（2026-10-17）
 
 支持 PC 浏览器与 Qt WebGUI。CLI 已移除；pet/feishu 源码保留，不提供新版接口兼容性保证，不检查它们的运行兼容性。移动端不属于验收范围。
 
@@ -14,7 +14,11 @@ Scheduler 与手动压缩使用同一 runner/owner/workspace 互斥边界。调�
 
 ## 上下文、模型和并发
 
-ContextBuilder 生成原生 scaffold/未压缩 history 视图。工具结果预算只修改请求副本；摘要只推进完整用户 turn 的游标，完整历史保留。自动压缩与手动压缩复用 CompactionManager。
+ContextBuilder 生成原生 scaffold。RuntimeCapability 在每次 provider 请求前计算当前模型的输入预算，并只修改 provider 请求视图；图运行状态与 repository 保留原始 native messages。压缩以完整 turn 或已完成的工具组推进游标，保留近期调用/返回配对；已归档的工具加载协议在请求视图中重放。请求副本复用 PydanticAI 的原生历史清理（修复中断调用）与 model.prepare_messages；为该内部 helper 将实际已验证版本固定为 2.32.1，升级需回归协议测试。capture_run_messages 在失败、取消和限额退出时保留进展。自动与手动压缩复用 CompactionManager。
+
+模型配置含 context_size（默认/上限 1,000,000）与 compaction_threshold（默认 900,000，小窗口缺省按 90%）。支持十进制 K/M；max_tokens 是独立输出预留。有效输入预算还预留内部安全余量。辅助摘要按 run 绑定的 catalog snapshot 执行，独立 90 秒请求超时及最多 16 段，usage 在 runs.usage_json 的 auxiliary 中记录，尚不合并进主 RunUsage 的硬 token cap。
+
+ToolResultPolicy 对业务结果统一交付 `{truncated, content}`；文本最多 20,000 Unicode 字符，JSON payload 采用合法结构前缀裁剪，超限截尾。BinaryContent 和工具加载协议保留原生格式；不再按历史工具数量二次截断，不新增通用结果读取工具。SSE/history 卡片使用同一 JSON 结果，旧历史继续可读。
 
 每次运行绑定一次 model catalog context；后续工具、视觉判断和辅助请求使用该请求快照。tools/vision 声明分别控制能力暴露和图片输入。原生 RunUsage 跨 deferred 续跑累积，避免审批后重置预算。
 
@@ -27,6 +31,20 @@ ContextBuilder 生成原生 scaffold/未压缩 history 视图。工具结果预�
 `InteractionBroker` 的 pending 项绑定 owner_type、owner_id、run_id、tool_call_id；Gateway 只回答相应类型、仍在 pending 的项目。问题答案校验 options/allow_chat，重复提交不再次执行。repository 记录问题、审批、决议和运行终态；run 结束清理未完成 interaction，不再使用 JSON polling/input() transport。
 
 旧 Tool、ToolRegistry、ToolExecutor、同步 provider adapters 与重复 ShellManager 已删除。原子能力由 async native toolsets 提供，集成客户端保留；Skill script 执行独立经过 shell 授权。
+
+## 命令与路径
+
+CommandExecutor 统一 Shell/Skill argv 的异步进程监督，无 ShellManager、new_shell 或 cwd/env 状态文件。run_command(command, workdir=".", timeout=None) 每次独立执行；cd/export/venv 激活只在本次调用有效。相对目录固定基于 Session workspace；绝对路径按模式检查。命令默认 60 秒，严格 1..3600 秒，stdout/stderr 共用有界前缀预算；超时保留部分输出。
+
+普通文件工具与命令 workdir 的真实路径在非 Full 模式内限定 workspace；Full 允许外部路径，仍受 OS 权限约束。Skill 内部资源始终限定 Skill 目录。审批显示实际目录、Shell、超时，执行前刷新 owner 权限模式。未启用 OS sandbox，cwd 参数限制不约束任意命令的文件/网络访问。
+
+POSIX 使用独立进程组 TERM/grace/KILL，Windows 使用 kill-on-close Job Object。Windows/macOS 未在本机实测；Windows 创建进程到加入 Job 之间存在短窗口，主动脱离进程组的 daemon 不在无 sandbox 的清理保证内。不同 Session 访问同一外部目录不增加路径锁。真实 data/shells 保留，运行期不读取或恢复。
+
+## 水源工具
+
+模型使用 topic_id+post_number（URL 尾号，允许编号空洞）；post_id 仅内部使用，visible_floor 删除。精读批量最多 20 个 post_numbers，去重保序并返回 missing_post_numbers；正文名 content，源正文缺失时明确 HTML fallback。username/name 始终存在。回复默认 post_number=1，显式不存在的目标报错；无隐式 read→reply target。骰子、附件追加与签名保留。
+
+点赞/表情确保添加，已存在与新增统一 succeeded；本进程串行，toggle 超时先核实，不盲目重发。不承诺与网页并发操作的分布式原子性。create_shuiyuan_topic/check_shuiyuan_replies 保留实现，Chat/Session/Scheduler 均不加载。
 
 ## 保留数据的迁移
 
@@ -42,10 +60,8 @@ PC 浏览器验证使用本机 Chromium、模拟模型与临时 localhost fixtur
 
 历史 Step 设计文档继续保留为演进记录，不能作为当前内部 API 的使用指南。
 
-## 本次验收结果
+## 本次验收范围
 
-支持范围内的 backend suite：565 passed，另有 10 个 subtest passed；包含完整 bootstrap 与 native settings 保存验证。现有前端 JS 测试、生成 bundle 一致性检查、Python compileall 和 git diff --check 均通过。PC Chromium 在 1024/1440/1920 宽度完成 Chat/Session、刷新、重命名、权限、任务、provider/runtime 设置保存流程，没有 pageerror。
+后端测试使用临时配置/数据库、模拟模型与 HTTP fixture，新增覆盖统一结果限制、每模型上下文、循环内压缩、限额进展保存、精确楼号、幂等反应、Shell 独立环境和进程清理。PC Chrome fixture 验证 1024/1440/1920 的模型/Runtime 保存及 Runtime 加载失败与 Retry，没有 pageerror。真实论坛 include_raw/Retort 部署行为与 Windows/macOS 进程生命周期仍需相应环境验证，不使用真实账户进行写操作。
 
-静态导入检查覆盖 185 个活跃 Python 源文件：没有引用已移除的 45 个生产模块。pet/feishu 源码未改动，兼容性未适配/检查；移动端未测试。测试删除/迁移的依据是已移除的执行实现，当前断言在 native suites、保留的客户端/协议/配置套件中验证，而不是跳过失败测试。
-
-旧 max_tool_calls_per_turn 退出配置与 UI；当前显示 max_tool_calls_per_run。未显示的高级预算参数在设置保存时保留，配置错误在写入前拒绝。模型/预算按 run 快照使用，新的设置在后续 run 生效。
+Runtime 页面只保留常用执行次数与命令默认超时；高级提供请求次数、运行超时及 Shell。加载失败不可保存，保存采用服务器规范返回。旧上下文/截断字段退役，真实文件仅在用户正常保存配置时规范化。max_concurrent_runs 仍须重启生效。

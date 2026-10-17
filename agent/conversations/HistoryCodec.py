@@ -49,7 +49,7 @@ def historyToMessages(history: list[ModelMessage]) -> list[dict[str, Any]]:
                 output.append({"type": "tool_call", "role": "assistant", "content": "", "tool_name": part.tool_name,
                     "tool_call_id": part.tool_call_id, "arguments": part.args_as_dict()})
             elif isinstance(part, (ToolReturnPart, RetryPromptPart)):
-                value = part.content if isinstance(part.content, str) else json.dumps(part.content, ensure_ascii=False, default=str)
+                value = part.content if isinstance(part.content, str) else json.dumps(part.content, ensure_ascii=False, separators=(",", ":"), default=str)
                 output.append({"type": "tool_result", "role": "tool", "content": value, "result": value,
                     "tool_name": part.tool_name or "", "tool_call_id": part.tool_call_id,
                     "is_error": isinstance(part, RetryPromptPart) or part.outcome != "success"})

@@ -2,7 +2,7 @@ import json
 from typing import Any
 
 from pydantic_ai import ModelMessagesTypeAdapter
-from pydantic_ai.messages import ModelMessage, BinaryContent, UserPromptPart
+from pydantic_ai.messages import ModelMessage, BinaryContent, ImageUrl, UserPromptPart
 
 
 class TokenEstimator:
@@ -26,7 +26,7 @@ class TokenEstimator:
                 return [bounded(item) for item in value]
             return value
         units = self._charWeight(self._json(bounded(payload))) + 16 * len(messages)
-        units += 4096 * sum(isinstance(item, BinaryContent) for msg in messages for part in msg.parts if isinstance(part, UserPromptPart) and not isinstance(part.content, str) for item in part.content)
+        units += 4096 * sum(isinstance(item, (BinaryContent, ImageUrl)) for msg in messages for part in msg.parts if isinstance(part, UserPromptPart) and not isinstance(part.content, str) for item in part.content)
         if tool_definitions:
             units += self._charWeight(self._json(tool_definitions))
         return max(1, (units+3)//4)

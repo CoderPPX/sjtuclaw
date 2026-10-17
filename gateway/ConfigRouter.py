@@ -15,6 +15,7 @@ homework-safety boundaries.
 from __future__ import annotations
 
 import json
+import asyncio
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,7 +26,7 @@ from agent.context.RuntimeConfig import RuntimeConfig, RuntimeConfigError
 from agent.persistence import atomicWriteJson, atomicWriteText
 from agent.providers.ModelCatalog import ModelCatalog, ModelCatalogError
 from agent.providers.ModelConfig import ModelReference, ProviderConfig
-from agent.shell import DiscoveredShell, discoverShells
+from agent.shell import DiscoveredShell, discoverShells, defaultShell
 from app.webgui.UiConfig import UiConfigConflict, UiConfigError, loadUiConfig, saveUiPreferences
 
 CONFIG_DIR = Path("config")
@@ -41,12 +42,13 @@ class ModelsConfig(BaseModel):
 
 
 class RuntimeConfigPayload(BaseModel):
-    context_compaction_threshold: int = 4000
-    keep_recent_turns: int = 8
-    compaction_target_ratio: float = 0.8
-    max_tool_result_context_tokens: int = 8192
-    max_tool_result_chars: int = 8000
     max_tool_calls_per_run: int = Field(default=64, ge=1, strict=True)
+    command_timeout_seconds: int = Field(default=60, ge=1, le=3600, strict=True)
+    max_model_requests_per_run: int = Field(default=64, ge=1, strict=True)
+    agent_run_timeout_seconds: int = Field(default=3600, ge=1, strict=True)
+    max_total_tokens_per_run: int = Field(default=0, ge=0, strict=True)
+    max_concurrent_runs: int = Field(default=16, ge=1, strict=True)
+    model_request_timeout_seconds: int = Field(default=600, ge=1, strict=True)
     shell: str | None = None
 
 
@@ -55,6 +57,7 @@ class ShellOption(BaseModel):
     path: str
     family: str
     version: str = ""
+    is_default: bool = False
 
 
 class PersonalizeConfig(BaseModel):
@@ -77,6 +80,7 @@ class ConfigRouter:
     def __init__(self, context_builder: Any = None, runtime_config: Any = None,
                  model_reloader: Any = None, shell_reloader: Any = None,
                  model_catalog: ModelCatalog | None = None) -> None:
+        self._write_lock = asyncio.Lock()
         self._context_builder = context_builder
         self._runtime_config = runtime_config
         self._model_reloader = model_reloader
@@ -120,29 +124,38 @@ class ConfigRouter:
 
         @router.get("/runtime", response_model=RuntimeConfigPayload)
         async def getRuntime() -> RuntimeConfigPayload:
-            return RuntimeConfigPayload(**self._readJson(RUNTIME_PATH, {}))
+            try:
+                data = json.loads(RUNTIME_PATH.read_text(encoding="utf-8"))
+                RuntimeConfig.validate(data)
+                return RuntimeConfigPayload(**data)
+            except (OSError, ValueError, RuntimeConfigError) as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
 
         @router.put("/runtime", response_model=RuntimeConfigPayload)
         async def putRuntime(cfg: RuntimeConfigPayload) -> RuntimeConfigPayload:
-            previous = self._readJson(RUNTIME_PATH, {})
-            merged = {**previous, **cfg.model_dump()}
-            merged.pop("max_tool_calls_per_turn", None)
-            try:
-                RuntimeConfig.validate(merged)
-            except RuntimeConfigError as error:
-                raise HTTPException(status_code=400, detail=str(error)) from error
-            self._writeJson(RUNTIME_PATH, merged)
-            if self._runtime_config is not None:
-                self._runtime_config.reload()
-            if self._shell_reloader is not None and previous.get("shell") != cfg.shell:
-                self._shell_reloader()
-            return cfg
+            async with self._write_lock:
+                # Only publish after the entire candidate is validated and saved.
+                previous = self._readJson(RUNTIME_PATH, {})
+                retired = {"context_compaction_threshold", "keep_recent_turns", "compaction_target_ratio", "max_tool_result_context_tokens", "max_tool_result_chars", "max_tool_calls_per_turn"}
+                data = {key: value for key, value in previous.items() if key not in retired}
+                data.update(cfg.model_dump(exclude_unset=True))
+                cfg = RuntimeConfigPayload(**data)
+                data = cfg.model_dump()
+                try:
+                    candidate = object.__new__(RuntimeConfig)
+                    candidate._apply(data)
+                    self._writeJson(RUNTIME_PATH, data)
+                    if self._runtime_config is not None:
+                        self._runtime_config.__dict__.update(candidate.__dict__)
+                except (OSError, RuntimeConfigError) as error:
+                    raise HTTPException(status_code=400, detail=str(error)) from error
+                return cfg
 
         @router.get("/shells", response_model=list[ShellOption])
         async def getShells() -> list[ShellOption]:
             """Shells discoverable on this host (for the settings UI selector)."""
             return [ShellOption(name=s.name, path=s.path, family=s.family,
-                                version=s.version) for s in discoverShells()]
+                                version=s.version, is_default=s.path == defaultShell().path) for s in discoverShells()]
 
         @router.get("/personalize", response_model=PersonalizeConfig)
         async def getPersonalize() -> PersonalizeConfig:

@@ -1,10 +1,8 @@
 from __future__ import annotations
-from copy import copy
 from pathlib import Path
 from typing import Any
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, ToolReturnPart
 from agent.context.RuntimeConfig import RuntimeConfig
-from agent.context.TokenEstimator import TokenEstimator
 from agent.memory.MemoryStore import MemoryStore
 from agent.documents.DocumentConfig import ImageConfig
 from agent.attachments.ImageValidator import validateImage
@@ -28,7 +26,6 @@ class ContextBuilder:
         self._skill_registry = None
         self._attachment_service = None
         self._image_config = ImageConfig()
-        self._token_estimator = TokenEstimator()
 
     def _loadFile(self, path: Path, name: str) -> str:
         try:
@@ -96,22 +93,3 @@ class ContextBuilder:
             blocks.append(f"[Summary] {owner.summary}")
         scaffold = [ModelRequest(parts=[SystemPromptPart(content=block)]) for block in blocks if block]
         return [*scaffold, *owner.history[owner.compacted_up_to:]]
-
-    def boundToolResults(self, messages: list[ModelMessage]) -> list[ModelMessage]:
-        count = sum(isinstance(part, ToolReturnPart) for message in messages for part in message.parts)
-        if not count:
-            return messages
-        per_result = max(16, self._runtime_config.maxToolResultContextTokens // count)
-        output = []
-        for message in messages:
-            clone = copy(message)
-            clone.parts = list(message.parts)
-            for index, part in enumerate(clone.parts):
-                if isinstance(part, ToolReturnPart):
-                    value = part.content if isinstance(part.content, str) else self._token_estimator._json(part.content)
-                    bounded = self._token_estimator.truncateText(value, per_result)
-                    if bounded != value:
-                        clone.parts[index] = copy(part)
-                        clone.parts[index].content = bounded
-            output.append(clone)
-        return output
