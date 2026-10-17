@@ -7,7 +7,7 @@ disguised as image blocks. Returns nothing on success; raises on violation.
 
 from __future__ import annotations
 
-from agent.documents.DocumentConfig import ImageConfig
+from agent.attachments.ImageConfig import ImageConfig
 
 
 class ImageValidationError(Exception):

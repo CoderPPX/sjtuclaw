@@ -779,15 +779,8 @@ button:active:not(:disabled) {
   color: var(--accent);
   background: var(--accent-soft);
 }
-
-/* Tool activity, Codex-style: plain text rows with no widget frame.  The
- * <details> element keeps click-to-expand; CSS only strips the box, and the
- * summary row reads as one quiet line of text. */
 .tool-chain,
 .tool-disclosure,
-.tool-chip,
-.observation,
-.cmd-result,
 .error-card {
   max-width: 100%;
   border: 0;
@@ -848,10 +841,6 @@ button:active:not(:disabled) {
   background: transparent;
 }
 
-.tool-disclosure-size {
-  padding: 0;
-  background: transparent;
-}
 
 .tool-chain-core {
   margin: 0;
@@ -889,22 +878,16 @@ button:active:not(:disabled) {
   overflow: auto;
   overflow-wrap: anywhere;
 }
-
 .tool-disclosure-name,
 .tool-disclosure-preview,
-.tool-chip,
 .tool-chip .tool-name,
-.tool-args,
-.observation,
-.cmd-result {
+.tool-args {
   min-width: 0;
   font-size: 13px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-
 .tool-disclosure-kind,
-.tool-disclosure-size,
 .tool-tag,
 .observation-label {
   font-size: 12px;
@@ -1850,21 +1833,6 @@ button:active:not(:disabled) {
   box-shadow: none;
 }
 
-.preview-panel {
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-lg);
-  background: var(--canvas);
-  box-shadow: var(--shadow-float);
-  animation: none;
-}
-
-.preview-head {
-  min-height: 58px;
-  padding: 8px 10px 8px 16px;
-  border-bottom: 1px solid var(--hairline);
-  background: var(--canvas);
-}
-
 .preview-eyebrow {
   color: var(--text-faint);
   font-family: var(--font-ui);
@@ -1872,12 +1840,6 @@ button:active:not(:disabled) {
   letter-spacing: .04em;
 }
 
-.preview-file-select {
-  color: var(--text);
-  background: transparent;
-}
-
-.preview-action,
 .preview-page-button {
   display: grid;
   place-items: center;
@@ -1896,28 +1858,6 @@ button:active:not(:disabled) {
   background: var(--surface-soft);
 }
 
-.preview-tabs {
-  border-bottom: 1px solid var(--hairline);
-  background: var(--canvas);
-}
-
-.preview-tabs button {
-  border-radius: var(--radius-xs);
-}
-
-.preview-tabs button.active {
-  color: var(--text);
-  background: var(--surface-soft);
-}
-
-.preview-body {
-  background: var(--canvas-alt);
-}
-
-.parsed-preview {
-  text-align: left;
-}
-
 .preview-error,
 .preview-loading {
   padding: 20px;
@@ -1928,33 +1868,8 @@ button:active:not(:disabled) {
   color: var(--danger);
 }
 
-.preview-warning-list {
-  margin: 10px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  color: var(--warning);
-  background: var(--warning-soft);
-  font-size: 12px;
-}
-
-.preview-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 8px;
-  color: var(--text-soft);
-  font-size: 12px;
-}
-
 .preview-page-button:disabled {
   opacity: .38;
-}
-
-.preview-markdown {
-  max-height: 100%;
-  padding: 16px;
-  overflow: auto;
 }
 
 .attach-record,
@@ -2542,4 +2457,138 @@ body,
   .conversation {
     padding-inline: 20px;
   }
+}
+
+/* Compact original-file preview; PDF owns its navigation controls. */
+.preview-panel,
+.preview-panel.image {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--canvas);
+  box-shadow: var(--shadow-float);
+  animation: none;
+
+  width: min(1200px, calc(100vw - 48px));
+  height: calc(100vh - 48px);
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+}
+.preview-head {
+  border-bottom: 1px solid var(--hairline);
+  background: var(--canvas);
+
+  flex: 0 0 44px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  gap: 8px;
+}
+.preview-heading { flex: 1; min-width: 0; }
+.preview-file-select {
+  color: var(--text);
+  background: transparent;
+ width: 100%; min-width: 0; text-overflow: ellipsis; font-size: 14px; }
+.preview-actions { flex-shrink: 0; gap: 4px; }
+.preview-action { width: 28px; height: 28px; }
+.preview-text-action {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  font: 12px/20px var(--font-ui);
+  cursor: pointer;
+}
+.preview-text-action:hover { background: var(--surface-soft); }
+.preview-body {
+  background: var(--canvas-alt);
+ padding: 0; }
+.preview-body iframe { border-radius: 0; }
+.preview-body.image { padding: 12px; }
+.preview-body.image img:not(.zoomed) { max-height: calc(100vh - 118px); }
+.preview-body.text { background: var(--canvas-alt); }
+.preview-source { margin: 0; padding: 12px; font: 13px/1.6 var(--font-mono-ui); white-space: pre; }
+.preview-source.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.preview-source code.hljs { padding: 0; background: transparent; font: inherit; }
+.preview-notice { padding: 6px 12px; font-size: 12px; color: var(--text-soft); border-bottom: 1px solid var(--hairline); }
+
+.tool-chip {
+  max-width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.observation {
+  max-width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.cmd-result {
+  max-width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.tool-disclosure-size {
+  padding: 0;
+  background: transparent;
+
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+/* A whole Chat/Session run owns one collapsible process and its final output. */
+.run-group { width: 100%; min-width: 0; margin-top: 8px; }
+.run-process { margin: 0 0 8px; }
+.run-process > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  width: fit-content;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-soft);
+  font: 13px/1.5 var(--font-ui);
+}
+.run-process > summary::-webkit-details-marker { display: none; }
+.run-chevron { display: inline-block; font-size: 18px; }
+.run-process[open] > summary .run-chevron { transform: rotate(90deg); }
+.run-process-body { padding: 4px 0 4px 12px; border-left: 1px solid var(--hairline); }
+.run-process-body > * + * { margin-top: 8px; }
+.run-process-body .message-actions { display: none; }
+.run-thinking { color: var(--text-faint); font: 13px/1.6 var(--font-ui); }
+.run-failed > summary, .run-limited > summary { color: var(--danger); }
+.conversation > .run-group + .step-user { margin-top: -4px; }
+.conversation > .step-user + .run-group { margin-top: -12px; }
+
+.command-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  color: var(--text-soft);
+  font: 13px/1.6 var(--font-ui);
 }

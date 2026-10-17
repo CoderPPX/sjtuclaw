@@ -20,14 +20,13 @@ from agent.runtime.StreamEvents import (
     ApprovalAutoApprovedEvent, ApprovalExpiredEvent, ApprovalRequiredEvent,
     AskUserRequiredEvent,
     AssistantDeltaEvent, AssistantDoneEvent, ImageEvent, StatusEvent,
-    ToolCallEvent, ToolResultEvent,
+    ToolCallEvent, ToolResultEvent, RunActivityEvent,
 )
 from agent.conversations.ConversationService import ConversationService
 from gateway.ApprovalRouter import createApprovalRouter, createPermissionsRouter
 from gateway.AskRouter import createAskRouter
 from gateway.AttachmentRouter import createAttachmentRouter
 from gateway.ChatRouter import createChatRouter
-from gateway.PreviewRouter import createPreviewRouter
 from gateway.SkillRouter import createSkillRouter
 from gateway.AttachmentStore import AttachmentIndex, AttachmentStore
 from gateway.CommandRouter import createCommandRouter
@@ -113,6 +112,9 @@ def _stopAbandonedRun(
 
 def _serializeEvent(ev: Any) -> dict[str, Any]:
     """Serialize a RuntimeEvent to a JSON-safe dict for SSE."""
+    if isinstance(ev, RunActivityEvent):
+        return {"type": "run_activity", "run_id": ev.run_id, "phase": ev.phase,
+                "started_at": ev.started_at, "status": ev.status, "duration_ms": ev.duration_ms}
     if isinstance(ev, AssistantDeltaEvent):
         return {"type": "text", "text": ev.text}
     if isinstance(ev, AssistantDoneEvent):
@@ -192,7 +194,6 @@ def createGatewayApp(
     command_registry: Any = None,
     intent_executor: Any = None,
     scheduler_manager: Any = None,
-    preview_service: Any = None,
     skill_registry: Any = None,
     chat_manager: ConversationService | None = None,
     workflow_registry: WorkflowRegistry | None = None,
@@ -364,10 +365,6 @@ def createGatewayApp(
         app.include_router(
             createAttachmentRouter(attachment_store, attachment_index)
         )
-
-    # Attachment preview routes (paged parsed preview: manifest/pages/tables)
-    if preview_service is not None:
-        app.include_router(createPreviewRouter(preview_service))
 
     # Download routes (serve files registered by the create_download tool)
     if download_registry is not None:

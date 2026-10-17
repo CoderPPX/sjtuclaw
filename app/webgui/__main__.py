@@ -66,7 +66,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtCore import Qt, QUrl, QUrlQuery, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QColor, QPalette
 from collections.abc import Callable
@@ -210,6 +210,9 @@ class DesktopApp(QMainWindow):
             QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
         )
         self._webview.setPage(QWebEnginePage(self._profile, self._webview))
+        settings = self._webview.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.PdfViewerEnabled, True)
         # QWebEngineView's default backing surface is white.  When Chromium
         # repaints a focused textarea that surface can briefly show through a
         # dark/coloured page on Windows.  Give both QWidget and Chromium an

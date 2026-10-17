@@ -1,4 +1,4 @@
-"""Step 5 tool tests: current_time, list_dir, parameter validation, and the
+"""Step 5 tool tests: current_time, parameter validation, and the
 native run tool-call budget config (README §5.4/§5.3/§5.7/§5.8).
 
 Runs with: python -m unittest tests.test_step5_tools -v

@@ -54,13 +54,13 @@ class PermissionPolicyTest(unittest.TestCase):
         )
         self.assertEqual(
             PermissionPolicy(PermissionsConfig(mode=MODE_PLAN)).decide(
-                "create_file", {"path": "a"}, SAFETY_WORKSPACE_WRITE
+                "write_file", {"path": "a"}, SAFETY_WORKSPACE_WRITE
             ).action,
             "deny",
         )
         self.assertEqual(
             PermissionPolicy(PermissionsConfig(mode=MODE_ACCEPT_EDITS)).decide(
-                "create_file", {"path": "a"}, SAFETY_WORKSPACE_WRITE
+                "write_file", {"path": "a"}, SAFETY_WORKSPACE_WRITE
             ).action,
             "allow",
         )

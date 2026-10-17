@@ -6,7 +6,7 @@ from typing import Any, Iterator
 from dataclasses import asdict
 from agent.providers.AuxiliaryUsage import auxiliaryUsage
 
-from pydantic_ai import Agent, BinaryContent
+from pydantic_ai import Agent
 
 from agent.providers.Errors import LLMError
 from agent.providers.ModelCatalog import ModelCatalog
@@ -70,23 +70,3 @@ class PydanticCatalogClient:
                 internal.append(ModelRequest(parts=[UserPromptPart(content=content)]))
         chunks = [delta.text for delta in self.chatStream(internal) if delta.type == "text"]
         return "".join(chunks)
-
-    def visionMarkdown(
-        self,
-        image: bytes,
-        prompt: str,
-        mime: str,
-        max_tokens: int | None = None,
-    ) -> str:
-        try:
-            model, settings = self._model()
-            if max_tokens is not None:
-                settings = {**settings, "max_tokens": max_tokens}
-            agent = Agent(model, output_type=str)
-            result = agent.run_sync(
-                [prompt, BinaryContent(data=image, media_type=mime)],
-                model_settings=settings,
-            )
-            return str(result.output)
-        except Exception as error:
-            raise LLMError(f"PydanticAI vision request failed: {error}") from error

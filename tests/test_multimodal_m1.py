@@ -21,7 +21,7 @@ from agent.attachments.ImageValidator import (  # noqa: E402
 )
 from agent.context.ContextBuilder import ContextBuilder  # noqa: E402
 from agent.context.RuntimeConfig import RuntimeConfig  # noqa: E402
-from agent.documents.DocumentConfig import ImageConfig  # noqa: E402
+from agent.attachments.ImageConfig import ImageConfig  # noqa: E402
 
 # Minimal valid 1x1 PNG (correct magic bytes \x89PNG\r\n\x1a\n).
 PNG_1X1 = (

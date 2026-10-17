@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 from agent.shell.CommandExecutor import CommandExecutor, CommandExecutionOptions
 
@@ -17,12 +17,12 @@ class PydanticRunDeps:
     permission_policy: PermissionPolicy | None = None
     interaction_broker: InteractionBroker | None = None
     run_id: str = ""
+    file_write_snapshots: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     event_sink: Callable[[Any], None] | None = None
     workspace_manager: Any = None
     command_executor: CommandExecutor | None = None
     command_options: CommandExecutionOptions | None = None
     attachment_service: Any = None
-    document_parser: Any = None
     download_registry: Any = None
     skill_registry: Any = None
     workflow_registry: Any = None

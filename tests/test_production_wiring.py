@@ -54,7 +54,6 @@ with tempfile.TemporaryDirectory() as directory:
     workspace=Path(directory);(workspace/'config').mkdir()
     shutil.copytree(root/'skills',workspace/'skills')
     shutil.copyfile(root/'config/runtime.example.json',workspace/'config/runtime.json')
-    shutil.copyfile(root/'config/documents.example.json',workspace/'config/documents.json')
     shutil.copyfile(root/'config/soul.example.md',workspace/'config/soul.md')
     config={'version':3,'default':{'provider_id':'test','model_name':'test'},'providers':{'test':{'name':'Test','protocol':'openai_chat','base_url':'https://provider.invalid/v1','api_key':'test','models':{'test':{'max_tokens':8192}}}}}
     (workspace/'config/models.json').write_text(json.dumps(config))

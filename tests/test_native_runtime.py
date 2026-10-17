@@ -71,6 +71,66 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
     def runner(self, **kwargs):
         return PydanticConversationRunner(context_builder=self.ctx, repository=self.repo, interaction_broker=self.broker, **kwargs)
 
+    async def test_pdf_input_is_native_and_not_reinjected(self):
+        from pydantic_ai import BinaryContent
+        from agent.conversations.HistoryCodec import userPromptTextAndIds
+        attachment = SimpleNamespace(attachment_id="pdf", filename="scan.pdf", mime_type="application/pdf")
+        service = SimpleNamespace(list=lambda owner: [attachment], loadContent=lambda owner, aid: b"%PDF-1.7\nsynthetic")
+        runner = self.runner(attachment_service=service)
+        prompt = await runner._promptWithAttachments(self.chat, "read this", False)
+        self.assertIsInstance(prompt[1], BinaryContent)
+        self.assertEqual(prompt[1].media_type, "application/pdf")
+        self.assertEqual(userPromptTextAndIds(prompt), ("read this", ["pdf"]))
+        self.chat.history = [ModelRequest(parts=[UserPromptPart(content=prompt)])]
+        self.assertEqual(await runner._promptWithAttachments(self.chat, "next", False), "next")
+
+    async def test_invalid_pdf_is_not_silently_dropped(self):
+        attachment = SimpleNamespace(attachment_id="pdf", filename="bad.pdf", mime_type="application/octet-stream")
+        service = SimpleNamespace(list=lambda owner: [attachment], loadContent=lambda owner, aid: b"not a PDF")
+        with self.assertRaisesRegex(ValueError, "Invalid PDF"):
+            await self.runner(attachment_service=service)._promptWithAttachments(self.chat, "read", True)
+
+    async def test_run_presentation_is_persisted_for_chat_and_session(self):
+        from agent.runtime.StreamEvents import RunActivityEvent
+        for owner_type in ("chat", "session"):
+            events = []
+            await self.runner().runStream(owner_type, owner_type, "question",
+                model=TestModel(call_tools=[], custom_output_text="final answer"), on_event=events.append)
+            record = await self.repo.get(owner_type, owner_type)
+            rows = historyToMessages(record.history)
+            answer = rows[-1]
+            self.assertEqual(answer["content"], "final answer")
+            self.assertEqual(answer["phase"], "final")
+            self.assertEqual(answer["run"]["status"], "completed")
+            self.assertGreaterEqual(answer["run"]["duration_ms"], 0)
+            self.assertTrue(answer["run"]["started_at"])
+            lifecycle = [event for event in events if isinstance(event, RunActivityEvent)]
+            self.assertEqual(lifecycle[0].phase, "start")
+            self.assertEqual(lifecycle[-1].phase, "end")
+            self.assertEqual(lifecycle[-1].run_id, answer["run_id"])
+
+    async def test_intermediate_text_and_tools_share_a_run_but_final_is_separate(self):
+        tools = FunctionToolset()
+        @tools.tool_plain
+        def probe() -> str:
+            return "checked"
+        async def stream(messages, info):
+            if any(isinstance(part, ToolReturnPart) and part.tool_name == "probe"
+                   for message in messages for part in message.parts):
+                yield "Final result"
+            else:
+                yield "Checking environment"
+                yield {0: DeltaToolCall(name="probe", json_args="{}", tool_call_id="probe-1")}
+        for owner_type in ("chat", "session"):
+            await self.runner(extra_toolsets=[tools]).runStream(owner_type, owner_type, "check",
+                model=FunctionModel(stream_function=stream))
+            rows = historyToMessages((await self.repo.get(owner_type, owner_type)).history)
+            texts = [row for row in rows if row["type"] == "assistant"]
+            self.assertEqual([(row["content"], row["phase"]) for row in texts],
+                             [("Checking environment", "process"), ("Final result", "final")])
+            self.assertEqual(len({row["run_id"] for row in rows}), 1)
+            self.assertTrue(any(row["type"] == "tool_result" for row in rows))
+
     async def test_native_turn_is_persisted_and_reloaded(self):
         runner = self.runner()
         for prompt in ('one', 'two'):
@@ -100,7 +160,8 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
             await runner.runStream('chat','chat','request',model=FunctionModel(stream_function=stream))
         record=await self.repo.get('chat','chat')
         self.assertEqual([m['type'] for m in historyToMessages(record.history)],['user','error'])
-        self.assertEqual(record.history[-1].metadata,{'error':True})
+        self.assertTrue(record.history[-1].metadata['error'])
+        self.assertEqual(record.history[-1].metadata['run_activity']['status'], 'failed')
         self.assertFalse(runner.isBusy('chat','chat'))
 
     async def test_preparation_failure_releases_run_and_records_input(self):
@@ -150,7 +211,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
         def event(ev):
             if isinstance(ev,ApprovalRequiredEvent):
                 asyncio.create_task(self.broker.resolve(ev.approval_id,{'approved':False,'reason':'keep original'}))
-        await runner.runStream('session','session','create',event,model=modelCalling('create_file',{'path':'denied.txt','content':'data'}))
+        await runner.runStream('session','session','create',event,model=modelCalling('write_file',{'path':'denied.txt','content':'data'}))
         self.assertFalse((self.root/'denied.txt').exists())
         interactions=await self.repo.listInteractions('approval')
         self.assertEqual(interactions[0]['status'],'rejected')
@@ -162,7 +223,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
         def event(ev):
             if isinstance(ev,ApprovalRequiredEvent):
                 asyncio.create_task(self.broker.resolve(ev.approval_id,{'approved':True}))
-        await runner.runStream('session','session','create',event,model=modelCalling('create_file',{'path':'accepted.txt','content':'data'}))
+        await runner.runStream('session','session','create',event,model=modelCalling('write_file',{'path':'accepted.txt','content':'data'}))
         self.assertEqual((self.root/'accepted.txt').read_text(),'data')
         self.assertEqual((await self.repo.listInteractions('approval'))[0]['status'],'approved')
         self.assertEqual(await self.broker.pending(),[])
@@ -170,7 +231,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
     async def test_unattended_run_does_not_wait_for_approval(self):
         workspace=WorkspaceManager();workspace.ensureBound('session',str(self.root))
         runner=self.runner(workspace_manager=workspace,permission_policy=PermissionPolicy())
-        await asyncio.wait_for(runner.runStream('session','session','create',model=modelCalling('create_file',{'path':'unattended.txt','content':'data'}),allow_interactions=False),3)
+        await asyncio.wait_for(runner.runStream('session','session','create',model=modelCalling('write_file',{'path':'unattended.txt','content':'data'}),allow_interactions=False),3)
         self.assertFalse((self.root/'unattended.txt').exists())
         self.assertEqual(await self.broker.pending(),[])
 
@@ -190,7 +251,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
         waiting=asyncio.Event()
         def event(ev):
             if isinstance(ev,ApprovalRequiredEvent):waiting.set()
-        task=asyncio.create_task(runner.runStream('session','session','create',event,model=modelCalling('create_file',{'path':'abort.txt','content':'data'})))
+        task=asyncio.create_task(runner.runStream('session','session','create',event,model=modelCalling('write_file',{'path':'abort.txt','content':'data'})))
         await asyncio.wait_for(waiting.wait(),3)
         self.assertTrue(await runner.abortAndWait('session','session'))
         await task
@@ -233,7 +294,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
                 config.maxModelRequestsPerRun=1
                 asyncio.create_task(self.broker.resolve(ev.approval_id,{'approved':True}))
         result=await runner.runStream('session','session','create',event,
-            model=modelCalling('create_file',{'path':'snapshot.txt','content':'data'}))
+            model=modelCalling('write_file',{'path':'snapshot.txt','content':'data'}))
         self.assertEqual(result,'done')
         self.assertEqual((self.root/'snapshot.txt').read_text(),'data')
 

@@ -11,6 +11,8 @@ import anyio
 from pathlib import Path
 from typing import Any, Callable
 import uuid
+import time
+from datetime import datetime, timezone
 
 from pydantic_ai import (
     capture_run_messages,
@@ -22,6 +24,7 @@ from pydantic_ai import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     PartDeltaEvent,
+    PartStartEvent,
     RetryPromptPart,
     RunCancelled,
     TextPartDelta,
@@ -41,10 +44,12 @@ from agent.conversations.HistoryCodec import userPromptTextAndIds, historyToJson
 from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart, UserPromptPart, TextPart
 from agent.approval.InteractionBroker import InteractionBroker
 from agent.approval.PermissionPolicy import PermissionPolicy
+from agent.approval.RiskHint import riskHint
 from agent.providers.ModelCatalog import ModelCatalog
 from agent.providers.PydanticModelFactory import buildPydanticModel
 from agent.runtime.RunRegistry import RunRegistry
 from agent.runtime.StreamEvents import (
+    RunActivityEvent,
     AssistantDeltaEvent,
     AssistantDoneEvent,
     AskUserRequiredEvent,
@@ -86,7 +91,6 @@ class PydanticConversationRunner:
         workspace_manager: Any = None,
         command_executor: CommandExecutor | None = None,
         attachment_service: Any = None,
-        document_parser: Any = None,
         download_registry: Any = None,
         mcp_toolsets: list[Any] | None = None,
         skill_registry: Any = None,
@@ -115,7 +119,6 @@ class PydanticConversationRunner:
         self._workspace_manager = workspace_manager
         self._command_executor = command_executor
         self._attachment_service = attachment_service
-        self._document_parser = document_parser
         self._download_registry = download_registry
         self._mcp_toolsets = list(mcp_toolsets or [])
         self._skill_registry = skill_registry
@@ -137,7 +140,7 @@ class PydanticConversationRunner:
             deps_type=PydanticRunDeps,
             output_type=[str, DeferredToolRequests],
             defer_model_check=True,
-            retries={"tools": 1, "output": 1},
+            retries={"tools": 3, "output": 1},
             # ToolSearch must be attached to the reusable Agent.  PydanticAI
             # 2.31 auto-injects a search surface for deferred toolsets; passing
             # the same capability at run time causes a duplicate reserved
@@ -222,6 +225,25 @@ class PydanticConversationRunner:
                     "conversation",
                     {"message": user_message},
                 )
+            started_at = datetime.now(timezone.utc).isoformat()
+            started_clock = time.monotonic()
+            history_start = len(owner.history)
+            run_status = "running"
+            finished_duration: int | None = None
+
+            def finishDisplay(status: str, final_text: str | None = None) -> None:
+                nonlocal run_status, finished_duration
+                run_status = status
+                finished_duration = max(0, int((time.monotonic() - started_clock) * 1000))
+                activity = {"run_id": run_id, "started_at": started_at, "status": status,
+                            "duration_ms": finished_duration}
+                new_messages = owner.history[history_start:]
+                for message in new_messages:
+                    message.metadata = {**(message.metadata or {}), "run_activity": activity}
+                if final_text is not None and new_messages:
+                    last = new_messages[-1]
+                    last.metadata = {**(last.metadata or {}), "run_final_text": final_text}
+
             prompt = user_message
             auxiliary_calls: list[dict[str, Any]] = []
             auxiliary_token = auxiliaryUsage.set(auxiliary_calls)
@@ -230,6 +252,7 @@ class PydanticConversationRunner:
             final_result = None
             deferred_history = None
             try:
+                emit(RunActivityEvent(run_id, "start", started_at))
                 emit(StatusEvent(status="Thinking"))
                 model_context = self._catalog.resolve(owner.model_selection) if self._catalog is not None else None
                 if model_context is not None:
@@ -272,7 +295,6 @@ class PydanticConversationRunner:
                     command_executor=self._command_executor,
                     command_options=(self._command_executor.options(self._runtime_config.shell if self._runtime_config else None, self._runtime_config.commandTimeoutSeconds if self._runtime_config else 60) if self._command_executor and owner_type == "session" else None),
                     attachment_service=self._attachment_service,
-                    document_parser=self._document_parser,
                     download_registry=self._download_registry,
                     skill_registry=self._skill_registry,
                     workflow_registry=self._workflow_registry,
@@ -421,6 +443,10 @@ class PydanticConversationRunner:
                         ) as events:
                             final_result = None
                             async for event in events:
+                                if isinstance(event, PartStartEvent) and event.index == 0:
+                                    emit(RunActivityEvent(run_id, "response", started_at))
+                                if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart) and event.part.content:
+                                    emit(AssistantDeltaEvent(text=event.part.content))
                                 if isinstance(event, PartDeltaEvent) and isinstance(
                                     event.delta, TextPartDelta
                                 ):
@@ -542,6 +568,7 @@ class PydanticConversationRunner:
                             approval_id=interaction.interaction_id,
                             tool_name=request.tool_name,
                             arguments=approval_arguments,
+                            risk_hint=riskHint(request.tool_name, approval_arguments),
                         ))
                         timeout = self._approvalTimeout()
                         try:
@@ -598,6 +625,7 @@ class PydanticConversationRunner:
                         ),
                     )
                 capability.capture(final_result.all_messages())
+                finishDisplay("completed", str(final_result.output))
                 await self._save(owner_type, owner_id, owner, expected_version)
                 if self._repository is not None and expected_version is not None:
                     await self._repository.finishRun(run_id, "completed", usage={"main": asdict(usage), "auxiliary": auxiliary_calls})
@@ -606,6 +634,7 @@ class PydanticConversationRunner:
                 return str(final_result.output)
             except RunCancelled as cancelled:
                 capability.capture(cancelled.all_messages())
+                finishDisplay("cancelled")
                 await self._save(owner_type, owner_id, owner, expected_version)
                 if self._repository is not None and expected_version is not None:
                     await self._repository.finishRun(run_id, "cancelled")
@@ -622,6 +651,7 @@ class PydanticConversationRunner:
                 )
                 if "capability" in locals():
                     capability.capture(cancelled_history)
+                finishDisplay("cancelled")
                 await self._save(owner_type, owner_id, owner, expected_version)
                 if self._repository is not None and expected_version is not None:
                     await self._repository.finishRun(run_id, "cancelled")
@@ -643,6 +673,7 @@ class PydanticConversationRunner:
                         owner.history.append(ModelResponse(parts=[TextPart(content=message)], metadata={"error": True, **({"limit_reached": True} if limited else {})}))
                     else:
                         await self._persistFailedTurn(owner, prompt, message)
+                    finishDisplay("limited" if limited else "failed")
                     await self._save(owner_type, owner_id, owner, expected_version)
                 except Exception as persist_error:
                     print(
@@ -662,6 +693,9 @@ class PydanticConversationRunner:
                     return message
                 raise
             finally:
+                emit(RunActivityEvent(run_id, "end", started_at,
+                    run_status if run_status != "running" else "failed",
+                    finished_duration if finished_duration is not None else max(0, int((time.monotonic() - started_clock) * 1000))))
                 auxiliaryUsage.reset(auxiliary_token)
                 if catalog_token is not None:
                     self._catalog.reset(catalog_token)
@@ -792,30 +826,42 @@ class PydanticConversationRunner:
                 if isinstance(part, UserPromptPart):
                     _, ids = userPromptTextAndIds(part.content)
                     bound.update(ids)
-        image_attachments = [
+        native_attachments = [
             attachment
             for attachment in attachments
-            if getattr(attachment, "mime_type", "").startswith("image/")
+            if (getattr(attachment, "mime_type", "").startswith("image/")
+                or attachment.mime_type == "application/pdf"
+                or attachment.filename.lower().endswith(".pdf"))
             and getattr(attachment, "attachment_id", "") not in bound
         ]
-        if not image_attachments:
+        if not native_attachments:
             return user_message
 
-        if not vision_supported:
+        if not vision_supported and not any(a.mime_type == "application/pdf" or a.filename.lower().endswith(".pdf") for a in native_attachments):
             return (
                 user_message
-                + f"\n\n[当前模型不支持视觉输入，{len(image_attachments)} 个图片附件未包含在请求中。]"
+                + f"\n\n[当前模型不支持视觉输入，{len(native_attachments)} 个图片附件未包含在请求中。]"
             )
 
-        pixels = []
-        ids = []
-        for attachment in image_attachments:
+        binary_inputs: list[BinaryContent] = []
+        ids: list[str] = []
+        for attachment in native_attachments:
             data = await asyncio.to_thread(service.loadContent, owner.owner_id, attachment.attachment_id)
-            if data:
+            if not data:
+                raise ValueError(f"Attachment content missing: {attachment.filename}")
+            is_pdf = attachment.mime_type == "application/pdf" or attachment.filename.lower().endswith(".pdf")
+            if is_pdf:
+                if len(data) > 32 * 1024 * 1024:
+                    raise ValueError("PDF exceeds the 32 MiB input limit")
+                if not data.startswith(b"%PDF-"):
+                    raise ValueError("Invalid PDF file")
+            else:
+                if not vision_supported:
+                    raise ValueError("The current model does not support image input")
                 self._context_builder.validateImage(data, attachment.mime_type)
-                ids.append(attachment.attachment_id)
-                pixels.append(BinaryContent(data=data, media_type=attachment.mime_type, identifier=attachment.attachment_id))
-        return [TextContent(content=user_message, metadata={"attachment_ids": ids}), *pixels]
+            ids.append(attachment.attachment_id)
+            binary_inputs.append(BinaryContent(data=data, media_type="application/pdf" if is_pdf else attachment.mime_type, identifier=attachment.attachment_id))
+        return [TextContent(content=user_message, metadata={"attachment_ids": ids}), *binary_inputs]
 
     async def _persistFailedTurn(self, owner: ConversationRecord, prompt: Any, error_text: str) -> None:
         owner.history.extend([ModelRequest(parts=[UserPromptPart(content=prompt)]),

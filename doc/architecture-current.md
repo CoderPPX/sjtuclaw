@@ -65,3 +65,49 @@ PC 浏览器验证使用本机 Chromium、模拟模型与临时 localhost fixtur
 后端测试使用临时配置/数据库、模拟模型与 HTTP fixture，新增覆盖统一结果限制、每模型上下文、循环内压缩、限额进展保存、精确楼号、幂等反应、Shell 独立环境和进程清理。PC Chrome fixture 验证 1024/1440/1920 的模型/Runtime 保存及 Runtime 加载失败与 Retry，没有 pageerror。真实论坛 include_raw/Retort 部署行为与 Windows/macOS 进程生命周期仍需相应环境验证，不使用真实账户进行写操作。
 
 Runtime 页面只保留常用执行次数与命令默认超时；高级提供请求次数、运行超时及 Shell。加载失败不可保存，保存采用服务器规范返回。旧上下文/截断字段退役，真实文件仅在用户正常保存配置时规范化。max_concurrent_runs 仍须重启生效。
+
+## Attachment input and preview
+
+Image and PDF bytes enter native PydanticAI history as BinaryContent. PDF inputs
+are attempted without a separate model capability flag; provider errors are
+surfaced without silently omitting the file. PDF files have a 32 MiB input cap.
+Office documents are stored and downloadable but have no built-in parser.
+
+Previews do not call a model: images use img, PDF uses the browser/Qt WebEngine
+viewer, and text uses a bounded source view with explicit-language highlighting.
+Text preview displays at most 200K characters and skips highlighting above 50K.
+There is no document parsing queue, OCR backend or parsed preview API.
+
+## Run presentation (Chat and Session)
+
+The shared runner emits run lifecycle and model response boundaries. Completed
+native messages carry display-only run metadata (ID, UTC start, monotonic elapsed
+milliseconds, terminal status); the final response also identifies its final
+output. Canonical ThinkingPart and tool protocol parts are retained unchanged.
+The UI projects reasoning as activity status, groups commentary and tools by run,
+then collapses the process at completion while keeping final output, generated
+images and errors visible. Approval and ask-user controls stay outside this group.
+Elapsed time includes waiting for interactions. Durations display at most two
+adjacent units (seconds; minutes/seconds; hours/minutes; days/hours). Legacy
+history without run metadata keeps its existing presentation; no timing is guessed.
+
+## Session file tools
+
+Core file operations are run_command, read_file, write_file and edit_file.
+Directory listing and search use shell commands; list_dir/search_file/create_file/
+overwrite_file are no longer registered. General workspace/time utilities and
+attachment tools retain their separate purposes.
+
+read_file uses a 1-based offset and optional line-count limit, returns unprefixed
+UTF-8 text, actual line range, eof and next_offset. It respects the shared 20K
+serialized-content budget and stops on whole lines. A selected range alone is
+not truncation. Oversized individual lines require shell inspection.
+
+write_file creates or fully overwrites a file and creates parent directories.
+edit_file accepts a nonempty edits array with old_text/new_text. Every original
+region must be unique and non-overlapping; all edits are checked before one
+atomic write. Existing BOM, unchanged line endings, tabs and file mode are
+preserved. Same-path tool commits are serialized and compare the original bytes;
+approval is bound to the reviewed path/content fingerprint. External shell writes
+are detected on recheck, but this is not a cross-process filesystem transaction.
+Old tool names have no aliases; existing rules using those names are not migrated.

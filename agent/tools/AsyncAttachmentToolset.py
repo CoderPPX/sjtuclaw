@@ -12,7 +12,6 @@ from typing import Any
 from pydantic_ai import ApprovalRequired, RunContext, ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
 
-from agent.documents.DocumentParser import DocumentParseError
 from agent.runtime.RunDeps import PydanticRunDeps
 from agent.runtime.ToolResultPolicy import limitResult
 from agent.workspace.PathResolver import PathResolverError
@@ -21,19 +20,6 @@ from agent.workspace.PathResolver import PathResolverError
 _TEXT_MIME_PREFIXES = ("text/", "application/json", "application/xml",
                        "application/javascript", "application/x-yaml",
                        "application/x-sh")
-_DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".xlsx"}
-
-
-def _is_document(filename: str, mime_type: str) -> bool:
-    if Path(filename).suffix.lower() in _DOCUMENT_EXTENSIONS:
-        return True
-    return (
-        mime_type == "application/pdf"
-        or mime_type.endswith("wordprocessingml.document")
-        or mime_type.endswith("spreadsheetml.sheet")
-    )
-
-
 def _is_text(mime_type: str) -> bool:
     return (
         any(mime_type.startswith(prefix) for prefix in _TEXT_MIME_PREFIXES)
@@ -58,10 +44,6 @@ def _authorize(ctx: RunContext[PydanticRunDeps], name: str, args: dict[str, Any]
         raise ApprovalRequired(metadata={"reason": decision.reason})
 
 
-def _format_document(parsed: Any, max_chars: int) -> str:
-    return parsed.text
-
-
 def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionToolset:
     toolset = FunctionToolset(id="attachments-async")
 
@@ -71,7 +53,7 @@ def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionTo
         attachment_id: str,
         max_bytes: int = 200_000,
     ) -> str:
-        """Read an uploaded attachment, parsing supported documents when possible."""
+        """Read an uploaded attachment, as text when supported. PDF files are sent directly to the model; Office documents are not parsed."""
         service = ctx.deps.attachment_service
         if service is None:
             raise ToolFailed("Attachments are not configured")
@@ -90,24 +72,11 @@ def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionTo
             raise ToolFailed(f"Attachment content missing: {attachment_id}")
         max_bytes = max(1, min(int(max_bytes), 1_000_000))
         header = f"[{attachment.filename} ({attachment.mime_type}, {attachment.size} bytes)"
-        parser = ctx.deps.document_parser
-        if parser is not None and _is_document(attachment.filename, attachment.mime_type):
-            try:
-                parsed = await asyncio.to_thread(
-                    parser.parseAttachment,
-                    content,
-                    attachment.mime_type,
-                    attachment.filename,
-                )
-            except DocumentParseError as error:
-                raise ToolFailed(header + f" - parse failed: {error}]") from error
-            note = f" - parsed ({parsed.parser}, {parsed.page_count} pages)"
-            if parsed.warnings:
-                note += "; warnings: " + "; ".join(parsed.warnings)
-            return header + note + "]\n" + _format_document(parsed, max_bytes)
         if _is_text(attachment.mime_type):
             text = content[:max_bytes].decode("utf-8", errors="replace")
             return limitResult(header + "]\n" + text, truncated=len(content) > max_bytes)
+        if attachment.mime_type == "application/pdf" or attachment.filename.lower().endswith(".pdf"):
+            return header + " - PDF is sent directly as model input; no text extraction is available.]"
         if attachment.mime_type.startswith("image/"):
             # Images are delivered as BinaryContent via prompt injection, so
             # pointing at the workspace tools would dead-end in Chat (they are
@@ -119,8 +88,8 @@ def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionTo
                 "turn); no further read is needed.]"
             )
         return header + (
-            " - binary, not decoded. Use copy_attachment_to_workspace to persist "
-            "it into the workspace, then read_file.]"
+            " - binary, not parsed by the application. In a Session, use copy_attachment_to_workspace to persist "
+            "it into the workspace and process it with suitable shell commands. Otherwise download the original file.]"
         )
 
     if include_workspace_writes:

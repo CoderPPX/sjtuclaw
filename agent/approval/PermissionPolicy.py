@@ -96,8 +96,7 @@ class PermissionPolicy:
     def _signature(tool_name: str, arguments: dict[str, Any]) -> str:
         mapping = {
             "run_command": "command",
-            "create_file": "path",
-            "overwrite_file": "path",
+            "write_file": "path",
             "edit_file": "path",
             "copy_attachment_to_workspace": "target_path",
             "select_skill": "skill_name",

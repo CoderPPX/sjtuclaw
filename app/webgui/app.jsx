@@ -3,14 +3,14 @@ import { createRoot } from "react-dom/client";
 import { API, errorMessage, parseSSE, requestJson } from "./lib/api.js";
 import {
   approvalImageIds, contextId, ownerKey, ownerQuery, selectedContextForMode, selectionAfterDelete,
-  isNativePreview, short, fmtTime, fmtTaskTime,
+  isNativePreview, isTextAttachment, formatRunDuration, short, fmtTime, fmtTaskTime,
   WEEKDAYS, pad2, localDateInputValue, localTimeInputValue, isoWithLocalOffset,
   localDateTimeToIso,
 } from "./lib/context.js";
-import { renderAssistantMarkdown, renderPreviewMarkdown, whenMathReady } from "./lib/markdown.js";
+import { renderAssistantMarkdown, highlightAttachment, whenMathReady } from "./lib/markdown.js";
 import {
   asCopyText, isLongToolText,
-  groupToolRuns, toolGroupCopyText,
+  groupRunMessages, groupToolRuns, toolGroupCopyText,
   dropRedundantAttachmentChips, groupImageRuns,
 } from "./lib/messages.js";
 import { resizeComposerTextarea } from "./lib/composer.js";
@@ -46,7 +46,7 @@ function Icon({ name, size=18 }) {
   return null;
 }
 
-function CopyButton({ text }) {
+function CopyButton({ text, label="Copy message" }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     const value = asCopyText(text);
@@ -61,7 +61,7 @@ function CopyButton({ text }) {
     setTimeout(() => setCopied(false), 1400);
   };
   return <button type="button" className={"copy-btn"+(copied?" copied":"")} onClick={copy}
-    title={copied ? "Copied" : "Copy"} aria-label={copied ? "Copied" : "Copy message"}>
+    title={copied ? "Copied" : label} aria-label={copied ? "Copied" : label}>
     <Icon name={copied ? "check" : "copy"} size={15}/>
   </button>;
 }
@@ -409,19 +409,22 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
       {hint && <div className="ad-risk">⚠ {hint}</div>}
     </div>);
   }
-  if (tool_name === "create_file" || tool_name === "overwrite_file") {
+  if (tool_name === "write_file") {
     return (<div className="ad">
-      <div className="ad-path">{tool_name} → {a.path || "?"}</div>
+      <div className="ad-path">{a.operation || tool_name} → {a.resolved_path || a.path || "?"}</div>
       <pre className="ad-code">{truncateLines(a.content, 15)}</pre>
       {hint && <div className="ad-risk">⚠ {hint}</div>}
     </div>);
   }
   if (tool_name === "edit_file") {
     return (<div className="ad">
-      <div className="ad-path">edit_file → {a.path || "?"}</div>
+      <div className="ad-path">edit_file → {a.resolved_path || a.path || "?"}</div>
       <div className="ad-diff">
-        {a.old_string !== undefined && <div className="ad-del">- {truncateLines(a.old_string, 6)}</div>}
-        {a.new_string !== undefined && <div className="ad-add">+ {truncateLines(a.new_string, 6)}</div>}
+        {(a.edits || []).map((edit, index) => <div key={index}>
+          <div className="ad-meta">#{index + 1}</div>
+          <div className="ad-del">- {truncateLines(edit.old_text, 6)}</div>
+          <div className="ad-add">+ {truncateLines(edit.new_text, 6)}</div>
+        </div>)}
       </div>
     </div>);
   }
@@ -482,6 +485,47 @@ function ChatHero() { return (
       <h1 className="hero-thesis">{tr("hero.askAnything")}</h1>
     </section>
   </div>);}
+
+function CommandProgress({command}) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <div className="command-progress" role="status" aria-live="polite">
+    <span>{tr(command.name === "/compact" ? "command.compacting" : "command.running", {command:command.name})}</span>
+    <span aria-hidden="true">{formatRunDuration(now-command.startedAt, currentLocale())}</span>
+  </div>;
+}
+
+function RunGroup({group, ownerId, ownerType, onPreviewImage, mathTick}) {
+  const running = group.run.status === "running";
+  const [expanded, setExpanded] = useState(running);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { setExpanded(running); }, [running]);
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  const duration = running ? Math.max(0, now - Date.parse(group.run.started_at)) : group.run.duration_ms;
+  const label = tr(running ? "run.working" : `run.${group.run.status}`, {time:formatRunDuration(duration, currentLocale())});
+  const render = (message, index, process = false) => {
+    if (message.type === "thinking") return <div key={index} className="run-thinking">{tr("run.thinking")}</div>;
+    if (message.type === "tool_group") return <MemoizedToolGroup key={index} group={message}/>;
+    if (message.type === "image_group") return <MemoizedImageGroup key={index} group={message} ownerId={ownerId} ownerType={ownerType} onPreviewImage={onPreviewImage}/>;
+    return <MemoizedStep key={index} msg={message} streaming={!process && running && message.type === "assistant"} ownerId={ownerId} ownerType={ownerType} onPreviewImage={onPreviewImage} mathTick={mathTick}/>;
+  };
+  return <div className="run-group">
+    <details className={"run-process run-"+group.run.status} open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary><span className="run-chevron">›</span><span>{label}</span></summary>
+      <div className="run-process-body">
+        {group.process.length ? group.process.map((message,index) => render(message,index,true)) : <div className="run-thinking">{tr(running?"run.thinking":"run.noActivity")}</div>}
+      </div>
+    </details>
+    {group.visible.map((message,index) => render(message,index))}
+  </div>;
+}
 
 /* ── Settings: Providers tab ──────────────────────────────────────── */
 function ModelNameInput({value, onCommit}) {
@@ -953,128 +997,79 @@ function UITab({theme, setTheme, accent, setAccent, onLocaleChange, flash, notic
 }
 
 /* ── Settings dialog (4 tabs) ─────────────────────────────────────── */
-/* ── Attachment preview (image / PDF native + parsed paged preview) ─────── */
-function ParsedPreview({ att, ownerId, ownerType }) {
-  const [manifest, setManifest] = useState(null);
-  const [page, setPage] = useState(1);
-  const [pageData, setPageData] = useState(null);
-  const [error, setError] = useState("");
-  const base = API + "/attachments/" + att.attachment_id;
-  const q = ownerQuery(ownerType, ownerId);
-
-  useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-    setError(""); setManifest(null); setPageData(null); setPage(1);
-    (async () => {
-      try {
-        let m = await requestJson(base + "/preview?" + q, {signal: controller.signal});
-        if (m.status === "pending") {
-          await requestJson(base + "/preview/prepare?" + q, {method: "POST", signal: controller.signal});
-        }
-        let tries = 0;
-        while (m.status === "pending" || m.status === "parsing") {
-          if (cancelled) return;
-          await new Promise(r => setTimeout(r, 700));
-          if (cancelled) return;
-          m = await requestJson(base + "/preview?" + q, {signal: controller.signal});
-          if (++tries > 60) { setError("解析超时"); return; }
-        }
-        if (cancelled) return;
-        if (m.status === "error") { setError(m.error || "解析失败"); return; }
-        setManifest(m);
-      } catch (e) {
-        if (!cancelled && e?.name !== "AbortError") setError("加载预览失败: " + e.message);
-      }
-    })();
-    return () => { cancelled = true; controller.abort(); };
-  }, [att.attachment_id, ownerId, ownerType]);
-
-  useEffect(() => {
-    if (!manifest || page < 1 || page > (manifest.page_count || 0)) { setPageData(null); return; }
-    const controller = new AbortController();
-    requestJson(base + "/preview/pages/" + page + "?" + q, {signal: controller.signal})
-      .then(d => setPageData(d))
-      .catch(e => { if (e?.name !== "AbortError") setPageData(null); });
-    return () => controller.abort();
-  }, [manifest, page, att.attachment_id, ownerId, ownerType]);
-
-  if (error) return <div className="preview-error" role="alert">{error}</div>;
-  if (!manifest) return <div className="preview-loading" role="status">解析中…（扫描件多模态 OCR 可能需要一些时间）</div>;
-  return (
-    <div className="parsed-preview">
-      {manifest.warnings && manifest.warnings.length > 0 && (
-        <div className="preview-warning-list">
-          {manifest.warnings.map((w,i) => <div key={i}>⚠ {w}</div>)}
-        </div>
-      )}
-      {(manifest.page_count || 0) > 1 && (
-        <div className="preview-pagination" aria-label={tr("preview.pages")}>
-          <button className="preview-page-button" aria-label="Previous page" onClick={() => setPage(Math.max(1, page-1))} disabled={page<=1}>‹</button>
-          <span>{page} / {manifest.page_count}</span>
-          <button className="preview-page-button" aria-label="Next page" onClick={() => setPage(Math.min(manifest.page_count, page+1))} disabled={page>=manifest.page_count}>›</button>
-        </div>
-      )}
-      <div className="paper-body preview-markdown" dangerouslySetInnerHTML={{__html: renderPreviewMarkdown((pageData && pageData.markdown) || "(空)")}}/>
-    </div>
-  );
+/* ── Original-file previews: native PDF, images and bounded source text ── */
+async function loadPreviewText(url, signal) {
+  const response = await fetch(url, {signal});
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length <= 200000) {
+      const {value, done} = await reader.read();
+      text += done ? decoder.decode() : decoder.decode(value, {stream:true});
+      if (done) break;
+    }
+  } finally { await reader.cancel(); }
+  return {text:text.slice(0, 200000), truncated:text.length > 200000};
 }
 
 function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect, onClose }) {
   const rawUrl = API + "/attachments/" + att.attachment_id + "?" + ownerQuery(ownerType, ownerId) + "&inline=true";
   const downloadUrl = API + "/attachments/" + att.attachment_id + "?" + ownerQuery(ownerType, ownerId);
-  const mime = att.mime_type || "";
-  const isImg = mime.startsWith("image/");
-  const isPdf = mime.includes("pdf") || /\.pdf$/i.test(att.filename || "");
-  const hasParsed = /\.(pdf|docx|xlsx|txt|md|csv|json|xml|html)$/i.test(att.filename) || mime.startsWith("text/");
-  const [tab, setTab] = useState("raw");
-  const [zoomed, setZoomed] = useState(false);
-  const showTabs = isPdf && hasParsed;
+  const isImg = (att.mime_type || "").startsWith("image/");
+  const isPdf = att.mime_type === "application/pdf" || /\.pdf$/i.test(att.filename || "");
+  const isText = !isImg && !isPdf && isTextAttachment(att);
   const previewable = attachments.filter(isNativePreview);
+  if (!previewable.some(file => file.attachment_id === att.attachment_id)) previewable.push(att);
+  const [zoomed, setZoomed] = useState(false);
+  const [wrap, setWrap] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [state, setState] = useState({key:"", loading:true, error:"", text:"", truncated:false});
   const headingRef = useRef(null);
-  useEffect(() => { setTab("raw"); setZoomed(false); }, [att.attachment_id]);
+  const current = state.key === rawUrl ? state : {loading:true, error:"", text:"", truncated:false};
+  const highlighted = useMemo(() => highlightAttachment(current.text, att.filename), [current.text, att.filename]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setZoomed(false);
+    setState({key:rawUrl, loading:true, error:"", text:"", truncated:false});
+    if (isText) loadPreviewText(rawUrl, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setState({key:rawUrl, loading:false, error:"", ...data}); })
+      .catch(error => { if (!controller.signal.aborted) setState({key:rawUrl, loading:false, error:error.message, text:"", truncated:false}); });
+    return () => controller.abort();
+  }, [rawUrl, isText, retry]);
   useDialogLifecycle(onClose, headingRef);
-  return (
-    <div className="overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <section className={"preview-panel"+(isImg?" image":"")} role="dialog" aria-modal="true"
-        aria-labelledby="attachment-preview-title">
-        <div className="preview-head">
-          <div className="preview-heading">
-            <span className="preview-eyebrow">{isImg ? "IMAGE PREVIEW" : "PDF PREVIEW"}</span>
-            <select ref={headingRef} className="preview-file-select" value={att.attachment_id}
-              onChange={e => onSelect(previewable.find(a => a.attachment_id === e.target.value) || att)}
-              id="attachment-preview-title" title="Choose a file to preview">
-              {previewable.map(a => <option value={a.attachment_id} key={a.attachment_id}>{a.filename}</option>)}
-            </select>
-          </div>
-          <div className="preview-actions">
-            <a className="preview-action" href={rawUrl} target="_blank" rel="noreferrer" title={tr("preview.openExternal")}>↗</a>
-            <a className="preview-action preview-download" href={downloadUrl} download={att.filename}
-              title={tr("common.download", {filename: att.filename})} aria-label={tr("common.download", {filename: att.filename})}>↓</a>
-            <button className="preview-action" type="button" onClick={onClose} title={tr("composer.closePreview")}>×</button>
-          </div>
+  return <div className="overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <section className={"preview-panel"+(isImg?" image":"")} role="dialog" aria-modal="true" aria-labelledby="attachment-preview-title">
+      <div className="preview-head">
+        <div className="preview-heading">
+          <select ref={headingRef} className="preview-file-select" value={att.attachment_id} title={att.filename}
+            aria-label={tr("preview.chooseFile")} id="attachment-preview-title"
+            onChange={e => onSelect(previewable.find(a => a.attachment_id === e.target.value) || att)}>
+            {previewable.map(a => <option value={a.attachment_id} key={a.attachment_id}>{a.filename}</option>)}
+          </select>
         </div>
-        {showTabs && (
-          <nav className="preview-tabs" aria-label="PDF preview mode">
-            <button type="button" className={tab==="raw"?"active":""} onClick={()=>setTab("raw")}>原文件</button>
-            <button type="button" className={tab==="parsed"?"active":""} onClick={()=>setTab("parsed")}>解析文本</button>
-          </nav>
-        )}
-        <div className={"preview-body"+(isImg?" image":"")}>
-          {isImg
-            ? <img src={rawUrl} alt={att.filename} className={zoomed?"zoomed":""}
-                onClick={()=>setZoomed(z=>!z)}
-                title={zoomed?"Show to fit":"Show actual size"}/>
-            : isPdf
-              ? (showTabs && tab === "parsed" ? <ParsedPreview att={att} ownerId={ownerId} ownerType={ownerType}/>
-                 : <iframe src={rawUrl+"#toolbar=1&navpanes=0"} title={att.filename}></iframe>)
-              : hasParsed
-                ? <ParsedPreview att={att} ownerId={ownerId} ownerType={ownerType}/>
-                : <a href={rawUrl} target="_blank" rel="noreferrer">Download {att.filename}</a>}
+        <div className="preview-actions">
+          {isText && <button className="preview-text-action" onClick={() => setWrap(v=>!v)}>{tr(wrap?"preview.noWrap":"preview.wrap")}</button>}
+          {isText && !current.loading && !current.error && <span className="preview-copy" title={tr(current.truncated?"preview.copyVisible":"preview.copyAll")}><CopyButton text={current.text} label={tr(current.truncated?"preview.copyVisible":"preview.copyAll")}/></span>}
+          {isImg && <button className="preview-text-action" onClick={() => setZoomed(v=>!v)}>{tr(zoomed?"preview.fit":"preview.actual")}</button>}
+          <a className="preview-action" href={downloadUrl} download={att.filename} title={tr("common.download", {filename:att.filename})} aria-label={tr("common.download", {filename:att.filename})}>↓</a>
+          <button className="preview-action" onClick={onClose} title={tr("composer.closePreview")} aria-label={tr("composer.closePreview")}>×</button>
         </div>
-      </section>
-    </div>
-  );
+      </div>
+      {isText && current.truncated && <div className="preview-notice" role="status">{tr("preview.partial")}</div>}
+      <div className={"preview-body"+(isImg?" image":"")+(isText?" text":"")}>
+        {(isText || isImg) && current.loading && <div className="preview-loading" role="status">{tr("preview.loading")}</div>}
+        {current.error && <div className="preview-error" role="alert">{tr("preview.failed")} {current.error} <button onClick={()=>setRetry(v=>v+1)}>{tr("preview.retry")}</button></div>}
+        {isImg && !current.error && <img key={rawUrl+retry} src={rawUrl} alt={att.filename} className={zoomed?"zoomed":""}
+          onLoad={()=>setState({key:rawUrl, loading:false, error:"", text:"", truncated:false})}
+          onError={()=>setState({key:rawUrl, loading:false, error:tr("preview.imageFailed"), text:"", truncated:false})}
+          onClick={()=>setZoomed(v=>!v)}/>}
+        {isPdf && <iframe key={rawUrl} src={rawUrl+"#toolbar=1&navpanes=0"} title={att.filename}/>}
+        {isText && !current.loading && !current.error && <pre className={"preview-source"+(wrap?" wrap":"")}><code className="hljs" dangerouslySetInnerHTML={{__html:highlighted}}/></pre>}
+      </div>
+    </section>
+  </div>;
 }
 
 const DIALOG_FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])";
@@ -1683,6 +1678,8 @@ function App() {
   } = useConversationState(currentKey);
   const pendingApproval = currentRun?.pendingApproval || null;
   const pendingAsk = currentRun?.pendingAsk || null;
+  const [pendingCommands, setPendingCommands] = useState({});
+  const pendingCommand = pendingCommands[currentKey] || null;
   const loading = !!currentRun;
   const streaming = currentRun?.status === "streaming";
   const cursorActive = loading && !pendingApproval && !pendingAsk && currentRun?.status !== "finishing";
@@ -1747,7 +1744,7 @@ function App() {
   const [cmd, setCmd] = useState({open:false, items:[], replaceFrom:0, selected:0});
   const cmdTimer = useRef(null);
   const cmdPopupRef = useRef(null);
-  const dispatchingRef = useRef(false); // re-entry guard for slash dispatch (across the async boundary)
+  const dispatchingRef = useRef(new Set()); // re-entry guard for slash dispatch (across the async boundary)
 
   const activeItems = useMemo(() => mode === "chat" ? chats : sessions, [mode, chats, sessions]);
   const validMessages = useMemo(
@@ -1756,7 +1753,7 @@ function App() {
   );
   const [mathTick, setMathTick] = useState(0); // bumped once when lazy KaTeX becomes ready
   const renderedMessages = useMemo(
-    () => groupToolRuns(groupImageRuns(dropRedundantAttachmentChips(validMessages))),
+    () => groupToolRuns(groupImageRuns(groupRunMessages(dropRedundantAttachmentChips(validMessages)))),
     [validMessages],
   );
   const previewableAttachments = useMemo(
@@ -1851,7 +1848,7 @@ function App() {
     // scrolling to the end of the last conversation.
     const raf = requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
     return () => cancelAnimationFrame(raf);
-  }, [messages, loading, streaming, currentId]);
+  }, [messages, loading, streaming, currentId, pendingCommand]);
   useEffect(() => {
     if (!ctxMenu) return;
     const h = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setCtxMenu(null); };
@@ -1925,7 +1922,7 @@ function App() {
   const signatureFor = (toolName, args) => {
     const a = args || {};
     if (toolName === "run_command") return a.command || "";
-    if (toolName === "create_file" || toolName === "overwrite_file" || toolName === "edit_file") return a.path || "";
+    if (toolName === "write_file" || toolName === "edit_file") return a.path || "";
     if (toolName === "copy_attachment_to_workspace") return a.target_path || "";
     if (toolName === "select_skill") return a.skill_name || "";
     return "";
@@ -2256,7 +2253,7 @@ function App() {
       // server history is intentionally one turn behind until the runner
       // persists its final result, so never replace an active buffer with it.
       if (!runsByOwnerRef.current[targetKey]) {
-        dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
+        dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[], preserve_commands:true});
       }
     } catch(e) {
       // Refresh is best effort; stale and aborted requests stay quiet.
@@ -2377,7 +2374,7 @@ function App() {
       // The ref, not the render closure: a run that started or finished since
       // this render must be seen the same way refreshMessages sees it.
       if (!runsByOwnerRef.current[targetKey]) {
-        dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[]});
+        dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[], preserve_commands:true});
       }
       await loadAttachments(id, targetMode, requestSeq);
     } catch(e) { flash(`Couldn't load this ${targetMode}.`); }
@@ -2514,52 +2511,55 @@ function App() {
       flash("Only /compact is available in Chat; other slash commands and skills require a Session.");
       return;
     }
-    if (dispatchingRef.current) return;
-    dispatchingRef.current = true;
-    // Clear synchronously (like send) so a second Enter during the await reads
-    // an empty textarea and short-circuits - prevents double-dispatch / double
-    // /chat/stream for /skill <task>. Restored on error so input isn't lost.
+    const commandKey = currentKey;
+    const targetId = currentId;
+    const targetMode = mode;
+    if (dispatchingRef.current.has(commandKey)) return;
+    dispatchingRef.current.add(commandKey);
+    setPendingCommands(previous => ({...previous, [commandKey]:{name:commandName, startedAt:Date.now()}}));
+    setCmd({open:false, items:[], replaceFrom:0, selected:0});
     setComposerValue("");
-    const restore = () => setComposerValue(text);
+    const restore = () => {
+      if (currentKeyRef.current === commandKey && !(taRef.current?.value || "").trim()) setComposerValue(text);
+    };
+    const reportError = message => {
+      if (commandKey) dispatchOwnerMsg(commandKey, {type:"add-error", content:message, local_command:true});
+      else flash(message);
+      restore();
+    };
     try {
-      const sid = currentId || null;
-      let outcome;
-      try {
-        const r = await fetch(API+"/commands/dispatch", {
-          method:"POST",
-          headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({input:text, session_id:sid, context_type:mode}),
-        });
-        if (!r.ok) throw new Error("HTTP "+r.status);
-        outcome = await r.json();
-      } catch(e) { flash("Couldn't reach the command service."); restore(); return; }
-      if (outcome.kind === "error") { flash(outcome.message || "Unknown command."); restore(); return; }
+      const outcome = await requestJson(API+"/commands/dispatch", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({input:text, session_id:targetId || null, context_type:targetMode}),
+      });
+      if (outcome.kind === "error") { reportError(outcome.message || "Unknown command."); return; }
       if (outcome.kind === "result") {
-        const r = outcome.result || {};
-        if (currentId) loadAttachments(currentId, mode);
-        dispatchMsg({type:"add-cmd", result: r});
+        dispatchOwnerMsg(commandKey, {type:"add-cmd", result:outcome.result || {}, local_command:true});
+        if (commandName !== "/compact" && currentKeyRef.current === commandKey && targetId) loadAttachments(targetId, targetMode);
       } else if (outcome.kind === "intent" && outcome.intent) {
         const it = outcome.intent;
         if (it.kind === "skill_run") {
-          // Run the task as a chat with the explicit skill loaded (§9.3 mode 1).
-          if (!currentId) { flash("Start a session first."); restore(); return; }
-          setCmd({open:false, items:[], replaceFrom:0, selected:0});
+          if (!targetId) { reportError("Start a session first."); return; }
+          if (currentKeyRef.current !== commandKey) { reportError("Session changed; submit the skill again in its original Session."); return; }
           send(it.task, it.skill_name);
-          return;  // textarea already cleared; send owns the stream
+          return;
         }
-        flash("Unknown command action.");
-        restore();
+        reportError("Unknown command action.");
       }
-      setCmd({open:false, items:[], replaceFrom:0, selected:0});
+    } catch (error) {
+      reportError(errorMessage(error));
     } finally {
-      dispatchingRef.current = false;
+      dispatchingRef.current.delete(commandKey);
+      setPendingCommands(previous => {
+        const next = {...previous}; delete next[commandKey]; return next;
+      });
     }
   };
   const submitInput = () => {
     const v = taRef.current ? taRef.current.value : "";
     if (!v.trim()) return;
     if (!modelReady) { flash("Choose an available model before sending."); return; }
-    if (loading || dispatchingRef.current) return;  // don't dispatch/send while a chat stream or command dispatch is active
+    if (loading || dispatchingRef.current.has(currentKey)) return;  // don't dispatch/send while a chat stream or command dispatch is active
     if (v.trim().startsWith("/") && (mode === "session" || v.trim().split(/\s+/, 1)[0] === "/compact")) dispatchSlashCommand(v);
     else send(v);
   };
@@ -2779,6 +2779,8 @@ function App() {
     };
     let terminalError = "";
     let serverPersistedError = false;
+    let lastActivity = null;
+    let runEnded = false;
     try {
       const reqBody = runMode === "chat"
         ? {chat_id:runOwnerId, context_type:"chat", message:body, stream:true}
@@ -2792,7 +2794,13 @@ function App() {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const reader = resp.body.getReader();
       for await (const ev of parseSSE(reader)) {
-        if (ev.type === "text") {
+        if (ev.type === "run_activity") {
+          flushTextNow();
+          const run = {run_id:ev.run_id, started_at:ev.started_at, status:ev.status, duration_ms:ev.duration_ms};
+          lastActivity = run;
+          runEnded = ev.phase === "end";
+          dispatchOwnerMsg(runKey, {type:ev.phase === "start" ? "run-start" : ev.phase === "response" ? "run-response" : "run-end", run});
+        } else if (ev.type === "text") {
           setRunsByOwner(prev => {
             const run = prev[runKey];
             if (!run || run.status === "streaming") return prev;
@@ -2821,7 +2829,7 @@ function App() {
           dispatchOwnerMsg(runKey, {type:"add-result", tool_call_id:ev.tool_call_id, tool_name:ev.tool_name, result:ev.result, is_error:ev.is_error});
         } else if (ev.type === "done") {
           flushTextNow();
-          if (typeof ev.full_text === "string") dispatchOwnerMsg(runKey, {type:"finalize", text:ev.full_text});
+          if (typeof ev.full_text === "string" && ev.full_text.trim()) dispatchOwnerMsg(runKey, {type:"finalize", text:ev.full_text});
         } else if (ev.type === "image") {
           dispatchOwnerMsg(runKey, {type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
           if (isViewingRun()) {
@@ -2883,6 +2891,11 @@ function App() {
     } finally {
       if (frameId) cancelAnimationFrame(frameId);
       flushTextNow();
+      if (lastActivity && !runEnded) {
+        dispatchOwnerMsg(runKey, {type:"run-end", run:{...lastActivity,
+          status:terminalError ? "failed" : "cancelled",
+          duration_ms:Math.max(0, Date.now() - Date.parse(lastActivity.started_at))}});
+      }
       if (streamAbortControllersRef.current.get(runKey) === controller) {
         streamAbortControllersRef.current.delete(runKey);
       }
@@ -2959,7 +2972,7 @@ function App() {
     setCtxMenu({ ownerId, mode:targetMode, x, y });
   };
 
-  const empty = messages.length===0 && !loading;
+  const empty = messages.length===0 && !loading && !pendingCommand;
   const uploadPercent = uploading && uploading.key === currentKey ? uploading.percent : 0;
   return (
     <>
@@ -3055,13 +3068,15 @@ function App() {
                 {renderedMessages.map((m,i,grouped) => {
                   const isLast = i===grouped.length-1;
                   const s = cursorActive && isLast && m.type==="assistant";
+                  if (m.type === "run_group") return <RunGroup key={m.run_id} group={m} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
                   if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m}/>;
                   if (m.type === "image_group") return <MemoizedImageGroup key={i} group={m} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt}/>;
                   return <MemoizedStep key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
                 })}
-                {cursorActive && (!renderedMessages.length || renderedMessages[renderedMessages.length - 1].type !== "assistant") && <StreamingCursor/>}
+                {cursorActive && (!renderedMessages.length || !["assistant", "run_group"].includes(renderedMessages[renderedMessages.length - 1].type)) && <StreamingCursor/>}
               </>
             )}
+            {pendingCommand && <CommandProgress command={pendingCommand}/>}
           </div>
         </div>
         {(mode === "chat" || currentId) && <div className={"composer "+mode+"-composer"}>
@@ -3199,10 +3214,10 @@ function App() {
               <div className="composer-trailing">
                 <ModelPicker catalog={modelCatalog} selection={modelSelection}
                   onChange={changeModelSelection}
-                  disabled={!modelCatalog||loading||streaming||!!pendingApproval||!!pendingAsk}/>
+                  disabled={!modelCatalog||loading||streaming||!!pendingApproval||!!pendingAsk||!!pendingCommand}/>
                 <button className={"send-btn"+(loading||streaming||pendingApproval||pendingAsk?" running":"")}
                     onClick={loading||streaming||pendingApproval||pendingAsk ? abortChat : submitInput}
-                    disabled={(loading||streaming||!!pendingApproval||!!pendingAsk) ? false : (!hasText||!modelReady)}
+                    disabled={!!pendingCommand || ((loading||streaming||!!pendingApproval||!!pendingAsk) ? false : (!hasText||!modelReady))}
                     title={loading||streaming?tr("composer.abort"):(pendingApproval||pendingAsk)?tr("composer.abortPending"):tr("composer.send")}>
                   {loading||streaming||pendingApproval||pendingAsk ? <Icon name="stop" size={16}/> : <Icon name="send" size={18}/>}
                 </button>

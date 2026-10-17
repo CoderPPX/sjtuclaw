@@ -58,11 +58,8 @@ const markdown = new MarkdownIt({
 });
 
 const ASSISTANT_CACHE_LIMIT = 160;
-const PREVIEW_CACHE_LIMIT = 24;
 const MAX_ASSISTANT_SOURCE = 600_000;
-const MAX_PREVIEW_SOURCE = 250_000;
 const assistantCache = new Map();
-const previewCache = new Map();
 
 function boundedSource(content, max) {
   const source = String(content || "");
@@ -113,20 +110,8 @@ export function renderAssistantMarkdown(content, { streaming = false, attachment
   return renderWithCache(source, assistantCache, ASSISTANT_CACHE_LIMIT);
 }
 
-export function renderPreviewMarkdown(content) {
-  const source = boundedSource(content, MAX_PREVIEW_SOURCE);
-  const scan = scanMath(source);
-  if (scan.incompleteBlock) return renderNeutralized(source, scan);
-  if (!mathReady && scan.hasMath) {
-    void activateMathPlugin();
-    return markdown.render(source);
-  }
-  return renderWithCache(source, previewCache, PREVIEW_CACHE_LIMIT);
-}
-
 export function clearMarkdownCaches() {
   assistantCache.clear();
-  previewCache.clear();
   if (katexCache) katexCache.clear();
 }
 
@@ -227,4 +212,13 @@ export function activateMathWithModule(mod) {
  */
 function renderNeutralized(source, scan) {
   return markdown.render(neutralizeIncompleteMath(source, scan.blockOpenIdx));
+}
+
+// Attachment previews never guess a language or interpret source as markup.
+export function highlightAttachment(source, filename) {
+  const aliases = {js:"javascript",mjs:"javascript",jsx:"javascript",ts:"typescript",tsx:"typescript",py:"python",sh:"bash",bash:"bash",json:"json",xml:"xml",html:"xml",htm:"xml",css:"css",md:"markdown",markdown:"markdown",sql:"sql",c:"cpp",cpp:"cpp",h:"cpp",hpp:"cpp"};
+  const language = aliases[String(filename || "").split(".").pop().toLowerCase()];
+  if (source.length > 50000 || !language) return markdown.utils.escapeHtml(source);
+  try { return hljs.highlight(source, {language, ignoreIllegals:true}).value; }
+  catch { return markdown.utils.escapeHtml(source); }
 }

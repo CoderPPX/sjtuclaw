@@ -35,7 +35,6 @@ python3 -m pip install --break-system-packages -r requirements.txt
 ```bash
 cp config/models.example.json config/models.json
 cp config/runtime.example.json config/runtime.json
-cp config/documents.example.json config/documents.json
 cp config/soul.example.md config/soul.md
 ```
 
@@ -190,3 +189,20 @@ Session 命令使用 `run_command(command, workdir=".", timeout=None)`，无需 
 相对路径基于绑定 workspace，绝对路径可用；非 Full 要求最终路径在 workspace 内，Full 允许外部路径。当前未启用 OS sandbox，Shell 进程仍可访问 OS 允许的资源。保留旧 data/shells 文件但不恢复其状态。平台验证范围见 [当前架构](doc/architecture-current.md)。
 
 水源工具统一以 `topic_id + post_number` 定位，正文名 `content`；回复整个话题默认楼号 1。批量读取使用 `post_numbers`，点赞/表情重复调用确保添加。创建话题和检查回复通知暂不加载。
+
+### Attachments
+
+Images and PDF files are sent directly to the selected model. PDF support is
+determined by the provider response; unsupported inputs fail explicitly without
+dropping the document. PDF inputs are limited to 32 MiB per file. Office files
+are stored and downloadable but are not parsed by the application.
+
+Preview uses native browser/Qt WebEngine PDF viewing, image display, and a
+read-only source viewer. Text previews show at most 200K characters; syntax
+highlighting is selected by extension and disabled above 50K characters.
+Preview limits do not change the original attachment or model input.
+
+Session file tools follow a compact read/write/edit/shell interface: read_file
+accepts a 1-based offset and optional line limit; write_file creates or completely
+overwrites; edit_file applies unique, non-overlapping replacements in an edits
+array against the original file. Directory listing and search use run_command.

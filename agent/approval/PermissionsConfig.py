@@ -46,7 +46,7 @@ class Rule:
 
     The signature per tool (see PermissionPolicy._signature):
       run_command                       -> the command text
-      create_file/overwrite_file/edit_file -> the path
+      write_file/edit_file -> the path
       copy_attachment_to_workspace      -> target_path
       select_skill                      -> the skill_name
     """

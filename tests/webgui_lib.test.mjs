@@ -15,7 +15,7 @@ import {
 } from "../app/webgui/lib/context.js";
 import { ApiError, errorMessage, parseSSE } from "../app/webgui/lib/api.js";
 import { clearPending, restorePending } from "../app/webgui/lib/runs.js";
-import { activateMathWithModule, clearMarkdownCaches, renderAssistantMarkdown, renderPreviewMarkdown } from "../app/webgui/lib/markdown.js";
+import { activateMathWithModule, clearMarkdownCaches, renderAssistantMarkdown } from "../app/webgui/lib/markdown.js";
 import { groupToolRuns, msgReducer } from "../app/webgui/lib/messages.js";
 import { COMPOSER_LIMITS, resizeComposerTextarea } from "../app/webgui/lib/composer.js";
 import { EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "../app/webgui/lib/models.js";
@@ -81,15 +81,12 @@ test("SSE parser handles split frames, CRLF and a final unterminated frame", asy
   assert.deepEqual(events, [{ type: "text", text: "a" }, { type: "done" }]);
 });
 
-test("Markdown output rejects raw HTML and unsafe links, and preview cache is independent", () => {
+test("Markdown output rejects raw HTML and unsafe links", () => {
   const assistant = renderAssistantMarkdown("<script>alert(1)</script>\n\n```js\nconst x = 1;\n```");
   assert.doesNotMatch(assistant, /<script/i);
   assert.match(assistant, /&lt;script&gt;/i);
   assert.match(assistant, /code-block/);
   assert.doesNotMatch(renderAssistantMarkdown("[unsafe](javascript:alert(1))"), /href=["']javascript:/i);
-  const preview = renderPreviewMarkdown("# attachment preview");
-  assert.match(preview, /attachment preview/);
-  assert.notEqual(preview, assistant);
 });
 
 test("Markdown renders inline and display math as local MathML", () => {
@@ -428,4 +425,82 @@ test("errors show the server's sentence, never the transport noise", () => {
   assert.equal(errorMessage(offline, "Couldn't save."), "Couldn't save.");
   assert.equal(errorMessage(new Error("boom"), "Couldn't save."), "Couldn't save.");
   assert.equal(errorMessage(undefined, "Couldn't save."), "Couldn't save.");
+});
+
+test("attachment highlighting uses explicit languages and escapes source", async () => {
+  const {highlightAttachment} = await import('../app/webgui/lib/markdown.js');
+  assert.match(highlightAttachment('const x = 1;', 'test.js'), /hljs-keyword/);
+  assert.equal(highlightAttachment('<script>alert(1)</script>', 'test.txt'), '&lt;script&gt;alert(1)&lt;/script&gt;');
+  assert.equal(highlightAttachment('<script>', 'test.unknown'), '&lt;script&gt;');
+  assert.equal(highlightAttachment('x'.repeat(50001), 'test.js'), 'x'.repeat(50001));
+});
+
+test("preview eligibility excludes Office binaries and includes source files", async () => {
+  const {isNativePreview} = await import('../app/webgui/lib/context.js');
+  assert.equal(isNativePreview({filename:'doc.docx', mime_type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}), false);
+  assert.equal(isNativePreview({filename:'table.xlsx', mime_type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), false);
+  assert.equal(isNativePreview({filename:'source.py', mime_type:'application/octet-stream'}), true);
+  assert.equal(isNativePreview({filename:'scan.pdf', mime_type:'application/octet-stream'}), true);
+});
+
+test('run duration uses two adjacent units and localized labels', async () => {
+  const {formatRunDuration} = await import('../app/webgui/lib/context.js');
+  for (const [ms, expected] of [[0,'<1s'],[30000,'30s'],[60000,'1min'],[90000,'1min 30s'],[4800000,'1h 20min'],[3630000,'1h'],[91200000,'1d 1h']]) assert.equal(formatRunDuration(ms),expected);
+  assert.equal(formatRunDuration(90000,'zh_CN'),'1分30秒');
+  assert.equal(formatRunDuration(4800000,'zh_TW'),'1小時20分');
+});
+
+test('run grouping collapses process without hiding final answers, errors or images', async () => {
+  const {groupRunMessages} = await import('../app/webgui/lib/messages.js');
+  const run={run_id:'one',status:'completed',duration_ms:90000};
+  const rows=[{type:'user',content:'question'},...[
+    {type:'thinking',content:''}, {type:'assistant',content:'checking',phase:'process'},
+    {type:'tool_call',tool_call_id:'a',tool_name:'read'}, {type:'tool_result',tool_call_id:'a',result:'ok'},
+    {type:'image',attachment_id:'image'}, {type:'assistant',content:'answer',phase:'final'},
+    {type:'error',content:'visible error'},
+  ].map(m=>({...m,run_id:run.run_id,run}))];
+  const grouped=groupRunMessages(rows);
+  assert.equal(grouped[0].type,'user');
+  assert.deepEqual(grouped[1].process.map(m=>m.type),['thinking','assistant','tool_group']);
+  assert.deepEqual(grouped[1].visible.map(m=>m.type),['image','assistant','error']);
+  assert.equal(grouped[1].run.duration_ms,90000);
+});
+
+test('stream lifecycle preserves commentary and assigns final output to its run', async () => {
+  const {msgReducer,groupRunMessages}=await import('../app/webgui/lib/messages.js');
+  let rows=[{type:'user',content:'question'}];
+  const run={run_id:'one',started_at:'2026-10-17T00:00:00Z',status:'running',duration_ms:0};
+  for(const action of [{type:'run-start',run},{type:'run-response'}, {type:'widen',text:'checking'},
+    {type:'add-tool',tool_call_id:'a',tool_name:'read',arguments:{}},
+    {type:'add-result',tool_call_id:'a',result:'ok'}, {type:'run-response'},
+    {type:'widen',text:'answer'}, {type:'finalize',text:'answer'},
+    {type:'run-end',run:{...run,status:'completed',duration_ms:90000}}]) rows=msgReducer(rows,action);
+  const group=groupRunMessages(rows)[1];
+  assert.equal(group.process[0].content,'checking');
+  assert.deepEqual(group.visible.map(m=>m.content),['answer']);
+  assert.equal(group.run.status,'completed');
+  rows=msgReducer(rows,{type:'run-start',run:{...run,run_id:'two'}});
+  rows=msgReducer(rows,{type:'widen',text:'next'});
+  assert.equal(groupRunMessages(rows).at(-1).run_id,'two');
+  assert.equal(groupRunMessages(rows)[1].visible[0].content,'answer');
+});
+
+test('a tool call immediately moves its preamble into the process', async () => {
+  const {msgReducer,groupRunMessages}=await import('../app/webgui/lib/messages.js');
+  const run={run_id:'one',started_at:'2026-10-17T00:00:00Z',status:'running',duration_ms:0};
+  let rows=msgReducer([],{type:'run-start',run});
+  rows=msgReducer(rows,{type:'widen',text:'I will check'});
+  assert.equal(groupRunMessages(rows)[0].visible.length,1);
+  rows=msgReducer(rows,{type:'add-tool',tool_name:'read',tool_call_id:'a',arguments:{}});
+  assert.equal(groupRunMessages(rows)[0].visible.length,0);
+  assert.equal(groupRunMessages(rows)[0].process[0].content,'I will check');
+});
+
+test('command outcomes survive owner refresh but explicit clear removes them', () => {
+  let messages=msgReducer([],{type:'add-cmd',result:{title:'Compacted',lines:['done']},local_command:true});
+  messages=msgReducer(messages,{type:'set',msgs:[{type:'assistant',content:'answer'}],preserve_commands:true});
+  assert.deepEqual(messages.map(message=>message.type),['assistant','cmd']);
+  messages=msgReducer(messages,{type:'set',msgs:[{type:'assistant',content:'answer'}],preserve_commands:true});
+  assert.equal(messages.filter(message=>message.type==='cmd').length,1);
+  assert.deepEqual(msgReducer(messages,{type:'set',msgs:[]}),[]);
 });

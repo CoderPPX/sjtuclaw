@@ -52,6 +52,18 @@ class AttachmentInlinePreviewTest(unittest.TestCase):
         self.assertEqual(response.headers["content-type"], "application/pdf")
         self.assertTrue(response.headers["content-disposition"].startswith("inline;"))
 
+    def test_pdf_extension_normalizes_generic_inline_mime(self) -> None:
+        attachment = self.index.createAttachment(
+            session_id="session-1", content=b"%PDF-1.7 synthetic",
+            filename="scan.pdf", mime_type="application/octet-stream",
+            source=SOURCE_WEB_UPLOAD,
+        )
+        response = self.client.get(
+            f"/attachments/{attachment.attachment_id}",
+            params={"session_id": "session-1", "inline": "true"},
+        )
+        self.assertEqual(response.headers["content-type"], "application/pdf")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from agent.attachments.Attachment import Attachment, SOURCE_MODEL_GENERATED  # noqa: E402
 from agent.context.ContextBuilder import ContextBuilder  # noqa: E402
 from agent.context.RuntimeConfig import RuntimeConfig  # noqa: E402
-from agent.documents.DocumentConfig import ImageConfig  # noqa: E402
+from agent.attachments.ImageConfig import ImageConfig  # noqa: E402
 from agent.runtime.StreamEvents import ImageEvent  # noqa: E402
 from gateway.GatewayServer import _serializeEvent  # noqa: E402
 

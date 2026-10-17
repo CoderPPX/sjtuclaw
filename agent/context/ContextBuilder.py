@@ -4,7 +4,7 @@ from typing import Any
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, ToolReturnPart
 from agent.context.RuntimeConfig import RuntimeConfig
 from agent.memory.MemoryStore import MemoryStore
-from agent.documents.DocumentConfig import ImageConfig
+from agent.attachments.ImageConfig import ImageConfig
 from agent.attachments.ImageValidator import validateImage
 from agent.conversations.Conversation import ConversationRecord
 
@@ -58,7 +58,9 @@ class ContextBuilder:
             data = self._attachment_service.loadContent(owner_id, attachment.attachment_id)
             if data is not None:
                 return "\n".join([*lines, "```", data.decode("utf-8", errors="replace"), "```"])
-        if attachment.mime_type.startswith("image/"):
+        if attachment.mime_type == "application/pdf" or attachment.filename.lower().endswith(".pdf"):
+            lines.append("PDF 原文件直接作为模型输入；不提供本地解析，模型不支持时请求将失败。")
+        elif attachment.mime_type.startswith("image/"):
             lines.append("图片附件：视觉模型会接收像素；非视觉模型不能查看图片。")
         else:
             lines.append(f"内容未内联。请调用 read_attachment(attachment_id={attachment.attachment_id})。")
@@ -84,7 +86,7 @@ class ContextBuilder:
             if attachments:
                 blocks.append("[Attachments]\n" + "\n".join(
                     f"- [Attachment id={a.attachment_id}] {a.filename} ({a.size} bytes, {a.mime_type}, source={a.source}) - "
-                    + ("视觉模型可查看图片" if a.mime_type.startswith("image/") else f"read_attachment(attachment_id={a.attachment_id})") for a in attachments))
+                    + ("PDF 原文件直接发送给模型" if a.mime_type == "application/pdf" or a.filename.lower().endswith(".pdf") else "视觉模型可查看图片" if a.mime_type.startswith("image/") else f"read_attachment(attachment_id={a.attachment_id})") for a in attachments))
         if include_skills and owner.selected_skill and self._skill_registry:
             skill = self._skill_registry.get(owner.selected_skill)
             if skill is not None:

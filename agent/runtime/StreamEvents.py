@@ -7,6 +7,17 @@ from typing import Any
 
 
 @dataclass
+class RunActivityEvent:
+    """Run lifecycle/response boundaries, without exposing private reasoning."""
+
+    run_id: str
+    phase: str
+    started_at: str
+    status: str = "running"
+    duration_ms: int = 0
+
+
+@dataclass
 class AssistantDeltaEvent:
     """Incremental assistant text (one token/fragment)."""
 
@@ -115,7 +126,7 @@ class AskUserRequiredEvent:
 
 
 RuntimeEvent = (
-    AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent
+    RunActivityEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent
     | StatusEvent | ApprovalRequiredEvent | ApprovalAutoApprovedEvent | ImageEvent
     | AskUserRequiredEvent
 )

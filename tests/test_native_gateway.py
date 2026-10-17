@@ -89,7 +89,7 @@ class NativeGatewayTest(unittest.TestCase):
         self.assertEqual(self.client.post('/approvals/'+item.interaction_id+'/approve').status_code,404)
         self.assertFalse(item.future.done())
     def test_approval_decision_is_once_and_owner_id_is_correct(self):
-        item=self.interaction('approval',{'tool_name':'create_file','arguments':{'path':'x'}})
+        item=self.interaction('approval',{'tool_name':'write_file','arguments':{'path':'x'}})
         response=self.client.get('/approvals/'+item.interaction_id).json()
         self.assertEqual(response['chat_id'],item.owner_id)
         self.assertEqual(response['run_id'],item.run_id)

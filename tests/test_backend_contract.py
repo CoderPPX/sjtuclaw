@@ -131,14 +131,14 @@ class RuntimeEventSerializationContractTest(unittest.TestCase):
             (
                 ApprovalAutoApprovedEvent(
                     approval_id="approval-2",
-                    tool_name="create_file",
+                    tool_name="write_file",
                     arguments={"path": "x.txt"},
                     reason="mode: full",
                 ),
                 {
                     "type": "approval_auto_approved",
                     "approval_id": "approval-2",
-                    "tool_name": "create_file",
+                    "tool_name": "write_file",
                     "arguments": {"path": "x.txt"},
                     "reason": "mode: full",
                 },

@@ -55,7 +55,13 @@ export function isNativePreview(att) {
   if (!att) return false;
   const mime = (att.mime_type || "").toLowerCase();
   const name = (att.filename || "").toLowerCase();
-  return mime.startsWith("image/") || mime.includes("pdf") || name.endsWith(".pdf");
+  return mime.startsWith("image/") || mime === "application/pdf" || name.endsWith(".pdf") || isTextAttachment(att);
+}
+
+export function isTextAttachment(att) {
+  const mime = (att?.mime_type || "").toLowerCase();
+  return mime.startsWith("text/") || /^application\/(?:json|xml|javascript|x-javascript|yaml|x-yaml)$/.test(mime) || /\+(?:json|xml)$/.test(mime)
+    || /\.(txt|md|markdown|csv|tsv|json|xml|html?|css|js|jsx|mjs|ts|tsx|py|sh|bash|sql|c|cpp|h|hpp|yaml|yml|toml|ini|log)$/i.test(att?.filename || "");
 }
 
 export function fmtTime(iso) {
@@ -109,4 +115,19 @@ export function localDateTimeToIso(date, time) {
   if (Number.isNaN(value.getTime())) return { error: "Choose a valid date and time." };
   if (value.getTime() <= Date.now()) return { error: "One-shot tasks must be scheduled in the future." };
   return { iso: isoWithLocalOffset(value) };
+}
+
+// Duration is stored as milliseconds; display at most two adjacent units.
+export function formatRunDuration(milliseconds, locale = "en") {
+  const seconds = Math.max(0, Math.floor((Number(milliseconds) || 0) / 1000));
+  const chinese = locale.startsWith("zh");
+  if (seconds < 1) return chinese ? "<1秒" : "<1s";
+  const units = chinese ? [[86400,"天"],[3600,"小时"],[60,"分"],[1,"秒"]]
+    : [[86400,"d"],[3600,"h"],[60,"min"],[1,"s"]];
+  if (locale === "zh_TW") units[1][1] = "小時";
+  const start = units.findIndex(([size]) => seconds >= size);
+  return units.slice(start, start + 2).map(([size, suffix], i) => {
+    const value = i === 0 ? Math.floor(seconds / size) : Math.floor((seconds % units[start][0]) / size);
+    return value ? `${value}${suffix}` : "";
+  }).filter(Boolean).join(chinese ? "" : " ");
 }

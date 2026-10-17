@@ -54,14 +54,14 @@ class RiskHintTest(unittest.TestCase):
         self.assertEqual("", riskHint("run_command", _cmd("")))
         self.assertEqual("", riskHint("run_command", {}))
 
-    def test_overwrite_file_hinted(self):
-        self.assertIn("overwrites", riskHint("overwrite_file", {"path": "a.txt", "content": "x"}))
+    def test_write_overwrite_hinted(self):
+        self.assertIn("overwrites", riskHint("write_file", {"path": "a.txt", "content": "x", "operation": "overwrite"}))
 
     def test_non_command_tools(self):
-        # create_file / edit_file / copy_attachment_to_workspace / new_shell /
+        # write_file (create) / edit_file / copy_attachment_to_workspace /
         # select_skill have no notable hint.
-        self.assertEqual("", riskHint("create_file", {"path": "a.txt", "content": "x"}))
-        self.assertEqual("", riskHint("edit_file", {"path": "a.txt", "old_string": "a", "new_string": "b"}))
+        self.assertEqual("", riskHint("write_file", {"path": "a.txt", "content": "x"}))
+        self.assertEqual("", riskHint("edit_file", {"path": "a.txt", "edits": [{"old_text": "a", "new_text": "b"}]}))
         self.assertEqual("", riskHint("copy_attachment_to_workspace", {"attachment_id": "x", "target_path": "y"}))
         self.assertEqual("", riskHint("new_shell", {"cwd": "."}))
         self.assertEqual("", riskHint("select_skill", {"skill_name": "x", "reason": "r"}))

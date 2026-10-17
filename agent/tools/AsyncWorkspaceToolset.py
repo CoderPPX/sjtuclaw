@@ -4,18 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-import os
 from pathlib import Path
-import re
-import tempfile
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import StrictInt
+from pydantic import Field, StrictInt
 from pydantic_ai import ApprovalRequired, RunContext, ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
 
 from agent.runtime.RunDeps import PydanticRunDeps
 from agent.runtime.ToolResultPolicy import limitResult
+from agent.workspace.FileOperations import (Replacement, FileOperationError, readFile, prepareEdit, snapshot, fingerprint, atomicWrite)
 from agent.workspace.PathResolver import PathResolver, PathResolverError
 
 
@@ -52,18 +50,19 @@ def _authorize(
         raise ApprovalRequired(metadata={"reason": decision.reason, "arguments": arguments})
 
 
-def _atomicWrite(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+def _target(ctx: RunContext[PydanticRunDeps], path: str) -> Path:
+    return _resolver(ctx).resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
+
+
+def _authorizeWrite(ctx: RunContext[PydanticRunDeps], name: str, arguments: dict[str, Any], target: Path, original: bytes | None) -> None:
+    # Bind deferred approval to the file version actually shown to the user.
+    key = ctx.tool_call_id or name + ":" + str(target)
+    current = (str(target), fingerprint(original))
+    previous = ctx.deps.file_write_snapshots.get(key)
+    if ctx.tool_call_approved and previous is not None and previous != current:
+        raise ToolFailed("File changed while awaiting approval; re-read and retry")
+    ctx.deps.file_write_snapshots[key] = current
+    _authorize(ctx, name, arguments, "workspace_write")
 
 
 def buildAsyncWorkspaceToolset() -> FunctionToolset:
@@ -86,152 +85,78 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         return datetime.now().astimezone().isoformat()
 
     @toolset.tool
-    async def list_dir(
-        ctx: RunContext[PydanticRunDeps],
-        path: str = "",
-    ) -> str:
-        """List files and directories under a workspace-relative or permitted absolute path."""
-        resolver = _resolver(ctx)
-        try:
-            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full") if path else resolver.resolve(".", allow_external=ctx.deps.owner.approval_mode == "full")
-        except PathResolverError as error:
-            raise ToolFailed(str(error)) from error
-        if not target.is_dir():
-            raise ToolFailed(f"Not a directory: {path}")
-        entries = await asyncio.to_thread(
-            lambda: sorted(target.iterdir(), key=lambda value: (not value.is_dir(), value.name.lower()))
-        )
-        return "\n".join(
-            f"{entry.name}\t[{'dir' if entry.is_dir() else 'file'}]"
-            for entry in entries
-        ) or "(empty)"
-
-    @toolset.tool
     async def read_file(
         ctx: RunContext[PydanticRunDeps],
         path: str,
-        max_bytes: int = 200_000,
-    ) -> str:
-        """Read a UTF-8 text file at a workspace-relative or permitted absolute path."""
-        resolver = _resolver(ctx)
+        offset: Annotated[StrictInt, Field(ge=1)] = 1,
+        limit: Annotated[StrictInt, Field(ge=1)] | None = None,
+    ) -> dict[str, Any]:
+        """Read UTF-8 text without adding line-number prefixes.
+
+        path is workspace-relative or a permitted absolute path. offset is a
+        1-based line number; limit is the maximum line count, not an end line.
+        Omit limit to read until EOF or the shared output budget. Continue with
+        next_offset when eof=false. truncated=true means the budget stopped the
+        read; choosing a smaller limit is not truncation. Binary/invalid UTF-8
+        files fail explicitly. Use run_command for searching and directories.
+        """
         try:
-            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
-        except PathResolverError as error:
+            return await asyncio.to_thread(readFile, _target(ctx, path), offset, limit)
+        except (OSError, UnicodeError, FileOperationError, PathResolverError) as error:
             raise ToolFailed(str(error)) from error
-        if not target.is_file():
-            raise ToolFailed(f"Not a file: {path}")
-        limit = max(1, min(int(max_bytes), 1_000_000))
-        def read() -> bytes:
-            with target.open("rb") as handle:
-                return handle.read(limit + 1)
-        data = await asyncio.to_thread(read)
-        limit = max(1, min(int(max_bytes), 1_000_000))
-        text = data[:limit].decode("utf-8", errors="replace")
-        return limitResult(text, truncated=len(data) > limit)
-
-    @toolset.tool
-    async def search_file(
-        ctx: RunContext[PydanticRunDeps],
-        pattern: str,
-        path: str = "",
-        regex: bool = False,
-        max_results: int = 100,
-    ) -> str:
-        """Search text files below a workspace path."""
-        resolver = _resolver(ctx)
-        try:
-            root = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full") if path else resolver.resolve(".", allow_external=ctx.deps.owner.approval_mode == "full")
-        except PathResolverError as error:
-            raise ToolFailed(str(error)) from error
-        expression = re.compile(pattern) if regex else None
-        cap = max(1, min(int(max_results), 500))
-
-        def search() -> list[str]:
-            results: list[str] = []
-            candidates = [root] if root.is_file() else root.rglob("*")
-            for candidate in candidates:
-                if len(results) >= cap or not candidate.is_file():
-                    continue
-                if any(part in {".git", "node_modules", "__pycache__", ".venv"} for part in candidate.parts):
-                    continue
-                if ctx.deps.owner.approval_mode != "full" and not resolver.validate(candidate):
-                    continue
-                try:
-                    text = candidate.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                for line_no, line in enumerate(text.splitlines(), 1):
-                    matched = bool(expression.search(line)) if expression else pattern in line
-                    if matched:
-                        results.append(f"{candidate.relative_to(root.parent)}:{line_no}:{line}")
-                        if len(results) >= cap:
-                            break
-            return results
-
-        return "\n".join(await asyncio.to_thread(search)) or "No matches."
 
     @toolset.tool(sequential=True)
-    async def create_file(
-        ctx: RunContext[PydanticRunDeps],
-        path: str,
-        content: str,
-    ) -> str:
-        """Create a new workspace file atomically."""
-        _authorize(ctx, "create_file", {"path": path}, "workspace_write")
-        resolver = _resolver(ctx)
-        try:
-            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
-        except PathResolverError as error:
-            raise ToolFailed(str(error)) from error
-        if target.exists():
-            raise ToolFailed(f"File already exists: {path}")
-        await asyncio.to_thread(_atomicWrite, target, content)
-        return f"Created: {path}"
+    async def write_file(
+        ctx: RunContext[PydanticRunDeps], path: str, content: str,
+    ) -> dict[str, Any]:
+        """Create or fully overwrite a UTF-8 file, creating parent directories.
 
-    @toolset.tool(sequential=True)
-    async def overwrite_file(
-        ctx: RunContext[PydanticRunDeps],
-        path: str,
-        content: str,
-    ) -> str:
-        """Atomically replace or create a workspace file."""
-        _authorize(ctx, "overwrite_file", {"path": path}, "workspace_write")
-        resolver = _resolver(ctx)
+        Use for new files and intentional complete rewrites. Use edit_file for
+        targeted changes. Existing files are replaced in full; there is no append
+        mode. path is workspace-relative or a permitted absolute path.
+        """
         try:
-            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
-        except PathResolverError as error:
+            if "\0" in content:
+                raise FileOperationError("content contains NUL; binary writes are unsupported")
+            target = _target(ctx, path)
+            original = await asyncio.to_thread(snapshot, target)
+            operation = "create" if original is None else "overwrite"
+            _authorizeWrite(ctx, "write_file", {"path": path, "resolved_path": str(target),
+                "operation": operation, "content": content}, target, original)
+            if _target(ctx, path) != target:
+                raise FileOperationError("Target path changed; retry the operation")
+            encoded = content.encode("utf-8")
+            await asyncio.to_thread(atomicWrite, target, encoded, original)
+            return {"path": str(target), "operation": operation, "bytes_written": len(encoded)}
+        except (OSError, UnicodeError, FileOperationError, PathResolverError) as error:
             raise ToolFailed(str(error)) from error
-        await asyncio.to_thread(_atomicWrite, target, content)
-        return f"Overwritten: {path}"
 
     @toolset.tool(sequential=True)
     async def edit_file(
-        ctx: RunContext[PydanticRunDeps],
-        path: str,
-        old_string: str,
-        new_string: str,
-        replace_all: bool = False,
-    ) -> str:
-        """Edit a workspace file with unique-match protection."""
-        _authorize(ctx, "edit_file", {"path": path}, "workspace_write")
-        resolver = _resolver(ctx)
+        ctx: RunContext[PydanticRunDeps], path: str,
+        edits: Annotated[list[Replacement], Field(min_length=1)],
+    ) -> dict[str, Any]:
+        """Precisely edit an existing UTF-8 file using one or more replacements.
+
+        Each edits[].old_text must match a unique, non-overlapping region of the
+        ORIGINAL file. All replacements are validated before any write; they do
+        not run sequentially against earlier results. Merge overlapping edits.
+        new_text="" deletes the matched text. Preserve exact spaces and tabs;
+        no fuzzy matching or replace_all. BOM and existing line endings are
+        preserved. Use write_file to create files. Re-read after a conflict.
+        """
         try:
-            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
-        except PathResolverError as error:
+            target = _target(ctx, path)
+            original = await asyncio.to_thread(snapshot, target)
+            encoded, diff = await asyncio.to_thread(prepareEdit, original, edits)
+            _authorizeWrite(ctx, "edit_file", {"path": path, "resolved_path": str(target),
+                "edits": [edit.model_dump() for edit in edits]}, target, original)
+            if _target(ctx, path) != target:
+                raise FileOperationError("Target path changed; retry the operation")
+            await asyncio.to_thread(atomicWrite, target, encoded, original)
+            return limitResult({"path": str(target), "replacements": len(edits), "diff": diff})
+        except (OSError, UnicodeError, FileOperationError, PathResolverError) as error:
             raise ToolFailed(str(error)) from error
-        text = await asyncio.to_thread(target.read_text, encoding="utf-8")
-        count = text.count(old_string)
-        if not old_string:
-            raise ToolFailed("old_string must not be empty")
-        if count == 0:
-            raise ToolFailed("old_string was not found")
-        if count > 1 and not replace_all:
-            raise ToolFailed(f"old_string matched {count} times")
-        updated = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
-        if updated == text:
-            raise ToolFailed("edit produced no change")
-        await asyncio.to_thread(_atomicWrite, target, updated)
-        return f"Edited: {path}"
 
     @toolset.tool(sequential=True)
     async def run_command(

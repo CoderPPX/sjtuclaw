@@ -15,10 +15,6 @@ PyQt6-WebEngine
 
 # Multimodal input + document parsing (master)
 Pillow
-pdfplumber
-pypdfium2
-python-docx
-openpyxl
 
 # Feishu bot entry point (app.feishu)
 lark-oapi

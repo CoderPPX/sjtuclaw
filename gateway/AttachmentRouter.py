@@ -85,7 +85,7 @@ def createAttachmentRouter(
             raise HTTPException(status_code=404, detail="Attachment file not found")
         return FileResponse(
             path,
-            media_type=att.mime_type,
+            media_type="application/pdf" if inline and att.filename.lower().endswith(".pdf") else att.mime_type,
             filename=att.filename,
             content_disposition_type="inline" if inline else "attachment",
         )

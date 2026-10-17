@@ -8,10 +8,6 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-from agent.documents.DocumentConfig import loadDocumentConfig
-from agent.documents.DocumentParser import DocumentParser
-from agent.documents.DocumentPreviewService import DocumentPreviewService
-from agent.documents.MultimodalDocumentBackend import LLMMultimodalDocumentBackend
 from pathlib import Path
 from agent.providers.ModelLoader import loadModelCatalog
 from agent.providers.ModelCatalog import ModelCatalog
@@ -77,7 +73,6 @@ _command_executor: CommandExecutor | None = None
 _attachment_store: AttachmentStore | None = None
 _attachment_index: AttachmentIndex | None = None
 _download_registry: DownloadRegistry | None = None
-_preview_service: DocumentPreviewService | None = None
 _permission_rules: PermissionRules | None = None
 _scheduler_manager: SchedulerManager | None = None
 _context_builder: ContextBuilder | None = None
@@ -117,7 +112,7 @@ def buildRuntime() -> None:
 def _buildRuntime() -> None:
     """Initialize the single native backend and optional integrations once."""
     global _session_manager, _chat_manager, _memory_store, _skill_registry
-    global _workspace_manager, _command_executor, _attachment_store, _attachment_index, _download_registry, _preview_service
+    global _workspace_manager, _command_executor, _attachment_store, _attachment_index, _download_registry
     global _permission_rules, _scheduler_manager
     global _interaction_broker, _pydantic_runner, _conversation_repository
     global _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
@@ -131,11 +126,9 @@ def _buildRuntime() -> None:
     default_context = _model_catalog.resolve()
     config = default_context.config
     _model_name = f"{default_context.selection.provider_id}:{config.model}"
-    doc_config = loadDocumentConfig()
     auxiliary_client = PydanticCatalogClient(_model_catalog)
     rc = RuntimeConfig()
     cb = ContextBuilder(rc)
-    cb.setImageConfig(doc_config.image)
     _runtime_config = rc
     _context_builder = cb
     te = TokenEstimator()
@@ -146,14 +139,6 @@ def _buildRuntime() -> None:
     _command_executor = CommandExecutor()
     _attachment_store = AttachmentStore()
     _attachment_index = AttachmentIndex(_attachment_store)
-    _multimodal_backend = LLMMultimodalDocumentBackend(
-        auxiliary_client, max_tokens=doc_config.vision.max_tokens,
-    )
-    _document_parser = DocumentParser(doc_config.parse, _multimodal_backend)
-    _preview_service = DocumentPreviewService(
-        _attachment_index, _document_parser, doc_config.parse,
-        Path(doc_config.preview.cache_dir), doc_config.preview.max_workers,
-    )
     _download_registry = DownloadRegistry()
     _permissions_config = loadPermissionsConfig()
     _permission_rules = PermissionRules(_permissions_config)
@@ -350,7 +335,6 @@ def _buildRuntime() -> None:
         workspace_manager=_workspace_manager,
         command_executor=_command_executor,
         attachment_service=_attachment_index,
-        document_parser=_document_parser,
         download_registry=_download_registry,
         mcp_toolsets=_pydantic_mcp_toolsets,
         skill_registry=_skill_registry,
@@ -448,10 +432,6 @@ def getAttachmentIndex() -> AttachmentIndex:
 def getDownloadRegistry() -> DownloadRegistry:
     assert _download_registry is not None
     return _download_registry
-
-def getPreviewService() -> DocumentPreviewService:
-    assert _preview_service is not None
-    return _preview_service
 
 def getPermissionRules() -> PermissionRules:
     assert _permission_rules is not None
@@ -625,7 +605,6 @@ def buildGatewayApp(session_manager: ConversationService):
         command_registry=getCommandRegistry(),
         intent_executor=IntentExecutor(session_manager, getChatService(), permission_rules=getPermissionRules()),
         scheduler_manager=getSchedulerManager(),
-        preview_service=getPreviewService(),
         skill_registry=getSkillRegistry(),
         chat_manager=getChatService(),
         workflow_registry=getWorkflowRegistry(),

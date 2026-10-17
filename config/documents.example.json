@@ -1,6 +1,0 @@
-{
-  "parse": {"method": "auto", "max_pages": 200, "max_chars": 200000, "max_table_rows": 200},
-  "vision": {"max_tokens": 65536, "scale": 2.0},
-  "preview": {"cache_dir": "data/document_previews", "max_workers": 2},
-  "image": {"max_bytes": 8388608, "allowed_mime": ["image/jpeg", "image/png", "image/gif", "image/webp"]}
-}
