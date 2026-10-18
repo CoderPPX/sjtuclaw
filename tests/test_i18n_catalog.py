@@ -33,7 +33,7 @@ from app.i18n.Locale import (  # noqa: E402
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 #: ``t("a.b")`` / ``tr("a.b")`` call sites, including keyword-argument form.
 _KEY_AT_CALL_SITE = re.compile(r"\b(?:t|tr)\(\s*[\"']([A-Za-z][\w]*\.[\w.]+)[\"']")
-_JS_SOURCES = ("app/webgui/app.jsx", "app/webgui/lib/i18n.js")
+_JS_SOURCES = tuple(str(p.relative_to(_PROJECT_ROOT)) for p in sorted((_PROJECT_ROOT/"app/webgui").rglob("*")) if p.suffix in {".js",".jsx"} and p.name not in {"app.js","katex-chunk.js"})
 #: Site identifiers that build a translation key at runtime.
 _SITE_IDS = re.compile(r"const SJTU_SITES = \[(.*?)\];", re.S)
 _SITE_ID = re.compile(r'\{key:\s*"(\w+)"')
@@ -182,3 +182,45 @@ class TranslationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DisplayBoundaryCoverageTest(unittest.TestCase):
+    def test_visible_jsx_literals_have_an_explicit_translation_or_protocol_exemption(self) -> None:
+        source = (_PROJECT_ROOT / "app/webgui/app.jsx").read_text()
+        # Values are deliberately narrow: identities, wire formats and example
+        # syntax stay unchanged. Buttons, accessible names and prose do not.
+        protocol = {"OpenAI Chat", "Anthropic Messages", "reasoning_effort", "enable_thinking",
+                    "OpenClaw", "SJTUClaw", "edit_file →", "Cron"}
+        text_nodes = re.findall(r">([^<>{}\n]+)</[A-Za-z][\w.-]*\s*>", source)
+        untranslated = {text.strip() for text in text_nodes
+                        if re.search(r"[A-Za-z\u4e00-\u9fff]", text)
+                        and not re.search(r"[=;`\"']", text)
+                        and text.strip() not in protocol}
+        self.assertEqual(untranslated, set())
+        attributes = re.findall(r'\b(?:title|placeholder|aria-label|alt)="([^"\n]+)"', source)
+        self.assertEqual(set(attributes) - protocol - {"/home/you/project/backend", "*/15 * * * *"}, set())
+
+    def test_css_does_not_reintroduce_generated_english_labels(self) -> None:
+        root = _PROJECT_ROOT / "app/webgui"
+        for name in ("app.css", "chatgpt.css", "index.html"):
+            source = (root / name).read_text()
+            words = re.findall(r"content:\s*[\"']([^\"']+)[\"']", source)
+            self.assertEqual({word for word in words if re.search(r"[A-Za-z]", word)} - {"you"}, set())
+        self.assertRegex((root / "app.css").read_text(), r"\.user-prompt::before\s*\{\s*display:\s*none")
+
+    def test_all_display_enums_have_translations(self) -> None:
+        groups = {
+            "permissions": ("ask", "accept_edits", "plan", "full"),
+            "models.effort": ("low", "medium", "high", "xhigh"),
+            "tasks.status": ("waiting", "disabled", "queued", "running", "completed", "failed",
+                             "canceled", "cancelled", "abandoned", "unknown"),
+            "approval.risk": ("overwrite", "recursiveDelete", "sudo", "remoteScript", "format",
+                              "diskWrite", "permissions", "redirect"),
+        }
+        for locale in LOCALES:
+            catalog = _catalog(locale)
+            for prefix, values in groups.items():
+                for value in values:
+                    self.assertIn(f"{prefix}.{value}", catalog)
+        self.assertEqual(_catalog("zh_CN")["permissions.accept_edits"], "允许编辑")
+        self.assertEqual(_catalog("zh_TW")["permissions.accept_edits"], "允許編輯")

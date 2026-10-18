@@ -1,4 +1,6 @@
 """Native interaction decisions and the independent permission rule service."""
+
+from agent.UserMessages import LocalizedText
 from typing import Any, Literal
 import asyncio
 from fastapi import APIRouter, HTTPException
@@ -32,13 +34,13 @@ def createApprovalRouter(rules: PermissionRules, broker: InteractionBroker, repo
         for item in await repository.listInteractions("approval"):
             if item["interaction_id"] == approval_id:
                 return interactionResponse(item)
-        raise HTTPException(status_code=404, detail="Approval not found")
+        raise HTTPException(status_code=404, detail=LocalizedText('errors.approvalNotFound', "Approval not found"))
 
     async def decide(approval_id: str, approved: bool, reason: str = "") -> dict[str, Any]:
         if await broker.get(approval_id, "approval") is None:
-            raise HTTPException(status_code=404, detail="Approval is no longer pending")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.approvalEnded', "Approval is no longer pending"))
         if not await broker.resolve(approval_id, {"approved": approved, "reason": reason}):
-            raise HTTPException(status_code=409, detail="Approval already resolved")
+            raise HTTPException(status_code=409, detail=LocalizedText('errors.approvalEnded', "Approval already resolved"))
         return {"approval_id": approval_id, "status": "approved" if approved else "rejected", "reason": reason}
 
     @router.post("/{approval_id}/approve")
@@ -56,7 +58,7 @@ def createApprovalRouter(rules: PermissionRules, broker: InteractionBroker, repo
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         except OSError as error:
-            raise HTTPException(status_code=500, detail="Failed to save permission rule") from error
+            raise HTTPException(status_code=500, detail=LocalizedText('errors.permissionSave', "Failed to save permission rule")) from error
         return {"ok": True, "rule": rule.toDict()}
     return router
 

@@ -6,6 +6,7 @@ from dataclasses import asdict
 from agent.runtime.ToolResultPolicy import serialize
 from agent.shell.CommandExecutor import CommandExecutor
 from agent.workflows.Workflow import WorkflowSpec
+from agent.UserMessages import LocalizedText, errorDescriptor, messageDescriptor
 
 import asyncio
 import threading
@@ -476,6 +477,8 @@ class PydanticConversationRunner:
                             {
                                 "tool_name": request.tool_name,
                                 "arguments": approval_arguments,
+                                "risk_hint":riskHint(request.tool_name, approval_arguments),
+                                "risk_hint_ui":messageDescriptor(riskHint(request.tool_name, approval_arguments)),
                             },
                             owner_type=owner_type, owner_id=owner_id,
                         )
@@ -563,7 +566,7 @@ class PydanticConversationRunner:
                     await self._repository.finishRun(run_id, "cancelled")
                 emit(AssistantDoneEvent(text=""))
                 emit(StatusEvent(status="Idle"))
-                return "(aborted)"
+                return LocalizedText("errors.runCancelled", "(aborted)")
             except asyncio.CancelledError:
                 cancelled_history = captured_messages if "captured_messages" in locals() and captured_messages else (
                     deferred_history[0]
@@ -580,7 +583,7 @@ class PydanticConversationRunner:
                     await self._repository.finishRun(run_id, "cancelled")
                 emit(AssistantDoneEvent(text=""))
                 emit(StatusEvent(status="Idle"))
-                return "(aborted)"
+                return LocalizedText("errors.runCancelled", "(aborted)")
             except Exception as error:
                 # Persist the failed turn: the user message and an error
                 # notice stay in native history so reload preserves the error
@@ -592,10 +595,11 @@ class PydanticConversationRunner:
                     from pydantic_ai.exceptions import UsageLimitExceeded
                     limited = isinstance(error, UsageLimitExceeded)
                     message = f"达到本轮上限：{error}。已保存进展，可发送‘继续’。" if limited else str(error)
+                    error_ui = {"code":"errors.runLimit","params":{}} if limited else errorDescriptor(error,"errors.agentFailed")
                     if "capability" in locals() and capability.messages:
-                        owner.history.append(ModelResponse(parts=[TextPart(content=message)], metadata={"error": True, **({"limit_reached": True} if limited else {})}))
+                        owner.history.append(ModelResponse(parts=[TextPart(content=message)], metadata={"error": True, "error_ui":error_ui, **({"limit_reached": True} if limited else {})}))
                     else:
-                        await self._persistFailedTurn(owner, prompt, message)
+                        await self._persistFailedTurn(owner, prompt, message, error_ui)
                     finishDisplay("limited" if limited else "failed")
                     await self._save(owner_type, owner_id, owner, expected_version)
                 except Exception as persist_error:
@@ -611,9 +615,9 @@ class PydanticConversationRunner:
                         usage={"main": asdict(usage) if "usage" in locals() else {}, "auxiliary": auxiliary_calls},
                     )
                 if isinstance(error, UsageLimitExceeded):
-                    emit(AssistantDoneEvent(text=message))
+                    emit(AssistantDoneEvent(text=message, ui_message=error_ui))
                     emit(StatusEvent(status="Idle"))
-                    return message
+                    return LocalizedText("errors.runLimit", message)
                 raise
             finally:
                 emit(RunActivityEvent(run_id, "end", started_at,
@@ -775,20 +779,20 @@ class PydanticConversationRunner:
             is_pdf = attachment.mime_type == "application/pdf" or attachment.filename.lower().endswith(".pdf")
             if is_pdf:
                 if len(data) > 32 * 1024 * 1024:
-                    raise ValueError("PDF exceeds the 32 MiB input limit")
+                    raise ValueError(LocalizedText("errors.pdfTooLarge", "PDF exceeds the 32 MiB input limit"))
                 if not data.startswith(b"%PDF-"):
-                    raise ValueError("Invalid PDF file")
+                    raise ValueError(LocalizedText("errors.pdfInvalid", "Invalid PDF file"))
             else:
                 if not vision_supported:
-                    raise ValueError("The current model does not support image input")
+                    raise ValueError(LocalizedText("errors.imageUnsupported", "The current model does not support image input"))
                 self._context_builder.validateImage(data, attachment.mime_type)
             ids.append(attachment.attachment_id)
             binary_inputs.append(BinaryContent(data=data, media_type="application/pdf" if is_pdf else attachment.mime_type, identifier=attachment.attachment_id))
         return [TextContent(content=user_message, metadata={"attachment_ids": ids}), *binary_inputs]
 
-    async def _persistFailedTurn(self, owner: ConversationRecord, prompt: Any, error_text: str) -> None:
+    async def _persistFailedTurn(self, owner: ConversationRecord, prompt: Any, error_text: str, error_ui: dict[str, Any] | None = None) -> None:
         owner.history.extend([ModelRequest(parts=[UserPromptPart(content=prompt)]),
-                              ModelResponse(parts=[TextPart(content=error_text)], metadata={"error": True})])
+                              ModelResponse(parts=[TextPart(content=error_text)], metadata={"error": True, **({"error_ui":error_ui} if error_ui else {})})])
 
     def _resolveModel(self, owner: ConversationRecord) -> Any:
         if self._model_resolver is not None:

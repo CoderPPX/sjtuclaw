@@ -48,7 +48,7 @@ def historyToMessages(history: list[ModelMessage]) -> list[dict[str, Any]]:
                 if metadata.get("run_activity"):
                     output.append({"type": "thinking", "content": ""})
             elif isinstance(part, TextPart):
-                output.append({"type": "error" if metadata.get("error") else "assistant", "role": "assistant", "content": part.content})
+                output.append({"type": "error" if metadata.get("error") else "assistant", "role": "assistant", "content": part.content, **({"ui_message":metadata["error_ui"]} if metadata.get("error") and isinstance(metadata.get("error_ui"),dict) else {})})
             elif isinstance(part, ToolCallPart):
                 output.append({"type": "tool_call", "role": "assistant", "content": "", "tool_name": part.tool_name,
                     "tool_call_id": part.tool_call_id, "arguments": part.args_as_dict()})

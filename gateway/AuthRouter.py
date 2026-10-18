@@ -12,6 +12,8 @@ HTTP responses.
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText, errorText
+
 import asyncio
 from typing import Any
 
@@ -24,6 +26,7 @@ from agent.integrations.sjtu.JCourseClient import JCourseClient, JCourseError
 from agent.integrations.sjtu.IcourseClient import IcourseClient
 from agent.integrations.sjtu.JwxtClient import probeJwxtSession
 from agent.integrations.shuiyuan.ShuiyuanAuth import ShuiyuanAuth, ShuiyuanAuthError
+from agent.integrations.shuiyuan.ShuiyuanConfig import ShuiyuanConfigError
 
 
 class ShuiyuanCancelPayload(BaseModel):
@@ -63,7 +66,7 @@ class AuthRouter:
                 "jwxt": {"configured": config.hasJwxt},
                 "icourse": {"configured": config.hasIcourse},
                 "my_sjtu": {"enabled": config.hasMysjtu},
-                "shuiyuan": await asyncio.to_thread(self._shuiyuan_auth.status, probe),
+                "shuiyuan": await self._shuiyuanStatus(probe),
             }
             if probe:
                 # Live liveness checks where feasible.
@@ -76,19 +79,19 @@ class AuthRouter:
         async def completeShuiyuan(payload: ShuiyuanCompletePayload) -> dict[str, bool]:
             try:
                 return await asyncio.to_thread(self._shuiyuan_auth.complete, payload.request_id, payload.encrypted_payload)
-            except ShuiyuanAuthError as error:
-                raise HTTPException(status_code=error.status_code, detail=str(error)) from None
+            except (ShuiyuanAuthError, ShuiyuanConfigError) as error:
+                raise HTTPException(status_code=getattr(error,"status_code",400), detail=errorText(error)) from error
 
         @router.post("/{site}/begin")
         async def begin(site: str) -> dict[str, Any]:
             if site == "shuiyuan":
                 try:
                     return await asyncio.to_thread(self._shuiyuan_auth.begin)
-                except ShuiyuanAuthError as error:
-                    raise HTTPException(status_code=error.status_code, detail=str(error)) from None
+                except (ShuiyuanAuthError, ShuiyuanConfigError) as error:
+                    raise HTTPException(status_code=getattr(error,"status_code",400), detail=errorText(error)) from error
             recipe = recipeForSite(site)
             if recipe is None:
-                raise HTTPException(status_code=404, detail=f"未知站点: {site}")
+                raise HTTPException(status_code=404, detail=LocalizedText('errors.auth.unknownSite', f"未知站点: {site}"))
             payload = {
                 "site": recipe.site,
                 "label": recipe.label,
@@ -104,30 +107,30 @@ class AuthRouter:
                     opener(site)
                     payload["dialog"] = True
                 except Exception as error:
-                    raise HTTPException(status_code=503, detail="Couldn't open the sign-in window.") from error
+                    raise HTTPException(status_code=503, detail=LocalizedText('errors.auth.openFailed', "Couldn't open the sign-in window.")) from error
             return payload
 
         @router.post("/{site}/cancel")
         async def cancel(site: str, payload: ShuiyuanCancelPayload | None = None) -> dict[str, bool]:
             if site == "shuiyuan":
                 if payload is None:
-                    raise HTTPException(status_code=422, detail="Missing sign-in request.")
+                    raise HTTPException(status_code=422, detail=LocalizedText('errors.auth.missingRequest', "Missing sign-in request."))
                 return self._shuiyuan_auth.cancel(payload.request_id)
             if recipeForSite(site) is None:
-                raise HTTPException(status_code=404, detail=f"未知站点: {site}")
+                raise HTTPException(status_code=404, detail=LocalizedText('errors.auth.unknownSite', f"未知站点: {site}"))
             closer = self._login_closer() if callable(self._login_closer) else None
             if closer is not None:
                 try:
                     closer(site)
                 except Exception as error:
-                    raise HTTPException(status_code=503, detail="Couldn't close the sign-in window.") from error
+                    raise HTTPException(status_code=503, detail=LocalizedText('errors.auth.closeFailed', "Couldn't close the sign-in window.")) from error
             return {"cancelled": True}
 
         @router.post("/jcourse")
         async def saveJCourse(payload: JCourseKeyPayload) -> dict[str, Any]:
             key = payload.api_key.strip()
             if not key or key.startswith("YOUR_"):
-                raise HTTPException(status_code=400, detail="请粘贴有效的 jc_... API key")
+                raise HTTPException(status_code=400, detail=LocalizedText('errors.auth.keyRequired', "请粘贴有效的 jc_... API key"))
             config = loadSjtuConfig()
             client = JCourseClient(key, config.jcourse.base_url)
             try:
@@ -148,6 +151,12 @@ class AuthRouter:
             return {"saved": True, "user": user}
 
         return router
+
+    async def _shuiyuanStatus(self, probe: bool) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(self._shuiyuan_auth.status, probe)
+        except ShuiyuanConfigError as error:
+            raise HTTPException(status_code=400, detail=errorText(error)) from error
 
     @staticmethod
     async def _probeJCourse(config: SjtuConfig) -> bool:

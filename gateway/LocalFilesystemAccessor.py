@@ -15,6 +15,8 @@ gain new file-mutation/execution ability.
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 import os
 
 from app.runtime.commands.DirectoryLister import DirectoryLister
@@ -26,7 +28,7 @@ class LocalDirectoryLister:
     def listEntries(self, path: str) -> list[tuple[str, bool]]:
         p = os.path.expanduser(path)
         if not os.path.isdir(p):
-            raise FileNotFoundError(f"Not a directory: {path}")
+            raise FileNotFoundError(LocalizedText('errors.fileNotFound', f"Not a directory: {path}"))
         out: list[tuple[str, bool]] = []
         with os.scandir(p) as it:
             for entry in it:

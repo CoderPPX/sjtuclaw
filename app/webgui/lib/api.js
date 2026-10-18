@@ -1,13 +1,15 @@
+import {messageText, t as tr} from "./i18n.js";
 // Same-origin gateway adapter. UI components should not need to know whether
 // they are served by DesktopApp (8765) or the standalone WebServer (8000).
 
 export const API = "";
 
 export class ApiError extends Error {
-  constructor(message, { code = "request_failed", status = 0, retryable = false } = {}) {
+  constructor(message, { code = "request_failed", status = 0, retryable = false, params = {} } = {}) {
     super(message);
     this.name = "ApiError";
     this.code = code;
+    this.params = params;
     this.status = status;
     this.retryable = retryable;
   }
@@ -19,10 +21,17 @@ async function responseMessage(response) {
   const type = response.headers?.get?.("content-type") || "";
   if (type.includes("application/json")) {
     const data = await response.json().catch(() => null);
-    if (data && typeof data.detail === "string") return data.detail;
-    if (data && typeof data.message === "string") return data.message;
+    return {message:typeof data?.detail === "string" ? data.detail : typeof data?.message === "string" ? data.message : tr("errors.requestFailed"),
+      code:typeof data?.code === "string" ? data.code : response.status===422 ? "errors.validation" : `http_${response.status}`,
+      params:data?.params && typeof data.params === "object" && !Array.isArray(data.params) ? data.params : {}};
   }
-  return (await response.text().catch(() => "")) || `Request failed (${response.status})`;
+  return {message:await response.text().catch(()=>"") || tr("errors.requestFailed"),code:`http_${response.status}`};
+}
+
+export async function responseError(response) {
+  const problem=await responseMessage(response);
+  return new ApiError(problem.message,{code:problem.code,params:problem.params,
+    status:response.status,retryable:retryableStatus(response.status)});
 }
 
 export async function requestJson(path, options = {}) {
@@ -34,27 +43,15 @@ export async function requestJson(path, options = {}) {
     throw new ApiError(error?.message || "Network request failed", { code: "network_error", retryable: true });
   }
   if (!response.ok) {
-    const message = await responseMessage(response);
-    throw new ApiError(message, {
-      code: `http_${response.status}`,
-      status: response.status,
-      retryable: retryableStatus(response.status),
-    });
+    throw await responseError(response);
   }
   return response.json();
 }
 
-/**
- * The sentence to show for a failed request.
- *
- * A server-authored `detail` is written for users, so it stands alone. A
- * transport failure is not ("Failed to fetch" tells a user nothing), so the
- * caller's sentence is shown and the detail belongs in the console. Never
- * concatenate the two: that is how "Couldn't check your sign-in status.
- * Failed to fetch" reached the screen.
- */
-export function errorMessage(error, fallback) {
-  return error?.name === "ApiError" && error.status ? error.message : fallback;
+/** Known display codes follow the UI locale; transport/SDK prose stays diagnostic. */
+export function errorMessage(error, fallback = tr("errors.requestFailed")) {
+  const statusCode={408:"errors.timeout",429:"errors.rateLimit",504:"errors.timeout"}[error?.status];
+  return messageText(error, statusCode ? tr(statusCode) : fallback);
 }
 
 /** Parse newline-delimited Server-Sent Events without losing the final frame. */

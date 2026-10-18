@@ -29,6 +29,7 @@ class AssistantDoneEvent:
     """Final full assistant text for this LLM turn."""
 
     text: str
+    ui_message: dict[str, Any] | None = None
 
 
 @dataclass

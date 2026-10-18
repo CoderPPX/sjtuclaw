@@ -1,5 +1,7 @@
 """Repository-only lifecycle. No cache, JSON writes or global current owner."""
 from __future__ import annotations
+
+from agent.UserMessages import LocalizedText
 import logging
 from pathlib import Path
 from typing import Any, Callable
@@ -23,10 +25,10 @@ class ConversationService:
     def new(self, title: str = "", *, workspace_path: str | None = None, model_selection: Any = None) -> ConversationRecord:
         if self.owner_type == "session":
             if not workspace_path or not Path(workspace_path).expanduser().is_dir():
-                raise ValueError("Workspace must be an existing directory")
+                raise ValueError(LocalizedText('errors.workspaceInvalid', "Workspace must be an existing directory"))
             workspace_path = str(Path(workspace_path).expanduser().resolve())
         elif workspace_path is not None:
-            raise ValueError("Chat cannot have a workspace")
+            raise ValueError(LocalizedText('errors.workspaceInvalid', "Chat cannot have a workspace"))
         selection = model_selection
         if selection is None and self._selection_factory is not None:
             selection = self._selection_factory()
@@ -48,7 +50,7 @@ class ConversationService:
             return None
         if title is not None:
             if not title.strip():
-                raise ValueError("Title must not be empty")
+                raise ValueError(LocalizedText('errors.titleRequired', "Title must not be empty"))
             record.title = title.strip()
         if model_selection is not None:
             record.model_selection = model_selection.model_dump(mode="json") if hasattr(model_selection, "model_dump") else model_selection
@@ -56,7 +58,7 @@ class ConversationService:
 
     def setApprovalMode(self, owner_id: str, mode: str) -> bool:
         if mode not in VALID_MODES:
-            raise ValueError(f"Invalid permission mode: {mode}")
+            raise ValueError(LocalizedText('errors.permissionInvalid', f"Invalid permission mode: {mode}"))
         try:
             self.repository.setApprovalModeSync(self.owner_type, owner_id, mode)
         except ConversationNotFoundError:

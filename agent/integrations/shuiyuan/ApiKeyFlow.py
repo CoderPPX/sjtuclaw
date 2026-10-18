@@ -1,15 +1,8 @@
-"""Discourse User API Key acquisition - no Playwright, no browser automation.
+"""Discourse User API Key cryptography for Settings -> Accounts.
 
-Uses the user's existing browser (via ``webbrowser.open``) and RSA encryption
-to securely obtain a Discourse User API Key. The flow:
-
-1. Generate RSA key pair, build auth URL.
-2. ``webbrowser.open`` the URL (user authorizes in their browser).
-3. User copies the encrypted response payload.
-4. Decrypt with the private key -> API key.
-
-This module provides the logic; the GUI (``app/shuiyuan/ApiKeyDialog.py``)
-provides the paste interface.
+The Gateway's ShuiyuanAuth owns expiring requests; the browser UI opens the
+returned authorization link and submits the encrypted response for decryption.
+No browser automation or standalone Qt authorization app is required.
 """
 
 from __future__ import annotations
@@ -19,7 +12,6 @@ import json
 import secrets
 import urllib.parse
 import uuid
-import webbrowser
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -60,8 +52,8 @@ def prepareRequest(
 ) -> ApiKeyRequest:
     """Generate RSA key pair and build the Discourse auth URL.
 
-    Call ``webbrowser.open(request.auth_url)`` to open the user's browser.
-    Then collect the encrypted response payload and call ``completeRequest``.
+    Return the auth URL to the UI as an external link. Collect the encrypted
+    response payload and pass it to ``completeRequest``.
     """
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
     public_key_pem = private_key.public_key().public_bytes(
@@ -91,11 +83,6 @@ def prepareRequest(
         private_key=private_key,
         nonce=nonce,
     )
-
-
-def openInBrowser(request: ApiKeyRequest) -> None:
-    """Open the auth URL in the user's default browser."""
-    webbrowser.open(request.auth_url)
 
 
 def completeRequest(request: ApiKeyRequest, encrypted_payload: str) -> ApiKeyResult:

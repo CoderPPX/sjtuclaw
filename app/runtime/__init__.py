@@ -125,10 +125,11 @@ def _buildRuntime() -> None:
     if _pydantic_runner is not None:
         return
 
+    from app.runtime.BootstrapConfig import ensureDefaultConfigs
+    ensureDefaultConfigs()
     _model_catalog = loadModelCatalog()
-    default_context = _model_catalog.resolve()
-    config = default_context.config
-    _model_name = f"{default_context.selection.provider_id}:{config.model}"
+    selection = _model_catalog.defaultSelection
+    _model_name = f"{selection.provider_id}:{selection.model_name}" if selection else ""
     auxiliary_client = PydanticCatalogClient(_model_catalog)
     _auxiliary_client = auxiliary_client
     rc = RuntimeConfig()
@@ -275,7 +276,7 @@ def _buildRuntime() -> None:
 
     activation = _integration_registry.activateAll(None)
     if _shuiyuan_client is None:
-        print("[runtime] Shuiyuan is not configured; sign in from Settings -> Authentication.")
+        print("[runtime] Shuiyuan is not configured; sign in from Settings -> Accounts.")
     if _canvas_client is None:
         print(
             "[runtime] Canvas token not configured; set 'token' in config/canvas.json",
@@ -283,7 +284,7 @@ def _buildRuntime() -> None:
         )
     if not _sjtu_config.hasAny:
         print(
-            "[runtime] SJTU integrations not configured; open 设置→认证 (desktop) to set up credentials.",
+            "[runtime] SJTU integrations not configured; open Settings -> Accounts to set up credentials.",
             file=sys.stderr,
         )
     if _web_search_client is None:
@@ -479,8 +480,8 @@ def reloadModels() -> str:
         return ""
     try:
         _model_catalog.reload()
-        context = _model_catalog.resolve()
-        _model_name = f"{context.selection.provider_id}:{context.config.model}"
+        selection = _model_catalog.defaultSelection
+        _model_name = f"{selection.provider_id}:{selection.model_name}" if selection else ""
         return _model_name
     except Exception:
         return _model_name

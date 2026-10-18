@@ -54,3 +54,14 @@ def translate(key: str, locale: str | None = None, **params: Any) -> str:
         if text is not None:
             return _interpolate(text, params)
     return key
+
+
+def renderMessage(message: Any, locale: str | None = None, fallback: str = "") -> str:
+    """Render only an explicit descriptor; strings are never guessed/translated."""
+    if not isinstance(message, dict) or not isinstance(message.get("code"), str):
+        return fallback
+    values = message.get("params") or {}
+    params = {key: renderMessage(value, locale) if isinstance(value, dict) and "code" in value else value
+              for key, value in values.items()}
+    text = translate(message["code"], locale, **params)
+    return fallback if text == message["code"] else text

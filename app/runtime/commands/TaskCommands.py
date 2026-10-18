@@ -14,6 +14,8 @@ a ``CommandOutcome(kind="result")`` through ``/commands/dispatch``.
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText, errorText
+
 from app.runtime.commands.CommandModels import CommandOutcome, CommandParam
 from app.runtime.commands.SlashCommand import SlashCommand
 
@@ -34,22 +36,22 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
     def _add(parsed) -> CommandOutcome:
         owner_id, owner_type = _owner(parsed)
         if not owner_id:
-            return CommandOutcome(kind="error", message="Start a session/chat first.")
+            return CommandOutcome(kind="error", message=LocalizedText('tasks.ownerRequired', "Start a session/chat first."))
         if len(parsed.positional) < 2:
             return CommandOutcome(
                 kind="error",
-                message='Usage: /task add <name> --cron "<expr>" <prompt>  (or --at "<iso>")',
+                message=LocalizedText('command.usage', 'Usage: /task add <name> --cron "<expr>" <prompt>  (or --at "<iso>")', syntax='/task add <name> --cron <expr> / --at <iso> <prompt>'),
             )
         name = parsed.positional[0]
         prompt = " ".join(parsed.positional[1:]).strip()
         if not prompt:
-            return CommandOutcome(kind="error", message="A prompt is required.")
+            return CommandOutcome(kind="error", message=LocalizedText('command.promptRequired', "A prompt is required."))
         cron = (parsed.args.get("cron") or "").strip()
         run_at = (parsed.args.get("at") or "").strip()
         if not cron and not run_at:
-            return CommandOutcome(kind="error", message='Provide --cron "<expr>" or --at "<iso>".')
+            return CommandOutcome(kind="error", message=LocalizedText('command.scheduleRequired', 'Provide --cron "<expr>" or --at "<iso>".'))
         if cron and run_at:
-            return CommandOutcome(kind="error", message="Provide --cron OR --at, not both.")
+            return CommandOutcome(kind="error", message=LocalizedText('command.scheduleExclusive', "Provide --cron OR --at, not both."))
         try:
             t = scheduler_manager.createTask(
                 session_id=owner_id, name=name, prompt=prompt,
@@ -57,73 +59,73 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
                 owner_type=owner_type,
             )
         except ValueError as e:
-            return CommandOutcome(kind="error", message=str(e))
+            return CommandOutcome(kind="error", message=errorText(e,"command.failed"))
         return CommandOutcome(
             kind="result",
-            result={"title": "Task added", "lines": [f"{t.name}  {t.taskId}  {_schedule(t)}"]},
+            result={"title": LocalizedText('command.taskAdded', "Task added"), "lines": [f"{t.name}  {t.taskId}  {_schedule(t)}"]},
         )
 
     def _list(parsed) -> CommandOutcome:
         owner_id, owner_type = _owner(parsed)
         if not owner_id:
-            return CommandOutcome(kind="error", message="Start a session/chat first.")
+            return CommandOutcome(kind="error", message=LocalizedText('tasks.ownerRequired', "Start a session/chat first."))
         tasks = _owned(scheduler_manager.listTasks(), owner_id, owner_type)
         if not tasks:
-            return CommandOutcome(kind="result", result={"title": "Tasks (0)", "lines": ["(no tasks)"]})
-        lines = [f"{t.name}  {t.taskId}  {_schedule(t)}  {t.status}" for t in tasks]
-        return CommandOutcome(kind="result", result={"title": f"Tasks ({len(tasks)})", "lines": lines})
+            return CommandOutcome(kind="result", result={"title": LocalizedText('command.tasks', "Tasks (0)", count=0), "lines": [LocalizedText('command.noTasks', "(no tasks)")]})
+        lines = [LocalizedText("command.taskRow",f"{t.name}  {t.taskId}  {_schedule(t)}  {t.status}",name=t.name,id=t.taskId,schedule=_schedule(t),status={"code":f"tasks.status.{t.status}","params":{}}) for t in tasks]
+        return CommandOutcome(kind="result", result={"title": LocalizedText('command.tasks', f"Tasks ({len(tasks)})", count=len(tasks)), "lines": lines})
 
     def _delete(parsed) -> CommandOutcome:
         owner_id, owner_type = _owner(parsed)
         if not owner_id:
-            return CommandOutcome(kind="error", message="Start a session/chat first.")
+            return CommandOutcome(kind="error", message=LocalizedText('tasks.ownerRequired', "Start a session/chat first."))
         # --id overrides: delete by id. Otherwise the positional is a name.
         tid = (parsed.args.get("id") or "").strip()
         if tid:
             task = scheduler_manager.getTask(tid)
             if task is None:
-                return CommandOutcome(kind="error", message=f"No task with id: {tid}")
+                return CommandOutcome(kind="error", message=LocalizedText('command.taskIdMissing', f"No task with id: {tid}", id=tid))
             scheduler_manager.deleteTask(tid)
             return CommandOutcome(
-                kind="result", result={"title": "Task deleted", "lines": [task.name]},
+                kind="result", result={"title": LocalizedText('command.taskDeleted', "Task deleted"), "lines": [task.name]},
             )
         if not parsed.positional:
             return CommandOutcome(
-                kind="error", message="Usage: /task delete <name>  (or /task delete --id <id>)",
+                kind="error", message=LocalizedText('command.usage', "Usage: /task delete <name>  (or /task delete --id <id>)", syntax='/task delete <name> / --id <id>'),
             )
         name = parsed.positional[0]
         matches = [t for t in _owned(scheduler_manager.listTasks(), owner_id, owner_type) if t.name == name]
         if not matches:
-            return CommandOutcome(kind="error", message=f"No task named: {name}")
+            return CommandOutcome(kind="error", message=LocalizedText('command.taskMissing', f"No task named: {name}", name=name))
         if len(matches) > 1:
             choices = "\n".join(f"{t.taskId}  {_schedule(t)}  {t.prompt}" for t in matches)
             return CommandOutcome(
                 kind="error",
-                message=f"Multiple tasks named '{name}'; use --id:\n{choices}",
+                message=LocalizedText('command.taskAmbiguous', f"Multiple tasks named '{name}'; use --id:\n{choices}", name=name, choices=choices),
             )
         t = matches[0]
         scheduler_manager.deleteTask(t.taskId)
         return CommandOutcome(
-            kind="result", result={"title": "Task deleted", "lines": [t.name]},
+            kind="result", result={"title": LocalizedText('command.taskDeleted', "Task deleted"), "lines": [t.name]},
         )
 
     return [
         SlashCommand(
-            "task add", "Add a scheduled task (cron or one-shot).",
+            "task add", LocalizedText('command.description.taskAdd', "Add a scheduled task (cron or one-shot)."),
             [
-                CommandParam("name", flag="", description="Task name (first token)."),
-                CommandParam("cron", flag="--cron", description='Cron expression, e.g. "*/5 * * * *".'),
-                CommandParam("at", flag="--at", description='One-shot ISO datetime, e.g. "2026-12-25T09:00:00+08:00".'),
-                CommandParam("prompt", flag="", description="Prompt to run (rest of the line)."),
+                CommandParam("name", flag="", description=LocalizedText('command.param.taskName', "Task name (first token).")),
+                CommandParam("cron", flag="--cron", description=LocalizedText('command.param.cron', 'Cron expression, e.g. "*/5 * * * *".')),
+                CommandParam("at", flag="--at", description=LocalizedText('command.param.at', 'One-shot ISO datetime, e.g. "2026-12-25T09:00:00+08:00".')),
+                CommandParam("prompt", flag="", description=LocalizedText('command.param.prompt', "Prompt to run (rest of the line).")),
             ],
             _add,
         ),
-        SlashCommand("task list", "List this session/chat's tasks.", [], _list),
+        SlashCommand("task list", LocalizedText('command.description.taskList', "List this session/chat's tasks."), [], _list),
         SlashCommand(
-            "task delete", "Delete a task by name (or by id with --id).",
+            "task delete", LocalizedText('command.description.taskDelete', "Delete a task by name (or by id with --id)."),
             [
-                CommandParam("name", flag="", description="Task name (default)."),
-                CommandParam("id", flag="--id", description="Delete by task id instead of name."),
+                CommandParam("name", flag="", description=LocalizedText('command.param.taskNameDefault', "Task name (default).")),
+                CommandParam("id", flag="--id", description=LocalizedText('command.param.taskId', "Delete by task id instead of name.")),
             ],
             _delete,
         ),

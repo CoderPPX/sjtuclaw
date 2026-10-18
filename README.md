@@ -17,7 +17,7 @@ SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期�
 
 ## 环境要求
 
-- Python 3.10+
+- Python 3.11+
 - Node.js 24+（仅在修改 Web UI、重新打包前端时需要）
 - Git
 
@@ -31,15 +31,9 @@ cd sjtuclaw
 python3 -m pip install --break-system-packages -r requirements.txt
 ```
 
-复制并填写运行所需配置（至少包括模型、运行时和人格设定）：
+首次启动会自动从示例创建缺失的 `config/runtime.json` 和 `config/soul.md`，不会覆盖已有文件。无需复制模型配置；未配置模型时也可以先打开界面。
 
-```bash
-cp config/models.example.json config/models.json
-cp config/runtime.example.json config/runtime.json
-cp config/soul.example.md config/soul.md
-```
-
-编辑 `config/models.json`，填入 provider 的 `base_url`、`api_key` 和模型名称。配置文件只保存在本机，不要提交到 Git。
+在 Settings → Providers 添加模型服务，填写 `base_url`、`api_key` 和模型名称并保存，随后即可发送消息。`config/models.json` 只在保存配置时创建。也可以参考 `config/models.example.json` 手动编写；配置只保存在本机，不要提交到 Git。
 
 启动 Web UI（适合常驻部署）：
 
@@ -51,14 +45,12 @@ python -m app.webserver --host 127.0.0.1 --port 8000
 
 ## 配置
 
-快速部署步骤已经创建了运行所需的本地配置文件；它们均被 `.gitignore` 忽略。
-
-然后编辑 `config/models.json`，填写 provider、base_url、api_key、model 和 max_tokens。不要把真实配置提交到 Git。
+本地配置均被 `.gitignore` 忽略。启动时只初始化缺失的运行时和人格文件；模型及其他集成配置按需保存，不会把所有 example 自动复制成实际配置。已有配置无效时应修正原文件，程序不会用示例覆盖。
 
 其他配置：
 
 - `config/permissions.json`：审批模式、规则和超时。
-- `config/soul.md`：由示例复制的本地人格设定，启动 Runtime 时必需。系统提示词不是配置项，它随代码放在 `agent/context/system_prompt.md`。
+- `config/soul.md`：首次启动从示例创建的本地人格设定。系统提示词不是配置项，它随代码放在 `agent/context/system_prompt.md`。
 - `config/shuiyuan.json`：水源 API 配置。
 - `config/feishu.json`：保留的飞书源码配置，不属于当前兼容性验收范围。
 - `config/workflows/shuiyuan-deepsearch.json`：DeepSearch 的查询、主题、并发和总调用上限；即使被调大，代码仍保留安全上限。
@@ -89,13 +81,7 @@ Gateway 检查 Host 并拒绝跨来源的浏览器 API 请求；默认接受 loc
 
 `app/pet`、`app/feishu` 为保留的旧入口源码，不属于当前运行兼容性与测试范围。
 
-水源认证可以在 Settings → Authentication 中完成：点击 Sign in，打开授权页面，授权后粘贴加密响应并保存。验证成功后，工具和 DeepSearch 工作流立即更新，无需重启。桌面版和 PC 浏览器均支持该流程。
-
-也可以使用独立授权窗口：
-
-```bash
-python -m app.shuiyuan
-```
+水源认证可以在 Settings → Accounts 中完成：点击 Sign in，打开授权页面，授权后粘贴加密响应并保存。验证成功后，工具和 DeepSearch 工作流立即更新，无需重启。桌面版和 PC 浏览器均支持该流程。
 
 ## 数据目录
 

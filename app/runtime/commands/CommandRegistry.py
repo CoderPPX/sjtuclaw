@@ -13,6 +13,8 @@ and no filesystem dependency (PathCompleter is injected by the bridge).
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText, errorText
+
 from app.runtime.commands.CommandModels import (
     CommandInfo, CommandOutcome, Completion, CompletionResult,
 )
@@ -62,10 +64,10 @@ class CommandRegistry:
     ) -> CommandOutcome:
         text = input.strip()
         if not text.startswith("/"):
-            return CommandOutcome(kind="error", message="Not a command")
+            return CommandOutcome(kind="error", message=LocalizedText('command.notCommand', "Not a command"))
         body = text[1:].strip()
         if not body:
-            return CommandOutcome(kind="error", message="Empty command")
+            return CommandOutcome(kind="error", message=LocalizedText('command.empty', "Empty command"))
         token_texts = [t.text for t in tokenize(body)]
         cmd = matchCommand(token_texts, self._commands)
         if cmd is None:
@@ -74,16 +76,16 @@ class CommandRegistry:
                 names = ", ".join("/" + c.name for c in prefixes)
                 return CommandOutcome(
                     kind="error",
-                    message=f"Incomplete command: /{' '.join(token_texts)}. Try: {names}",
+                    message=LocalizedText('command.incomplete', f"Incomplete command: /{' '.join(token_texts)}. Try: {names}", commands=names),
                 )
             return CommandOutcome(
                 kind="error",
-                message=f"Unknown command: /{' '.join(token_texts)}",
+                message=LocalizedText('command.unknownName', f"Unknown command: /{' '.join(token_texts)}", command='/'+' '.join(token_texts)),
             )
         try:
             parsed = buildParsed(cmd, token_texts)
         except ValueError as e:
-            return CommandOutcome(kind="error", message=str(e))
+            return CommandOutcome(kind="error", message=errorText(e,"command.failed"))
         parsed.session_id = session_id
         parsed.context_type = context_type
         return cmd.resolve(parsed)

@@ -14,6 +14,7 @@ prompt). See doc/api-reference-commands.md.
 from __future__ import annotations
 
 from typing import Any, Callable, Protocol
+from agent.UserMessages import messageDescriptor
 
 
 # ── Completion ───────────────────────────────────────────────────────────────
@@ -38,7 +39,8 @@ class Completion:
         self.detail = detail
 
     def toDict(self) -> dict[str, Any]:
-        return {"label": self.label, "insert": self.insert, "detail": self.detail}
+        return {"label": self.label, "insert": self.insert, "detail": self.detail,
+                **({"detail_ui":messageDescriptor(self.detail)} if messageDescriptor(self.detail) else {})}
 
 
 class CompletionResult:
@@ -117,6 +119,7 @@ class CommandInfo:
         return {
             "name": self.name,
             "description": self.description,
+            **({"description_ui":messageDescriptor(self.description)} if messageDescriptor(self.description) else {}),
             "hidden": self.hidden,
             "params": [
                 {
@@ -125,6 +128,7 @@ class CommandInfo:
                     "type": p.type,
                     "required": p.required,
                     "description": p.description,
+                    **({"description_ui":messageDescriptor(p.description)} if messageDescriptor(p.description) else {}),
                 }
                 for p in self.params
             ],
@@ -242,8 +246,18 @@ class CommandOutcome:
         if self.kind == "intent":
             return {"kind": "intent", "intent": self.intent.toDict() if self.intent else None}
         if self.kind == "result":
-            return {"kind": "result", "result": self.result}
-        return {"kind": "error", "message": self.message}
+            result = self.result
+            if isinstance(result, dict):
+                result = dict(result)
+                title = messageDescriptor(result.get("title"))
+                lines = [messageDescriptor(line) for line in result.get("lines", [])]
+                if title:
+                    result["title_ui"] = title
+                if any(lines):
+                    result["lines_ui"] = lines
+            return {"kind": "result", "result": result}
+        descriptor = messageDescriptor(self.message)
+        return {"kind": "error", "message": self.message, **(descriptor or {})}
 
 
 # Type alias for a command's resolve function. Returning CommandOutcome (rather

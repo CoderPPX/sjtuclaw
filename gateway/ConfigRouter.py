@@ -14,6 +14,8 @@ homework-safety boundaries.
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 import json
 import asyncio
 from pathlib import Path
@@ -37,7 +39,7 @@ SOUL_PATH = CONFIG_DIR / "soul.md"
 
 class ModelsConfig(BaseModel):
     version: Literal[3] = 3
-    default: ModelReference
+    default: ModelReference | None = None
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
 
 
@@ -185,7 +187,7 @@ class ConfigRouter:
             """Persist UI preferences without accepting unknown values."""
             if cfg.default_theme is None and cfg.default_accent is None \
                     and cfg.default_locale is None:
-                raise HTTPException(status_code=400, detail="At least one UI preference is required")
+                raise HTTPException(status_code=400, detail=LocalizedText('errors.preferenceRequired', "At least one UI preference is required"))
             try:
                 from dataclasses import asdict
                 result = saveUiPreferences(

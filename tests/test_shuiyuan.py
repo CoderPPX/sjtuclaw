@@ -24,7 +24,7 @@ from agent.integrations.shuiyuan.ApiKeyFlow import (  # noqa: E402
 )
 from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanApiError, ShuiyuanClient  # noqa: E402
 from agent.integrations.shuiyuan.ShuiyuanConfig import (  # noqa: E402
-    ShuiyuanConfig, loadShuiyuanConfig, saveShuiyuanConfig,
+    ShuiyuanConfig, ShuiyuanConfigError, loadShuiyuanConfig, saveShuiyuanConfig,
     SHUIYUAN_CONFIG_PATH,
 )
 from agent.integrations.shuiyuan.DiceCommand import DiceMatch, detectDice, rollDice  # noqa: E402
@@ -72,7 +72,8 @@ class ShuiyuanConfigTest(unittest.TestCase):
             with mock.patch("agent.integrations.shuiyuan.ShuiyuanConfig.SHUIYUAN_CONFIG_PATH", path):
                 self.assertEqual(loadShuiyuanConfig().avatar_size, 240)
                 path.write_text(json.dumps({"api_key": "k", "avatar_size": "bad"}), encoding="utf-8")
-                self.assertEqual(loadShuiyuanConfig().avatar_size, 240)
+                with self.assertRaises(ShuiyuanConfigError):
+                    loadShuiyuanConfig()
                 path.write_text(json.dumps({"api_key": "k", "avatar_size": 120}), encoding="utf-8")
                 self.assertEqual(loadShuiyuanConfig().avatar_size, 120)
                 saveShuiyuanConfig(loadShuiyuanConfig())

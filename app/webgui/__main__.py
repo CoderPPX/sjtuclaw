@@ -74,7 +74,9 @@ from collections.abc import Callable
 from app.webgui.SJTUAuthCapture import AUTH_COMPLETE_MARKER
 from app.webgui.BrowserPage import AppWebPage
 from app.desktop.Config import DesktopConfig, loadDesktopConfig, saveDesktopConfig
-from app.desktop.Text import t
+from app.desktop.Text import t, desktopLocale
+from app.i18n.Catalog import renderMessage
+from agent.UserMessages import errorDescriptor
 from app.desktop.Icons import applicationIcon
 from app.desktop.tray.Tray import Tray
 from app.desktop.tray.TrayBackend import TrayEntry, TrayItem, TraySeparator
@@ -145,7 +147,7 @@ class SJTULoginDialog(QDialog):
         super().__init__(parent)
         self._site = site
         self._on_check = on_check
-        self.setWindowTitle(t("login.title", site=site))
+        self.setWindowTitle(t("login.title", site=t(f"settings.site.{site}")))
         self.resize(960, 680)
 
         from PyQt6.QtWebEngineCore import QWebEnginePage
@@ -158,12 +160,12 @@ class SJTULoginDialog(QDialog):
 
         self._finish = QPushButton(t("login.finish"))
         self._finish.clicked.connect(self._finishClicked)
-        cancel = QPushButton(t("common.cancel"))
-        cancel.clicked.connect(self.reject)
+        self._cancel = QPushButton(t("common.cancel"))
+        self._cancel.clicked.connect(self.reject)
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        buttons.addWidget(cancel)
+        buttons.addWidget(self._cancel)
         buttons.addWidget(self._finish)
 
         layout = QVBoxLayout(self)
@@ -173,6 +175,13 @@ class SJTULoginDialog(QDialog):
 
         self._webview.loadFinished.connect(lambda ok: self._on_check(self._site, False) if ok else None)
         self._webview.setUrl(QUrl(login_url))
+
+    def retranslate(self) -> None:
+        self.setWindowTitle(t("login.title", site=t(f"settings.site.{self._site}")))
+        self._cancel.setText(t("common.cancel"))
+        self._finish.setText(t("login.finish") if self._finish.isEnabled() else t("settings.auth.checking"))
+        if self._status.isVisible():
+            self._status.setText(t("login.checkFailed"))
 
     def _finishClicked(self) -> None:
         self._finish.setEnabled(False)
@@ -202,7 +211,7 @@ class DesktopApp(QMainWindow):
         self._config: DesktopConfig = config
         self._tray: Tray | None = None
         self._quitting = False
-        self.setWindowTitle("SJTUClaw Desktop")
+        self.setWindowTitle(t("desktop.title"))
         self.setWindowIcon(applicationIcon())
         self.setMinimumSize(1024, 640)
         self.resize(1200, 800)
@@ -316,7 +325,10 @@ class DesktopApp(QMainWindow):
         ]
 
     def _onLocaleChanged(self) -> None:
-        """Re-render the tray in the newly persisted language."""
+        """Re-render app-owned native labels in the newly persisted language."""
+        self.setWindowTitle(t("desktop.title"))
+        if self._login_dialog is not None:
+            self._login_dialog.retranslate()
         if self._tray is None:
             return
         self._tray.updateMenu(self._trayMenu())
@@ -445,7 +457,7 @@ def main() -> None:
         QMessageBox.critical(
             None,
             t("desktop.runtimeFailedTitle"),
-            t("desktop.runtimeFailedBody", error=exc),
+            t("desktop.runtimeFailedBody", error=renderMessage(errorDescriptor(exc,"errors.configInvalid"),desktopLocale())),
         )
         sys.exit(1)
 

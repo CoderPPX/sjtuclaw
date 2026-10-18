@@ -14,6 +14,8 @@ The router only delegates to SchedulerManager - it contains no scheduling logic.
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -49,7 +51,7 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
     ) -> list[dict[str, Any]]:
         tasks = scheduler_manager.listTasks()
         if session_id and chat_id:
-            raise HTTPException(status_code=400, detail="Filter by either session_id or chat_id, not both")
+            raise HTTPException(status_code=400, detail=LocalizedText('errors.ownerRequired', "Filter by either session_id or chat_id, not both"))
         if session_id:
             tasks = [t for t in tasks if t.ownerType == "session" and t.sessionId == session_id]
         if chat_id:
@@ -60,7 +62,7 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
     async def createTask(payload: CreateTaskPayload) -> dict[str, Any]:
         try:
             if bool(payload.session_id) == bool(payload.chat_id):
-                raise ValueError("Provide exactly one of session_id or chat_id")
+                raise ValueError(LocalizedText('errors.ownerRequired', "Provide exactly one of session_id or chat_id"))
             owner_type = "chat" if payload.chat_id else "session"
             owner_id = payload.chat_id or payload.session_id
             assert owner_id is not None
@@ -80,25 +82,25 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
     async def getTask(task_id: str) -> dict[str, Any]:
         task = scheduler_manager.getTask(task_id)
         if task is None:
-            raise HTTPException(status_code=404, detail="Task not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
         return _enrich(task, scheduler_manager)
 
     @router.delete("/{task_id}")
     async def deleteTask(task_id: str) -> dict[str, str]:
         if not scheduler_manager.deleteTask(task_id):
-            raise HTTPException(status_code=404, detail="Task not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
         return {"ok": "deleted"}
 
     @router.post("/{task_id}/trigger")
     async def triggerTask(task_id: str) -> dict[str, str]:
         if not scheduler_manager.triggerTask(task_id):
-            raise HTTPException(status_code=404, detail="Task not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
         return {"ok": "triggered"}
 
     @router.get("/{task_id}/runs")
     async def listRuns(task_id: str) -> list[dict[str, Any]]:
         if scheduler_manager.getTask(task_id) is None:
-            raise HTTPException(status_code=404, detail="Task not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
         return scheduler_manager.listRuns(task_id)
 
     return router

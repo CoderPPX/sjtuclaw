@@ -65,3 +65,17 @@ export function tOr(key, label) {
   const text = t(key);
   return text === key ? label : text;
 }
+
+export function intlLocale() {
+  return {en:"en", zh_CN:"zh-CN", zh_TW:"zh-TW"}[current];
+}
+
+// Only explicit descriptors are translated. Strings supplied by users/models
+// remain data, even when they happen to match a catalog key or an English label.
+export function messageText(message, fallback = "") {
+  if (!message || typeof message !== "object" || typeof message.code !== "string") return fallback;
+  const params = Object.fromEntries(Object.entries(message.params || {}).map(([key, value]) =>
+    [key, value && typeof value === "object" && typeof value.code === "string" ? messageText(value) : value]));
+  const text = t(message.code, params);
+  return text === message.code ? fallback : text;
+}

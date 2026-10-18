@@ -1,4 +1,6 @@
 """Owner-scoped permission intents for the browser command dispatcher."""
+
+from agent.UserMessages import LocalizedText
 from typing import Literal
 from app.runtime.commands.CommandModels import CommandIntent, CommandOutcome
 from agent.conversations.ConversationService import ConversationService
@@ -15,11 +17,11 @@ class IntentExecutor:
 
     def fulfill(self, intent: CommandIntent, owner_id: str | None = None, owner_type: Literal["session", "chat"] = "session") -> CommandOutcome:
         if intent.kind != "set_permission_mode" or intent.mode not in VALID_MODES:
-            return CommandOutcome(kind="error", message="Invalid permission intent")
+            return CommandOutcome(kind="error", message=LocalizedText('errors.permissionInvalid', "Invalid permission intent"))
         if owner_id:
             if not self._services[owner_type].setApprovalMode(owner_id, intent.mode):
-                return CommandOutcome(kind="error", message="Conversation no longer exists")
+                return CommandOutcome(kind="error", message=LocalizedText('errors.conversationNotFound', "Conversation no longer exists"))
         else:
             self._rules.setPermissionMode(intent.mode)
         return CommandOutcome(kind="result", result={"intent_kind": intent.kind,
-            "title": f"Permission mode: {intent.mode}", "lines": []})
+            "title": LocalizedText('command.permission', f"Permission mode: {intent.mode}", mode={"code":f"permissions.{intent.mode}","params":{}}), "lines": []})

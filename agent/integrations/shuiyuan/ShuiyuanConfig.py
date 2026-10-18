@@ -7,6 +7,7 @@ from pathlib import Path
 import json
 
 from agent.persistence import atomicWriteJson
+from agent.UserMessages import LocalizedText
 
 SHUIYUAN_CONFIG_PATH = Path("config/shuiyuan.json")
 
@@ -30,25 +31,26 @@ class ShuiyuanConfig:
 
 def loadShuiyuanConfig() -> ShuiyuanConfig:
     """Load config/shuiyuan.json. Returns defaults (empty key) if missing."""
-    if not SHUIYUAN_CONFIG_PATH.is_file():
+    if not SHUIYUAN_CONFIG_PATH.exists() and not SHUIYUAN_CONFIG_PATH.is_symlink():
         return ShuiyuanConfig()
     try:
         raw = json.loads(SHUIYUAN_CONFIG_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return ShuiyuanConfig()
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ShuiyuanConfigError(LocalizedText("errors.configInvalid", "Couldn't read valid Shuiyuan configuration.")) from error
     if not isinstance(raw, dict):
-        return ShuiyuanConfig()
-    try:
-        avatar_size = int(raw.get("avatar_size", 240))
-    except (TypeError, ValueError):
-        avatar_size = 240
-    return ShuiyuanConfig(
-        site_url=str(raw.get("site_url", "https://shuiyuan.sjtu.edu.cn")),
-        api_key=str(raw.get("api_key", "")),
-        api_username=str(raw.get("api_username", "")),
-        client_id=str(raw.get("client_id", "")),
-        avatar_size=avatar_size,
-    )
+        raise ShuiyuanConfigError(LocalizedText("errors.configInvalid", "Shuiyuan configuration must be a JSON object."))
+    values: dict[str, str] = {}
+    for key, default in (("site_url", "https://shuiyuan.sjtu.edu.cn"), ("api_key", ""), ("api_username", ""), ("client_id", "")):
+        value = raw.get(key, default)
+        if not isinstance(value, str):
+            raise ShuiyuanConfigError(LocalizedText("errors.configInvalid", f"Shuiyuan {key} must be a string."))
+        values[key] = value
+    if not values["site_url"].strip():
+        raise ShuiyuanConfigError(LocalizedText("errors.configInvalid", "Shuiyuan site_url must not be empty."))
+    avatar_size = raw.get("avatar_size", 240)
+    if isinstance(avatar_size, bool) or not isinstance(avatar_size, int) or avatar_size < 1:
+        raise ShuiyuanConfigError(LocalizedText("errors.configInvalid", "Shuiyuan avatar_size must be a positive integer."))
+    return ShuiyuanConfig(**values, avatar_size=avatar_size)
 
 
 def saveShuiyuanConfig(config: ShuiyuanConfig) -> None:

@@ -10,6 +10,7 @@ use the same backend path.
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
 from app.runtime.commands.CommandModels import CommandOutcome, CommandParam, SetPermissionModeIntent
 from app.runtime.commands.SlashCommand import SlashCommand
 
@@ -22,7 +23,7 @@ def buildApprovalCommands() -> list[SlashCommand]:
         mode = parsed.positional[0] if parsed.positional else ""
         if not mode:
             return CommandOutcome(kind="error",
-                                  message=f"Usage: /approval <mode>. {MODE_HELP}")
+                                  message=LocalizedText("command.usage",f"Usage: /approval <mode>. {MODE_HELP}",syntax="/approval <ask|accept_edits|plan|full>"))
         return CommandOutcome(
             kind="intent",
             intent=SetPermissionModeIntent(mode=mode),
@@ -30,9 +31,9 @@ def buildApprovalCommands() -> list[SlashCommand]:
 
     return [SlashCommand(
         name="approval",
-        description=f"Switch permission mode. {MODE_HELP}",
+        description=LocalizedText("command.description.approval",f"Switch permission mode. {MODE_HELP}"),
         params=[
-            CommandParam(name="mode", flag="", type="string", description=MODE_HELP),
+            CommandParam(name="mode", flag="", type="string", description=LocalizedText("command.param.permission",MODE_HELP)),
         ],
         resolve=_resolve,
         hidden=True,  # WebGUI has a topbar dropdown; hidden from the popup

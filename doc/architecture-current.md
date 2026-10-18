@@ -164,9 +164,8 @@ allow retry. Background revalidation remains silent. The native window has no
 static instructional paragraph; its completion control is labeled Finish.
 
 
-Shuiyuan uses the same Authentication cards, with a real external authorization
-link and an inline encrypted-response form. The Gateway and `app.shuiyuan`
-share `ShuiyuanAuth`: RSA private keys and nonce remain in process memory;
+Shuiyuan uses the same Accounts cards, with a real external authorization
+link and an inline encrypted-response form. The Gateway owns `ShuiyuanAuth`: RSA private keys and nonce remain in process memory;
 independent request ids expire and are removed after ten minutes. Cancelled,
 expired and successfully consumed requests cannot save credentials. Verification
 uses a fresh `/session/current.json` request with `User-Api-Key` and, when
@@ -179,8 +178,8 @@ credentials on validation or activation failure. `reloadShuiyuan` prepares the
 client/workflow before publishing both together; subsequent Chat and Session
 runs pick them up through their existing eager/deferred policies. Each run takes
 a workflow-registry snapshot, so reauthorization retains the old client for
-already assembled runs. The independent app shares verification and persistence;
-it does not hot-reload a different running process.
+already assembled runs. Shuiyuan sign-in is managed entirely through Settings;
+there is no standalone authorization application.
 
 
 ## Harness tool exposure and loading
@@ -234,3 +233,48 @@ Validation uses mock Qt navigation/download objects and intercepted Chromium
 pages. A local Xvfb WebEngine smoke attempt aborted during test-profile creation,
 before AppWebPage was constructed; full native-renderer and Windows/macOS default
 browser launch behavior were not verified in this environment.
+
+## UI language and display descriptors
+
+The shared en/zh_CN/zh_TW catalogs cover product controls, accessible names,
+validation, task schedules, permission labels and native desktop dialogs.
+`accept_edits` remains the machine value; its Simplified Chinese label is 允许编辑.
+Dates and weekday names use the selected UI locale rather than the browser's
+language; timezone and command/Cron/Token input syntax retain their existing
+semantics. User/model content, tool schemas/results, filenames, IDs and existing
+conversation titles remain original data.
+
+`agent.UserMessages.LocalizedText` retains an original diagnostic string with a
+language-neutral code/params descriptor. HTTP error handlers and command/event
+serializers expose descriptors explicitly; the frontend renders them using its
+own locale. Unknown SDK prose falls back to the localized action error, while
+original diagnostics remain available in the response/history. Request-validation
+responses omit submitted values. No process-global UI language changes the agent
+or another browser window.
+
+Program-generated native error responses carry `metadata.error_ui`; HistoryCodec
+projects it once to `ui_message` without rewriting TextPart content. New task-run
+records similarly retain raw error/reply and optional display descriptors. Old
+records without descriptors remain unchanged. Approval risks and compact command
+resource summaries use the same descriptors; raw commands, diffs, memory content,
+Skill documentation and task output never pass through automatic translation.
+
+
+## First-run configuration
+
+`ensureDefaultConfigs` runs before backend initialization. It copies only missing
+runtime.json and soul.md from the versioned examples, using a per-file lock and
+atomic writes. Existing files, malformed files and symlinks are never replaced.
+A missing models.json produces an empty in-memory catalog (default=null,
+providers={}); it does not create a file, provider, API key or model. UI/API
+configuration remains available and sending is disabled until a model is chosen.
+The first Providers save persists the validated catalog and updates the live
+runtime; no restart or user-history rewrite is needed.
+
+Optional integration settings remain absent/disabled until explicitly configured;
+permissions, desktop/UI and workflow preferences retain their existing defaults
+and save-on-change behavior. In particular, startup never copies demonstration
+permission rules, enables the SJTU portal, starts example MCP servers or loads a
+ComfyUI example workflow. Shuiyuan files that exist but contain invalid JSON,
+wrong field types or invalid avatar sizes now raise a configuration error rather
+than silently losing the configured identity. These failures never rewrite files.

@@ -1,3 +1,5 @@
+
+from agent.UserMessages import LocalizedText
 from typing import Any, Callable
 import json
 import os
@@ -23,7 +25,7 @@ class AttachmentStoreError(Exception):
 def validateStorageId(value: str) -> str:
     """IDs are opaque path components, never caller-supplied paths."""
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}", value):
-        raise AttachmentStoreError("Invalid attachment or conversation ID")
+        raise AttachmentStoreError(LocalizedText('errors.invalidAttachment', "Invalid attachment or conversation ID"))
     return value
 
 
@@ -36,9 +38,9 @@ class AttachmentStore:
         try:
             resolved = directory.resolve()
         except (OSError, RuntimeError) as error:
-            raise AttachmentStoreError("Cannot resolve attachment directory") from error
+            raise AttachmentStoreError(LocalizedText('errors.invalidAttachment', "Cannot resolve attachment directory")) from error
         if resolved != directory:
-            raise AttachmentStoreError("Attachment directory must not contain symlinks")
+            raise AttachmentStoreError(LocalizedText('errors.invalidAttachment', "Attachment directory must not contain symlinks"))
         return directory
 
     def save(self, session_id: str, filename: str, content: bytes) -> str:
@@ -53,7 +55,7 @@ class AttachmentStore:
             with dest.open("xb") as handle:
                 handle.write(content)
         except OSError as e:
-            raise AttachmentStoreError(f"Failed to save attachment: {e}")
+            raise AttachmentStoreError(LocalizedText('errors.invalidAttachment', f"Failed to save attachment: {e}"))
         return attachment_id
 
     def load(self, session_id: str, attachment_id: str) -> bytes | None:
@@ -76,7 +78,7 @@ class AttachmentStore:
         for f in session_dir.iterdir():
             if f.name == attachment_id or f.name.startswith(attachment_id + "_"):
                 if f.is_symlink() or not f.is_file():
-                    raise AttachmentStoreError("Attachment must be a regular file without symlinks")
+                    raise AttachmentStoreError(LocalizedText('errors.invalidAttachment', "Attachment must be a regular file without symlinks"))
                 return f
         return None
 
@@ -124,7 +126,7 @@ class AttachmentIndex:
             # No index entry means no attachment anyone can find: drop the bytes.
             self._store.delete(session_id, attachment_id)
             raise AttachmentStoreError(
-                f"Failed to persist attachment metadata for {session_id}"
+                LocalizedText('errors.invalidAttachment', f"Failed to persist attachment metadata for {session_id}")
             )
         return Attachment.fromDict(meta)
 
@@ -153,7 +155,7 @@ class AttachmentIndex:
             )
         except OSError as error:
             raise AttachmentStoreError(
-                f"Failed to persist attachment deletion for {session_id}: {error}"
+                LocalizedText('errors.invalidAttachment', f"Failed to persist attachment deletion for {session_id}: {error}")
             )
         self._store.delete(session_id, attachment_id)
 
@@ -167,7 +169,7 @@ class AttachmentIndex:
     def _indexPath(self, session_id: str) -> Path:
         path = self._store._sessionDir(session_id) / INDEX_FILENAME
         if path.is_symlink() or Path(str(path) + ".lock").is_symlink():
-            raise AttachmentStoreError("Attachment index must not be a symlink")
+            raise AttachmentStoreError(LocalizedText('errors.invalidAttachment', "Attachment index must not be a symlink"))
         return path
 
     def _mutate(

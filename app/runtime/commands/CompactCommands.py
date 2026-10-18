@@ -9,6 +9,8 @@ Compaction failure never deletes old messages.
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 
 from app.runtime.commands.CommandModels import CommandOutcome
 from app.runtime.commands.SlashCommand import SlashCommand
@@ -32,40 +34,38 @@ def buildCompactCommands(conversation_runner, scheduler_manager) -> list[SlashCo
         if not owner_id:
             return CommandOutcome(
                 kind="error",
-                message=f"No active {label.lower()}.",
+                message=LocalizedText("command.ownerRequired", f"No active {label.lower()}.",mode={"code":f"mode.{context_type}","params":{}}),
             )
         try:
             res = _awaitOwner(conversation_runner.compactOwner(owner_type=context_type, owner_id=owner_id))
         except Exception as error:  # Runtime converts provider failures below.
-            return CommandOutcome(kind="error", message=f"Compaction failed: {error}")
+            return CommandOutcome(kind="error", message=LocalizedText('errors.compactionFailed', f"Compaction failed: {error}"))
 
-        if res.get("failed"):
+        if res.get(LocalizedText('tasks.status.failed', "failed")):
             # Summarizer failed: §4.7 honored (compacted_up_to unchanged, no
             # messages lost). Surface as an error so the user isn't misled.
             return CommandOutcome(
                 kind="error",
-                message=(
-                    "Compaction failed: "
-                    + (res.get("error") or "the summarizer returned no usable result")
-                ),
+                message=LocalizedText("errors.compactionFailed",
+                    "Compaction failed: " + (res.get("error") or "the summarizer returned no usable result")),
             )
         if res["compacted"] == 0:
-            lines = ["Nothing eligible to compact."]
+            lines = [LocalizedText('command.nothingToCompact', "Nothing eligible to compact.")]
         else:
             lines = [
-                f"Estimated context: {res['before_tokens']} → {res['after_tokens']} tokens",
+                LocalizedText('command.contextEstimate', f"Estimated context: {res['before_tokens']} → {res['after_tokens']} tokens", before=res['before_tokens'], after=res['after_tokens']),
             ]
         if res.get("blocked"):
-            lines.append("Still above context threshold.")
+            lines.append(LocalizedText('command.aboveThreshold', "Still above context threshold."))
         return CommandOutcome(
             kind="result",
-            result={"title": f"{label} compacted" if res["compacted"] else f"{label} unchanged", "lines": lines},
+            result={"title": LocalizedText('command.compacted', f"{label} compacted", mode={"code":f"mode.{context_type}","params":{}}) if res["compacted"] else LocalizedText('command.unchanged', f"{label} unchanged", mode={"code":f"mode.{context_type}","params":{}}), "lines": lines},
         )
 
     return [
         SlashCommand(
             "compact",
-            "Compact the current Session or Chat.",
+            LocalizedText('command.description.compact', "Compact the current Session or Chat."),
             [],
             _compact,
         ),

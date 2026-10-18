@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 from datetime import datetime, timezone
 from typing import Callable, TYPE_CHECKING
 import logging
@@ -50,15 +52,15 @@ class CronScheduler(Scheduler):
             try:
                 run_date = datetime.fromisoformat(task.runAt)
             except (ValueError, TypeError) as e:
-                raise ValueError(f"Invalid run_at '{task.runAt}': {e}")
+                raise ValueError(LocalizedText('errors.scheduleInvalid', f"Invalid run_at '{task.runAt}': {e}"))
             trigger = DateTrigger(run_date=run_date)
         else:
             if not task.cronExpression:
-                raise ValueError("Task has neither cron_expression nor run_at")
+                raise ValueError(LocalizedText('errors.scheduleRequired', "Task has neither cron_expression nor run_at"))
             try:
                 trigger = CronTrigger.from_crontab(task.cronExpression)
             except Exception as e:
-                raise ValueError(f"Invalid cron expression '{task.cronExpression}': {e}")
+                raise ValueError(LocalizedText('errors.scheduleInvalid', f"Invalid cron expression '{task.cronExpression}': {e}"))
 
         job_id = task.taskId
         self._tasks[task.taskId] = task

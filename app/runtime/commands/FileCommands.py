@@ -13,6 +13,8 @@ completion is provided by a files-inclusive PathCompleter (dirs_only=False).
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 from agent.attachments.Attachment import SOURCE_FILE_COMMAND
 from app.runtime.commands.CommandModels import CommandOutcome, CommandParam
 from app.runtime.commands.SlashCommand import SlashCommand
@@ -27,14 +29,14 @@ def buildFileCommands(file_reader, attachment_service, file_completer) -> list[S
     def _file(parsed) -> CommandOutcome:
         sid = parsed.session_id
         if not sid:
-            return CommandOutcome(kind="error", message="No active session.")
+            return CommandOutcome(kind="error", message=LocalizedText('command.sessionRequired', "No active session."))
         if not parsed.positional:
-            return CommandOutcome(kind="error", message="Usage: /file <path>")
+            return CommandOutcome(kind="error", message=LocalizedText('command.usage', "Usage: /file <path>", syntax='/file <path>'))
         path = parsed.positional[0]
         try:
             content = file_reader.read(path)
         except Exception as e:  # FileReadError or similar
-            return CommandOutcome(kind="error", message=f"Couldn't read file: {e}")
+            return CommandOutcome(kind="error", message=LocalizedText("errors.fileNotFound",f"Couldn't read file: {e}"))
         mime = file_reader.detectMime(path)
         att = attachment_service.createAttachment(
             session_id=sid,
@@ -45,7 +47,7 @@ def buildFileCommands(file_reader, attachment_service, file_completer) -> list[S
             original_path=path,
         )
         return CommandOutcome(kind="result", result={
-            "title": "File attached",
+            "title": LocalizedText('command.fileAttached', "File attached"),
             "lines": [
                 att.filename,
             ],
@@ -54,9 +56,9 @@ def buildFileCommands(file_reader, attachment_service, file_completer) -> list[S
     return [
         SlashCommand(
             "file",
-            "Attach a local file to the session: /file <path>.",
+            LocalizedText('command.description.file', "Attach a local file to the session: /file <path>."),
             [CommandParam("path", flag="", type="path",
-                          description="Local file path (absolute or ~).",
+                          description=LocalizedText('command.param.path', "Local file path (absolute or ~)."),
                           completer=file_completer)],
             _file,
         ),

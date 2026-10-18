@@ -1,3 +1,4 @@
+import {currentLocale, intlLocale, t as tr} from "./i18n.js";
 // Pure context, attachment and task-formatting helpers shared by the Web UI.
 // Keeping these functions side-effect free makes context switching and task
 // forms easier to test without mounting the application.
@@ -78,7 +79,7 @@ export function fmtTime(iso) {
   if (!iso) return "";
   try {
     const d = new Date(iso);
-    return d.toLocaleString(undefined, {
+    return d.toLocaleString(intlLocale(), {
       month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
     });
   } catch (e) { return iso; }
@@ -89,19 +90,15 @@ export function fmtTaskTime(iso) {
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    return d.toLocaleString(intlLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   } catch (e) { return iso; }
 }
 
-export const WEEKDAYS = [
-  { value: "mon", short: "Mon", long: "Monday" },
-  { value: "tue", short: "Tue", long: "Tuesday" },
-  { value: "wed", short: "Wed", long: "Wednesday" },
-  { value: "thu", short: "Thu", long: "Thursday" },
-  { value: "fri", short: "Fri", long: "Friday" },
-  { value: "sat", short: "Sat", long: "Saturday" },
-  { value: "sun", short: "Sun", long: "Sunday" },
-];
+export const WEEKDAYS = ["mon","tue","wed","thu","fri","sat","sun"].map((value,index)=>({
+  value,
+  get short(){return new Intl.DateTimeFormat(intlLocale(),{weekday:"short",timeZone:"UTC"}).format(new Date(Date.UTC(2024,0,index+1)));},
+  get long(){return new Intl.DateTimeFormat(intlLocale(),{weekday:"long",timeZone:"UTC"}).format(new Date(Date.UTC(2024,0,index+1)));},
+}));
 
 export function pad2(n) { return String(n).padStart(2, "0"); }
 
@@ -122,13 +119,13 @@ export function isoWithLocalOffset(d) {
 
 export function localDateTimeToIso(date, time) {
   const value = new Date(`${date}T${time || "00:00"}:00`);
-  if (Number.isNaN(value.getTime())) return { error: "Choose a valid date and time." };
-  if (value.getTime() <= Date.now()) return { error: "One-shot tasks must be scheduled in the future." };
+  if (Number.isNaN(value.getTime())) return { error: tr("tasks.schedule.validTime") };
+  if (value.getTime() <= Date.now()) return { error: tr("tasks.schedule.future") };
   return { iso: isoWithLocalOffset(value) };
 }
 
 // Duration is stored as milliseconds; display at most two adjacent units.
-export function formatRunDuration(milliseconds, locale = "en") {
+export function formatRunDuration(milliseconds, locale = currentLocale()) {
   const seconds = Math.max(0, Math.floor((Number(milliseconds) || 0) / 1000));
   const chinese = locale.startsWith("zh");
   if (seconds < 1) return chinese ? "<1秒" : "<1s";

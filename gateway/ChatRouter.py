@@ -1,5 +1,7 @@
 """Repository-only chat CRUD and one-way native-history projection."""
 from __future__ import annotations
+
+from agent.UserMessages import LocalizedText
 import asyncio
 from typing import Any
 from fastapi import APIRouter, HTTPException
@@ -48,23 +50,23 @@ def createChatRouter(service: ConversationService, runner: Any, *, model_catalog
     async def getChat(chat_id: str) -> ChatRecordResponse:
         record = await repository.get("chat", chat_id)
         if record is None:
-            raise HTTPException(status_code=404, detail="Chat not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.conversationNotFound', "Chat not found"))
         return _recordResponse(record, True, model_catalog)
 
     @router.patch("/{chat_id}", response_model=ChatRecordResponse)
     async def updateChat(chat_id: str, req: ChatUpdateRequest) -> ChatRecordResponse:
         record = await repository.get("chat", chat_id)
         if record is None:
-            raise HTTPException(status_code=404, detail="Chat not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.conversationNotFound', "Chat not found"))
         if req.model_selection is not None and runner.isBusy("chat", chat_id):
-            raise HTTPException(status_code=409, detail="Cannot switch model while running")
+            raise HTTPException(status_code=409, detail=LocalizedText('errors.modelBusy', "Cannot switch model while running"))
         try:
             if req.title is not None:
                 title = req.title.strip()
                 if not title:
-                    raise ValueError("Title must not be empty")
+                    raise ValueError(LocalizedText('errors.titleRequired', "Title must not be empty"))
                 if any(item.owner_id != chat_id and item.title == title for item in await repository.list("chat")):
-                    raise HTTPException(status_code=409, detail="Title is already in use")
+                    raise HTTPException(status_code=409, detail=LocalizedText('errors.titleUsed', "Title is already in use"))
                 record.title = title
             if req.model_selection is not None:
                 selection = model_catalog.validateSelection(req.model_selection) if model_catalog is not None else req.model_selection
@@ -79,9 +81,9 @@ def createChatRouter(service: ConversationService, runner: Any, *, model_catalog
     @router.delete("/{chat_id}")
     async def deleteChat(chat_id: str) -> dict[str, bool]:
         if runner.isBusy("chat", chat_id):
-            raise HTTPException(status_code=409, detail="Cannot delete a running Chat")
+            raise HTTPException(status_code=409, detail=LocalizedText('errors.deleteBusy', "Cannot delete a running Chat"))
         if not await repository.delete("chat", chat_id):
-            raise HTTPException(status_code=404, detail="Chat not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.conversationNotFound', "Chat not found"))
         await asyncio.to_thread(service.cleanup, chat_id)
         return {"ok": True}
     return router

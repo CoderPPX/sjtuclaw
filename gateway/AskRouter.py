@@ -1,4 +1,6 @@
 """Answer native pending questions; there is no file polling transport."""
+
+from agent.UserMessages import LocalizedText
 from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -19,16 +21,16 @@ def createAskRouter(broker: InteractionBroker, repository: Any) -> APIRouter:
         for item in await repository.listInteractions("ask_user"):
             if item["interaction_id"] == ask_id:
                 return interactionResponse(item)
-        raise HTTPException(status_code=404, detail="Ask not found")
+        raise HTTPException(status_code=404, detail=LocalizedText('errors.questionNotFound', "Ask not found"))
     @router.post("/{ask_id}/answer")
     async def answer(ask_id: str, payload: AnswerPayload) -> dict[str, Any]:
         item = await broker.get(ask_id, "ask_user")
         if item is None:
-            raise HTTPException(status_code=404, detail="Question is no longer pending")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.questionEnded', "Question is no longer pending"))
         value = payload.answer.strip()
         if not value or (not item.payload.get("allow_chat", True) and value not in item.payload.get("options", [])):
-            raise HTTPException(status_code=400, detail="Invalid answer")
+            raise HTTPException(status_code=400, detail=LocalizedText('errors.invalidAnswer', "Invalid answer"))
         if not await broker.resolve(ask_id, value):
-            raise HTTPException(status_code=409, detail="Question already answered")
+            raise HTTPException(status_code=409, detail=LocalizedText('errors.questionEnded', "Question already answered"))
         return {"ask_id": ask_id, "status": "answered", "answer": value}
     return router

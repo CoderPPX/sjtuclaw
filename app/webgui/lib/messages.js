@@ -63,7 +63,7 @@ function reduceMessages(msgs, action) {
     }
     case "add-result": return [...msgs, { type: "tool_result", tool_call_id: action.tool_call_id, tool_name: action.tool_name, result: action.result, is_error: !!action.is_error }];
     case "add-image": return [...msgs, { type: "image", attachment_id: action.attachment_id, filename: action.filename, mime_type: action.mime_type }];
-    case "add-error": return [...msgs, { type: "error", content: action.content, ...(action.local_command ? {local_command:true} : {}) }];
+    case "add-error": return [...msgs, { type: "error", content: action.content, ...(action.ui_message ? {ui_message:action.ui_message} : {}), ...(action.local_command ? {local_command:true} : {}) }];
     case "add-cmd": return [...msgs, { type: "cmd", result: action.result, ...(action.local_command ? {local_command:true} : {}) }];
     case "add-uploaded": return [...msgs, {
       type: "uploaded",

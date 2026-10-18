@@ -1,3 +1,5 @@
+
+from agent.UserMessages import LocalizedText, errorText, messageDescriptor
 import logging
 import asyncio
 import concurrent.futures
@@ -67,7 +69,7 @@ class SchedulerManager:
         private loop in the APScheduler worker thread.
         """
         if loop.is_closed():
-            raise RuntimeError("Cannot bind SchedulerManager to a closed event loop")
+            raise RuntimeError(LocalizedText('errors.scheduleInvalid', "Cannot bind SchedulerManager to a closed event loop"))
         with self._loop_lock:
             self._event_loop = loop
             pending = list(self._pending_pydantic.values())
@@ -87,7 +89,7 @@ class SchedulerManager:
             loop = self._event_loop
         if loop is None or loop.is_closed() or not loop.is_running():
             coroutine.close()
-            raise RuntimeError("SchedulerManager has no running runtime event loop")
+            raise RuntimeError(LocalizedText('errors.scheduleInvalid', "SchedulerManager has no running runtime event loop"))
         try:
             current = asyncio.get_running_loop()
         except RuntimeError:
@@ -98,7 +100,7 @@ class SchedulerManager:
             # be scheduled - await it there instead.
             coroutine.close()
             raise RuntimeError(
-                "already on the runtime event loop; await the coroutine instead"
+                LocalizedText('errors.scheduleInvalid', "already on the runtime event loop; await the coroutine instead")
             )
         return asyncio.run_coroutine_threadsafe(coroutine, loop)
 
@@ -189,12 +191,12 @@ class SchedulerManager:
         try:
             if task.ownerType == "chat":
                 if self._chat_manager is None:
-                    raise RuntimeError("chat manager is not configured")
+                    raise RuntimeError(LocalizedText('errors.scheduleInvalid', "chat manager is not configured"))
                 chat = await asyncio.to_thread(
                     self._chat_manager.loadOrGet, task.ownerId
                 )
                 if chat is None:
-                    raise RuntimeError(f"chat {task.ownerId} not found")
+                    raise RuntimeError(LocalizedText('errors.scheduleInvalid', f"chat {task.ownerId} not found"))
                 logger.info(f"Running task: {task.name} in chat {task.ownerId[:8]}")
                 reply = await self._conversation_runner.runStream(
                     "chat", task.ownerId, task.prompt,
@@ -205,7 +207,7 @@ class SchedulerManager:
                     self._session_manager.loadOrGet, task.sessionId
                 )
                 if session is None:
-                    raise RuntimeError(f"session {task.sessionId} not found")
+                    raise RuntimeError(LocalizedText('errors.scheduleInvalid', f"session {task.sessionId} not found"))
                 logger.info(f"Running task: {task.name} in session {task.sessionId[:8]}")
                 reply = await self._conversation_runner.runStream(
                     "session", task.sessionId, task.prompt,
@@ -214,7 +216,7 @@ class SchedulerManager:
             task.status = "completed"
             logger.info(f"Task {task.name} completed: {reply[:100]}")
         except Exception as e:
-            error = str(e)
+            error = errorText(e,"errors.agentFailed")
             task.status = "failed"
             logger.error(f"Task {task.name} failed: {e}")
         finally:
@@ -252,7 +254,9 @@ class SchedulerManager:
             "finished_at": datetime.now(timezone.utc).isoformat(),
             "status": outcome,
             "reply": reply[:4000],
+            **({"reply_ui":messageDescriptor(reply)} if messageDescriptor(reply) else {}),
             "error": error,
+            **({"error_ui":messageDescriptor(error)} if messageDescriptor(error) else {}),
         }
         def finish(current: SchedulerTask) -> None:
             # Keep cancellation, disabling and edits made during this run.
@@ -285,18 +289,18 @@ class SchedulerManager:
         ISO-8601 datetime) must be provided (README §7.2: both task types).
         """
         if not cron_expression and not run_at:
-            raise ValueError("Either cron_expression or run_at must be provided")
+            raise ValueError(LocalizedText('errors.scheduleRequired', "Either cron_expression or run_at must be provided"))
         if cron_expression and run_at:
-            raise ValueError("Provide either cron_expression or run_at, not both")
+            raise ValueError(LocalizedText('errors.scheduleRequired', "Provide either cron_expression or run_at, not both"))
         if owner_type not in ("session", "chat"):
-            raise ValueError("owner_type must be 'session' or 'chat'")
+            raise ValueError(LocalizedText('errors.scheduleInvalid', "owner_type must be 'session' or 'chat'"))
         if owner_type == "chat":
             if self._chat_manager is None:
-                raise ValueError("Chat tasks are not available")
+                raise ValueError(LocalizedText('errors.scheduleInvalid', "Chat tasks are not available"))
             if self._chat_manager.loadOrGet(session_id) is None:
-                raise ValueError(f"Chat not found: {session_id}")
+                raise ValueError(LocalizedText('errors.scheduleInvalid', f"Chat not found: {session_id}"))
         elif self._session_manager.loadOrGet(session_id) is None:
-            raise ValueError(f"Session not found: {session_id}")
+            raise ValueError(LocalizedText('errors.scheduleInvalid', f"Session not found: {session_id}"))
         task = SchedulerTask(
             session_id=session_id,
             owner_type=owner_type,

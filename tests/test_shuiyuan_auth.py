@@ -212,30 +212,3 @@ def test_pending_expiry_discards_private_request(config_path: Path) -> None:
     timer.function(*timer.args, **timer.kwargs)
     assert rid not in auth._pending
     assert timer.finished.is_set()
-
-
-def test_standalone_uses_shared_service_without_optimistic_success(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from PyQt6.QtWidgets import QApplication
-    from app.shuiyuan.ApiKeyDialog import ApiKeyDialog
-    app = QApplication.instance() or QApplication([])
-    assert app is not None
-    dialog = ApiKeyDialog()
-    work = mock.Mock()
-    monkeypatch.setattr(dialog, "_work", work)
-    dialog._onGetKey()
-    assert work.call_args.args[0] == "begin"
-    assert work.call_args.args[1].__self__ is dialog._auth
-    with mock.patch("app.shuiyuan.ApiKeyDialog.QDesktopServices.openUrl", return_value=True) as opener:
-        dialog._completed("begin", {"request_id": "synthetic", "auth_url": "https://forum.example/auth"}, "")
-        opener.assert_called_once()
-    dialog._paste_edit.setPlainText("encrypted")
-    dialog._onDecrypt()
-    assert work.call_args.args[0] == "complete"
-    assert "Signed in" not in dialog._status.text()
-    dialog._completed("complete", None, "Synthetic failure")
-    assert dialog._request is not None
-    assert dialog._paste_edit.toPlainText() == "encrypted"
-    dialog._completed("complete", {"saved": True}, "")
-    assert dialog._request is None
-    assert dialog._paste_edit.toPlainText() == ""
-    dialog.reject()

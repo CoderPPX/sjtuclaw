@@ -590,21 +590,21 @@ button:active:not(:disabled) {
 .paper-body h3 { font-size: 1.12em; }
 
 .paper-body p,
-.paper-body ul,
-.paper-body ol,
 .paper-body blockquote {
   margin: .72em 0;
 }
 
 /* Keep markers inside the answer column after the shared margin reset. */
-.paper-body ul,
-.paper-body ol {
+.paper-body ul {
+  margin: .72em 0;
   padding-inline-start: 1.5em;
   list-style-position: outside;
 }
 
 .paper-body ol {
+  margin: .72em 0;
   padding-inline-start: 2.25em;
+  list-style-position: outside;
 }
 
 .paper-body li > ul,

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 import asyncio
 import json
 import threading
@@ -107,7 +109,7 @@ def createWorkflowRouter(registry: WorkflowRegistry, run_store: RunStore) -> API
     async def getWorkflowRun(run_id: str) -> dict[str, Any]:
         value = run_store.get(run_id)
         if value is None:
-            raise HTTPException(status_code=404, detail="Workflow run not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Workflow run not found"))
         return value
 
     return router

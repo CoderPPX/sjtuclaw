@@ -10,18 +10,19 @@ const executablePath=process.env.SJTUCLAW_TEST_BROWSER || await fs.access('/usr/
 const selection={provider_id:'audit',model_name:'audit-model',effort:'medium'};
 const auditModel={max_tokens:50000,context_size:1000000,compaction_threshold:900000,capabilities:{tools:true,vision:true},reasoning:{wire_format:'none',budgets:{}}};
 const catalog={version:3,default:selection,providers:{audit:{name:'Audit',protocol:'openai_chat',base_url:'https://example.test',api_key:'synthetic',models:{'audit-model':auditModel}}}};
+const locales=Object.fromEntries(await Promise.all(['en','zh_CN','zh_TW'].map(async id=>[id,JSON.parse(await fs.readFile(root+'/app/i18n/locales/'+id+'.json','utf8'))])));
 const record=(id,kind='chat')=>({[kind+'_id']:id,title:id,workspace:kind==='session'?'/audit':'',approval_mode:'ask',model_selection:selection,messages:[],message_count:0});
 
 async function fixture(options={}) {
-  const context=await browser.newContext({viewport:{width:options.width||1440,height:1000}});
+  const context=await browser.newContext({locale:"en-US",viewport:{width:options.width||1440,height:1000}});
   const page=await context.newPage();
   page.setDefaultTimeout(6000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   const uploadRoutes=[];
   let validationRoute, createChatRoute;
-  const state={uploadDone:false,createdSessions:[],createdTasks:[],rules:[],auth:{configured:false},authCalls:[],authFailure:true};
-  await page.addInitScript(({approval})=>{
+  const state={uploadDone:false,createdSessions:[],createdTasks:[],rules:[],auth:{configured:false},authCalls:[],authFailure:true,commandCalls:[],catalog:options.emptyCatalog?{version:3,default:null,providers:{}}:catalog};
+  await page.addInitScript(({approval,approvalRisk})=>{
     const original=window.fetch;
     window.fetch=async function(input,init){
       if(String(input)==='/chat/stream'){
@@ -29,13 +30,13 @@ async function fixture(options={}) {
         return new Response(new ReadableStream({start(controller){
           window.__auditStreamController=controller;
           const events=[{type:'run_activity',phase:'start',run_id:'audit-run',started_at:new Date().toISOString(),status:'running'}];
-          if(approval) events.push({type:'approval_required',approval_id:'audit-approval',tool_name:'run_command',arguments:{command:'echo "*"'},risk_hint:''});
+          if(approval) events.push({type:'approval_required',approval_id:'audit-approval',tool_name:'run_command',arguments:{command:approvalRisk?'sudo echo "synthetic"':'echo "*"'},risk_hint:approvalRisk?'runs with elevated privileges (sudo)':'',...(approvalRisk?{risk_hint_ui:{code:'approval.risk.sudo',params:{}}}:{})});
           for(const event of events)controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(event)+'\n\n'));
         }}),{headers:{'content-type':'text/event-stream'}});
       }
       return original.call(this,input,init);
     };
-  },{approval:!!options.approval});
+  },{approval:!!options.approval,approvalRisk:!!options.approvalRisk});
   await context.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname;
     if(url.hostname!=='sjtuclaw.test'){await route.abort();return;}
@@ -59,21 +60,26 @@ async function fixture(options={}) {
     }
     if(options.auth && path==='/auth/sjtu/shuiyuan/complete'){
       state.authCalls.push({type:'complete',body:request.postDataJSON()});
-      if(state.authFailure){await json({detail:'Synthetic verification failure'},503);return;}
+      if(state.authFailure){await json({detail:'Synthetic verification failure',code:'errors.auth.verifyFailed',params:{}},503);return;}
       state.auth={configured:true,valid:true};await json({saved:true,valid:true});return;
     }
     if(options.auth && path==='/auth/sjtu/shuiyuan/cancel'){
       state.authCalls.push({type:'cancel',body:request.postDataJSON()});await json({cancelled:true});return;
     }
-    if(path==='/models/catalog'||path==='/config/models'){await json(catalog);return;}
+    if(path==='/config/runtime'){await json({max_tool_calls_per_run:64,max_model_requests_per_run:64,command_timeout_seconds:60,agent_run_timeout_seconds:3600,shell:null});return;}
+    if(path==='/config/shells'){await json([{name:'bash',path:'/synthetic/bash'}]);return;}
+    if(path==='/commands/dispatch'){
+      state.commandCalls.push(request.postDataJSON());await json({kind:'result',result:{title:'synthetic',lines:[]}});return;
+    }
+    if(path==='/models/catalog'||path==='/config/models'){if(request.method()==='PUT')state.catalog=request.postDataJSON();await json(state.catalog);return;}
     if(path==='/permissions'){await json({timeout_seconds:options.timeout??300});return;}
     if(path==='/chats'&&request.method()==='POST'){
       if(options.deferChatCreate){createChatRoute=route;return;}
-      if(options.createChatFailure){await json({detail:'Synthetic create failure'},500);return;}
+      if(options.createChatFailure){await json({detail:'Synthetic create failure',code:'conversation.createFailed',params:{}},500);return;}
       await json(record('created-chat'));return;
     }
     if(path==='/chats'){await json([record('chat-a'),record('chat-b')]);return;}
-    if(/^\/chats\//.test(path)){await json(record(path.split('/').pop()));return;}
+    if(/^\/chats\//.test(path)){await json({...record(path.split('/').pop()),...(options.emptyCatalog?{model_selection:null}:{}),messages:options.messages||[]});return;}
     if(path==='/sessions'&&request.method()==='POST'){
       state.createdSessions.push(request.postDataJSON());await json(record('created-session','session'));return;
     }
@@ -89,8 +95,8 @@ async function fixture(options={}) {
       await json({path:url.searchParams.get('path'),resolved:url.searchParams.get('path'),valid:true});return;
     }
     if(path==='/tasks'&&request.method()==='POST'){state.createdTasks.push(request.postDataJSON());await json({task_id:'new-task'});return;}
-    if(path==='/tasks'){await json(options.tasks?[{task_id:'task-a',name:'Audit task',prompt:'test',status:'waiting',cron_expression:'0 9 * * 1',one_shot:false}]:[]);return;}
-    if(path==='/tasks/task-a/trigger'){await json({detail:'Synthetic trigger failure'},500);return;}
+    if(path==='/tasks'){await json(options.tasks?[{task_id:'task-a',name:'Audit task',prompt:'test',status:'waiting',cron_expression:'0 9 * * 1',one_shot:false,next_run_at:'2027-01-11T09:00:00Z'}]:[]);return;}
+    if(path==='/tasks/task-a/trigger'){await json({detail:'Synthetic trigger failure',code:'tasks.triggerFailed',params:{}},500);return;}
     if(path==='/approvals/rules'){state.rules.push(request.postDataJSON());await json({ok:true});return;}
     if(path.startsWith('/approvals/')){await json({ok:true});return;}
     if(path==='/commands/complete'){await json({kind:'none',items:[]});return;}
@@ -118,7 +124,7 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
     const f=await fixture({tasks:true});
     await f.page.locator('.side-btn.tasks').click();
     await f.page.getByRole('button',{name:'Run now',exact:true}).click();
-    await f.page.getByRole('alert').filter({hasText:'Synthetic trigger failure'}).waitFor();
+    await f.page.getByRole('alert').filter({hasText:locales.en['tasks.triggerFailed']}).waitFor();
     assert.equal(await f.page.locator('.toast-ok').count(),0);
     assert.deepEqual(f.errors,[]); await f.context.close();
   }
@@ -211,7 +217,7 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
     await f.page.locator('.side-btn.new-sess').click();
     await f.page.getByRole('button',{name:'Create Chat',exact:true}).click();
     await f.page.waitForTimeout(100);
-    await f.page.getByRole('alert').filter({hasText:'Synthetic create failure'}).waitFor();
+    await f.page.getByRole('alert').filter({hasText:locales.en['conversation.createFailed']}).waitFor();
     assert.equal(await f.page.locator('.chat-dialog input').inputValue(),'New Chat');
     f.retryCreate();
     await f.page.getByRole('button',{name:'Create Chat',exact:true}).click();
@@ -257,9 +263,9 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
   for(const [width,locale] of [[1024,'zh_CN'],[1440,'en'],[1920,'zh_TW']]){
     const f=await fixture({width,locale,createChatFailure:true});
     await f.page.locator('.side-btn.new-sess').click();
-    await f.page.getByRole('button',{name:'Create Chat',exact:true}).click();
-    await f.page.getByRole('alert').filter({hasText:'Synthetic create failure'}).waitFor();
-    assert.equal(await f.page.locator('.chat-dialog input').inputValue(),'New Chat');
+    await f.page.getByRole('button',{name:locales[locale]['conversation.createChat'],exact:true}).click();
+    await f.page.getByRole('alert').filter({hasText:locales[locale]['conversation.createFailed']}).waitFor();
+    assert.equal(await f.page.locator('.chat-dialog input').inputValue(),locales[locale]['conversation.newChat']);
     assert.deepEqual(f.errors,[]); await f.context.close();
   }
   {
@@ -307,7 +313,7 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
     assert.equal(new URL(f.page.url()).hostname,'sjtuclaw.test');
     await card.locator('textarea').fill('synthetic encrypted response');
     await card.locator('.dialog-confirm').click();
-    await card.getByRole('alert').filter({hasText:'Synthetic verification failure'}).waitFor();
+    await card.getByRole('alert').filter({hasText:locales[locale]['errors.auth.verifyFailed']}).waitFor();
     assert.equal(await card.locator('textarea').inputValue(),'synthetic encrypted response');
     f.state.authFailure=false;
     await card.locator('.dialog-confirm').click();
@@ -336,4 +342,103 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
   await browser.close();
 }
 
+});
+
+test('all UI locales translate controls, defaults, states and persisted display descriptors', {timeout:60000}, async () => {
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try {
+  for(const locale of ['en','zh_CN','zh_TW']) {
+    const labels=locales[locale];
+    const f=await fixture({locale,tasks:true,approval:true,approvalRisk:true,messages:[
+      {type:'assistant',content:'Raw model answer: New Chat / Copied / errors.titleUsed'},
+      {type:'error',content:'synthetic original diagnostic',ui_message:{code:'errors.titleUsed',params:{}}},
+      {type:'cmd',result:{title:'Memories (1)',title_ui:{code:'command.memories',params:{count:1}},lines:['Raw memory content / user-title']}}
+    ]});
+    await f.page.getByText('Raw model answer: New Chat / Copied / errors.titleUsed',{exact:true}).waitFor();
+    await f.page.locator('.error-card').filter({hasText:labels['errors.titleUsed']}).waitFor();
+    assert.equal(await f.page.locator('.cmd-result-title').textContent(),labels['command.memories'].replace('{count}','1'));
+    assert.match(await f.page.locator('.cmd-result-line').textContent(),/Raw memory content/);
+    await f.page.locator('.perm-mode-trigger').click();
+    await f.page.getByRole('option',{name:labels['permissions.accept_edits'],exact:true}).click();
+    assert.equal(f.state.commandCalls.at(-1).input,'/approval accept_edits');
+    assert.equal(await f.page.locator('.perm-mode-trigger').innerText(),labels['permissions.accept_edits']);
+    await f.page.locator('[aria-controls="composer-model-listbox"]').click();
+    assert.equal(await f.page.locator('.model-effort-head span').innerText(),labels['models.effortLabel']);
+    assert.equal(await f.page.locator('.model-effort-head strong').innerText(),labels['models.effort.medium']);
+    await f.page.locator('.model-effort-control input').press('Escape');
+    await f.page.locator('.side-btn.settings').click();
+    await f.page.locator('#settings-tab-providers').click();
+    await f.page.getByText(labels['providers.baseUrl'],{exact:true}).waitFor();
+    assert.equal(await f.page.getByRole('button',{name:labels['providers.addModel'],exact:true}).count(),1);
+    await f.page.locator('.provider-model-grid .mc-field').filter({hasText:labels['settings.maxOutputTokens']}).locator('input').fill('999K');
+    await f.page.locator('.mc-flash.error').filter({hasText:labels['validation.inputReserve'].split('{model}')[1]}).waitFor();
+    await f.page.locator('#settings-tab-runtime').click();
+    await f.page.getByText(labels['runtime.maxToolCalls'],{exact:true}).waitFor();
+    await f.page.getByText(labels['runtime.runTimeout'],{exact:true}).waitFor();
+    await f.page.screenshot({path:`/tmp/i18n-runtime-${locale}.png`});
+    await f.page.locator('.settings-head .close').click();
+    await f.page.locator('.side-btn.tasks').click();
+    await f.page.getByRole('tab',{name:labels['tasks.recurring'],exact:true}).click();
+    await f.page.locator('.task-kind').selectOption('minutes');
+    await f.page.locator('.task-recurring input[type=number]').fill('1');
+    await f.page.locator('.task-preview').filter({hasText:labels['tasks.schedule.everyMinute']}).waitFor();
+    await f.page.locator('.task-kind').selectOption('weekly');
+    const monday=await f.page.locator('.task-weekdays button').first().innerText();
+    assert.equal(monday,locale==='en'?'Mon':locale==='zh_CN'?'周一':'週一');
+    assert.equal(await f.page.locator('.hist-row .hist-status').first().textContent(),labels['tasks.status.waiting']);
+    const schedule=await f.page.locator('.hist-row .hist-meta').first().innerText();
+    assert.ok(schedule.includes(labels['tasks.next'].split('{time}')[0]));
+    if(locale!=='en')assert.doesNotMatch(schedule,/Jan|Mon|next:|Weekly on/);
+    await f.page.screenshot({path:`/tmp/i18n-tasks-${locale}.png`});
+    await f.page.getByRole('button',{name:labels['tasks.runNow'],exact:true}).click();
+    await f.page.getByRole('alert').filter({hasText:labels['tasks.triggerFailed']}).waitFor();
+    await f.page.locator('.hist-close').click();
+    await f.page.locator('.composer textarea').fill('Raw user text, keep unchanged');
+    await f.page.locator('.send-btn').click();
+    await f.page.getByRole('dialog',{name:labels['approval.dialog'],exact:true}).waitFor();
+    await f.page.getByText(labels['approval.risk.sudo'],{exact:false}).waitFor();
+    assert.match(await f.page.locator('.ad-cmd').innerText(),/sudo echo "synthetic"/);
+    await f.page.getByRole('button',{name:labels['approval.approve'],exact:true}).click();
+    await f.page.evaluate(()=>window.__auditStreamController.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type:'ask_user',ask_id:'synthetic-ask',tool_call_id:'synthetic-call',question:'Raw model question',options:['Raw option'],allow_chat:true})+'\n\n')));
+    await f.page.getByRole('dialog',{name:labels['interaction.dialog'],exact:true}).waitFor();
+    assert.equal(await f.page.locator('.ask-question').innerText(),'Raw model question');
+    assert.equal(await f.page.locator('.ask-option').innerText(),'Raw option');
+    assert.equal(await f.page.locator('.ask-input').getAttribute('placeholder'),labels['interaction.placeholder']);
+    await f.page.screenshot({path:`/tmp/i18n-interaction-${locale}.png`});
+    assert.deepEqual(f.errors,[]);
+    await f.context.close();
+  }
+ } finally {await browser.close();}
+});
+
+
+test('first-run Providers starts empty and the first saved model enables sending', {timeout:30000}, async()=>{
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try {
+  for(const locale of ['en','zh_CN','zh_TW']) {
+    const labels=locales[locale];
+    const f=await fixture({locale,emptyCatalog:true});
+    await f.page.locator('.composer textarea').fill('Synthetic draft before model configuration');
+    assert.equal(await f.page.locator('.send-btn').isEnabled(),false);
+    await f.page.locator('.side-btn.settings').click();
+    await f.page.locator('#settings-tab-providers').click();
+    await f.page.getByRole('button',{name:labels['providers.addProvider'],exact:true}).click();
+    assert.equal(await f.page.locator('.provider-model-head .mc-pill').innerText(),locale==='en'?'DEFAULT':labels['providers.default']);
+    const fields=f.page.locator('.provider-fields .mc-input');
+    await fields.nth(0).fill('Synthetic provider');
+    await fields.nth(2).fill('https://synthetic.invalid/v1');
+    await fields.nth(3).fill('synthetic-key');
+    await f.page.locator('.provider-model-grid .mc-field input').first().fill('synthetic-model');
+    await f.page.locator('.provider-model-grid .mc-field input').first().press('Tab');
+    await f.page.getByRole('button',{name:labels['providers.save'],exact:true}).click();
+    await f.page.locator('.toast-ok').filter({hasText:labels['settings.saved']}).waitFor();
+    assert.equal(f.state.catalog.default.model_name,'synthetic-model');
+    assert.equal(f.state.catalog.default.provider_id,'new-provider');
+    await f.page.locator('.settings-head .close').click();
+    await f.page.waitForFunction(()=>!document.querySelector('.send-btn').disabled);
+    assert.equal(await f.page.locator('.composer textarea').inputValue(),'Synthetic draft before model configuration');
+    assert.deepEqual(f.errors,[]);
+    await f.context.close();
+  }
+ }finally{await browser.close();}
 });

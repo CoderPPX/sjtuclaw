@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 from typing import Annotated, Any, Literal
 from decimal import Decimal
 import re
@@ -34,7 +36,7 @@ class ReasoningConfig(BaseModel):
             missing = [effort for effort in EFFORT_LEVELS if effort not in self.budgets]
             if missing:
                 raise ValueError(
-                    "anthropic_thinking requires token budgets for: " + ", ".join(missing)
+                    LocalizedText("errors.configInvalid", "anthropic_thinking requires token budgets for: " + ", ".join(missing))
                 )
         return self
 
@@ -42,13 +44,13 @@ class ReasoningConfig(BaseModel):
 def parseContextSize(value: Any) -> int:
     """Parse decimal token counts, including K/M; never round fractions."""
     if isinstance(value, bool) or not isinstance(value, (str, int)):
-        raise ValueError("context size must be an integer or decimal K/M string")
+        raise ValueError(LocalizedText('errors.contextInvalid', "context size must be an integer or decimal K/M string"))
     match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*", str(value))
     if not match:
-        raise ValueError("invalid context size")
+        raise ValueError(LocalizedText('errors.contextInvalid', "invalid context size"))
     number = Decimal(match[1]) * {"": 1, "k": 1000, "m": 1000000}[match[2].lower()]
     if number != number.to_integral_value() or not 1 <= number <= 1000000:
-        raise ValueError("context size must be a whole token count from 1 to 1M")
+        raise ValueError(LocalizedText('errors.contextInvalid', "context size must be a whole token count from 1 to 1M"))
     return int(number)
 
 
@@ -76,10 +78,10 @@ class ContextConfig(BaseModel):
     @model_validator(mode="after")
     def validateContext(self) -> "ContextConfig":
         if self.compaction_threshold >= self.context_size:
-            raise ValueError("compaction_threshold must be smaller than context_size")
+            raise ValueError(LocalizedText('errors.contextInvalid', "compaction_threshold must be smaller than context_size"))
         reserve = getattr(self, "max_tokens", 0)
         if reserve + min(2048, max(1, self.context_size // 100)) >= self.context_size:
-            raise ValueError("context_size must leave input space after max_tokens and safety reserve")
+            raise ValueError(LocalizedText('errors.outputReserve', "context_size must leave input space after max_tokens and safety reserve"))
         return self
 
 
@@ -99,11 +101,11 @@ class ProviderConfig(BaseModel):
     @model_validator(mode="after")
     def validateProvider(self) -> "ProviderConfig":
         if not self.name.strip():
-            raise ValueError("provider name must not be empty")
+            raise ValueError(LocalizedText('errors.configInvalid', "provider name must not be empty"))
         if not self.base_url.strip():
-            raise ValueError("provider base_url must not be empty")
+            raise ValueError(LocalizedText('errors.configInvalid', "provider base_url must not be empty"))
         if not self.models:
-            raise ValueError("provider must contain at least one model")
+            raise ValueError(LocalizedText('errors.configInvalid', "provider must contain at least one model"))
         return self
 
 
@@ -141,24 +143,26 @@ class ModelSelection(ModelReference):
 
 class ModelCatalogConfig(BaseModel):
     version: Literal[3] = 3
-    default: ModelReference
-    providers: dict[str, ProviderConfig]
+    default: ModelReference | None = None
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validateReferences(self) -> "ModelCatalogConfig":
-        if not self.providers:
-            raise ValueError("providers must not be empty")
+        if not self.providers and self.default is None:
+            return self
+        if not self.providers or self.default is None:
+            raise ValueError(LocalizedText('errors.configInvalid', "providers and default model must be configured together"))
         for provider_id in self.providers:
             if not provider_id.strip():
-                raise ValueError("provider ids must not be empty")
+                raise ValueError(LocalizedText('errors.configInvalid', "provider ids must not be empty"))
         provider = self.providers.get(self.default.provider_id)
         if provider is None:
-            raise ValueError(f"default provider '{self.default.provider_id}' does not exist")
+            raise ValueError(LocalizedText('errors.configInvalid', f"default provider '{self.default.provider_id}' does not exist"))
         model = provider.models.get(self.default.model_name)
         if model is None:
             raise ValueError(
-                f"default model '{self.default.model_name}' does not exist in provider "
-                f"'{self.default.provider_id}'"
+                LocalizedText('errors.configInvalid', f"default model '{self.default.model_name}' does not exist in provider "
+                f"'{self.default.provider_id}'")
             )
         return self
 

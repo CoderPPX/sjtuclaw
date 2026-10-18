@@ -7,6 +7,8 @@ provider, tool, compaction, or context internals directly.
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -14,6 +16,8 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from gateway.BrowserAccess import BrowserAccessMiddleware
+from gateway.Errors import installErrorHandlers
+from agent.UserMessages import errorDescriptor, messageDescriptor
 from starlette.responses import StreamingResponse
 
 from agent.runtime.StreamEvents import (
@@ -69,7 +73,7 @@ def _serializeEvent(ev: Any) -> dict[str, Any]:
     if isinstance(ev, AssistantDeltaEvent):
         return {"type": "text", "text": ev.text}
     if isinstance(ev, AssistantDoneEvent):
-        return {"type": "done", "full_text": ev.text}
+        return {"type": "done", "full_text": ev.text, **({"ui_message":ev.ui_message} if ev.ui_message else {})}
     if isinstance(ev, ToolCallEvent):
         return {
             "type": "tool_call",
@@ -94,6 +98,7 @@ def _serializeEvent(ev: Any) -> dict[str, Any]:
             "tool_name": ev.tool_name,
             "arguments": ev.arguments,
             "risk_hint": ev.risk_hint,
+            **({"risk_hint_ui": messageDescriptor(ev.risk_hint)} if messageDescriptor(ev.risk_hint) else {}),
         }
     if isinstance(ev, ApprovalExpiredEvent):
         return {
@@ -179,6 +184,7 @@ def createGatewayApp(
                 scheduler_manager.stop()
 
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0", lifespan=lifespan)
+    installErrorHandlers(app)
 
     app.add_middleware(BrowserAccessMiddleware)
 
@@ -190,14 +196,14 @@ def createGatewayApp(
     async def modelCatalog() -> dict[str, Any]:
         """Return the public provider/model catalog without credentials."""
         if model_catalog is None:
-            raise HTTPException(status_code=503, detail="Model catalog is not configured")
+            raise HTTPException(status_code=503, detail=LocalizedText('errors.unavailable', "Model catalog is not configured"))
         return model_catalog.catalogDict()
 
     @app.post("/chat/abort")
     async def abortChat(req: ChatAbortRequest) -> dict[str, Any]:
         """Cancel the active owner run through its PydanticAI token."""
         if pydantic_runner is None:
-            raise HTTPException(status_code=503, detail="PydanticAI runner is not configured")
+            raise HTTPException(status_code=503, detail=LocalizedText('errors.unavailable', "PydanticAI runner is not configured"))
         ok = await pydantic_runner.abortAndWait(req.context_type, req.ownerId)
         return {"ok": bool(ok)}
 
@@ -206,7 +212,7 @@ def createGatewayApp(
     async def chat(req: ChatRequest) -> ChatResponse:
         try:
             if pydantic_runner is None:
-                raise RuntimeError("PydanticAI runner is not configured")
+                raise RuntimeError(LocalizedText('errors.unavailable', "PydanticAI runner is not configured"))
             reply = await pydantic_runner.runStream(
                 req.context_type,
                 req.ownerId,
@@ -231,7 +237,7 @@ def createGatewayApp(
     @app.post("/chat/stream")
     async def chatStream(req: ChatRequest) -> StreamingResponse:
         if pydantic_runner is None:
-            raise HTTPException(status_code=503, detail="PydanticAI runner is not configured")
+            raise HTTPException(status_code=503, detail=LocalizedText('errors.unavailable', "PydanticAI runner is not configured"))
 
         async def generatePydantic():
                 queue: asyncio.Queue = asyncio.Queue()
@@ -249,7 +255,7 @@ def createGatewayApp(
                     if not done_task.cancelled():
                         error = done_task.exception()
                         if error is not None:
-                            queue.put_nowait({"error": str(error)})
+                            queue.put_nowait({"error": str(error), **errorDescriptor(error,"errors.agentFailed")})
                     queue.put_nowait(None)
 
                 task.add_done_callback(finish)
@@ -259,7 +265,7 @@ def createGatewayApp(
                         if event is None:
                             break
                         if isinstance(event, dict) and "error" in event:
-                            payload = {"type": "error", "detail": event["error"]}
+                            payload = {"type": "error", "detail": event["error"], "code":event["code"], "params":event["params"]}
                         else:
                             payload = _serializeEvent(event)
                         yield (

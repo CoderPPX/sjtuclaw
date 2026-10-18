@@ -49,7 +49,7 @@ class BrowserAccessMiddleware:
         hosts = headers.getlist("host")
         own_origin = _origin(f"{scope['scheme']}://{hosts[0]}") if len(hosts) == 1 else None
         if own_origin is None or own_origin[1] not in self.allowed_hosts:
-            await JSONResponse({"detail": "Untrusted Host"}, status_code=400)(scope, receive, send)
+            await JSONResponse({"detail": "Untrusted Host", "code":"errors.untrustedHost", "params":{}}, status_code=400)(scope, receive, send)
             return
         origins = headers.getlist("origin")
         # Reject cross-origin GETs too: some existing GET endpoints perform
@@ -67,6 +67,6 @@ class BrowserAccessMiddleware:
             except ValueError:
                 cross_origin = True
         if cross_origin or cross_site and not navigation:
-            await JSONResponse({"detail": "Cross-origin requests are not allowed"}, status_code=403)(scope, receive, send)
+            await JSONResponse({"detail": "Cross-origin requests are not allowed", "code":"errors.crossOrigin", "params":{}}, status_code=403)(scope, receive, send)
             return
         await self.app(scope, receive, send)

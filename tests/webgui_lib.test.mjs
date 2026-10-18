@@ -423,10 +423,11 @@ test("clearing a conversation always names the owner it belongs to", async () =>
   assert.deepEqual(offenders, [], "use dispatchOwnerMsg(ownerKey(mode, id), ...)");
 });
 
-test("errors show the server's sentence, never the transport noise", () => {
+test("errors translate explicit codes and keep unknown server prose diagnostic", () => {
   const rejected = new ApiError("A Chat with this title already exists",
-    { code: "http_409", status: 409 });
-  assert.equal(errorMessage(rejected, "Couldn't save."), "A Chat with this title already exists");
+    { code: "errors.titleUsed", status: 409 });
+  assert.equal(errorMessage(rejected, "Couldn't save."), "Title is already in use.");
+  assert.equal(errorMessage(new ApiError("private SDK detail",{code:"unknown_server_code",status:500}),"Couldn't save."),"Couldn't save.");
   // fetch() rejects with "Failed to fetch" - true for the user, useless to them.
   const offline = new ApiError("Failed to fetch", { code: "network_error", status: 0 });
   assert.equal(errorMessage(offline, "Couldn't save."), "Couldn't save.");
@@ -549,4 +550,29 @@ test("web links open separately while anchors and controlled downloads keep thei
   assert.match(html, /<span>mail<\/span>/);
   assert.doesNotMatch(renderAssistantMarkdown('[local](file:///tmp/file)'), /href="file:/);
   assert.match(renderAssistantMarkdown('![pixel](data:image/png;base64,iVBORw0KGgo=)'), /<img/);
+});
+
+test('display descriptors translate in each window locale without changing user strings', async()=>{
+  const {messageText,intlLocale}=await import('../app/webgui/lib/i18n.js');
+  const {fmtTaskTime,formatRunDuration}=await import('../app/webgui/lib/context.js');
+  const message={code:'validation.positive',params:{field:{code:'runtime.maxRequests',params:{}}}};
+  try {
+    setLocale('zh_CN');
+    assert.equal(messageText(message),'每轮模型请求上限必须为正整数。');
+    assert.equal(messageText('errors.titleUsed','Original data'),'Original data');
+    assert.equal(intlLocale(),'zh-CN');
+    assert.equal(WEEKDAYS[0].short,'周一');
+    assert.match(fmtTaskTime('2027-01-11T09:00:00Z'),/1月/);
+    assert.equal(formatRunDuration(90000),'1分30秒');
+    setLocale('zh_TW');
+    assert.equal(WEEKDAYS[0].short,'週一');
+    assert.equal(t('permissions.accept_edits'),'允許編輯');
+    setLocale('en');
+    assert.equal(messageText(message),'Max model requests per run must be a positive integer.');
+    assert.equal(WEEKDAYS[0].short,'Mon');
+    assert.equal(t('tasks.schedule.everyMinute'),'Every minute');
+    assert.equal(t('tasks.schedule.everyMinutes',{count:2}),'Every 2 minutes');
+    assert.equal(t('tasks.schedule.everyHour'),'Every hour');
+    assert.equal(t('tasks.schedule.everyHours',{count:2}),'Every 2 hours');
+  } finally {setLocale(DEFAULT_LOCALE);}
 });

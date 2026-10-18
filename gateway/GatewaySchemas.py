@@ -1,3 +1,5 @@
+
+from agent.UserMessages import LocalizedText
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Any, Literal, Optional
 
@@ -12,14 +14,14 @@ class ConversationOwnerRequest(BaseModel):
     @model_validator(mode="after")
     def validateOwner(self):
         if self.session_id and self.chat_id:
-            raise ValueError("Provide exactly one of session_id or chat_id")
+            raise ValueError(LocalizedText('errors.ownerRequired', "Provide exactly one of session_id or chat_id"))
         if self.chat_id:
             self.context_type = "chat"
         if self.context_type == "chat":
             if not self.chat_id:
-                raise ValueError("chat_id is required for Chat requests")
+                raise ValueError(LocalizedText('errors.ownerRequired', "chat_id is required for Chat requests"))
         elif not self.session_id:
-            raise ValueError("session_id is required for Session requests")
+            raise ValueError(LocalizedText('errors.ownerRequired', "session_id is required for Session requests"))
         return self
 
     @property
@@ -36,7 +38,7 @@ class ChatRequest(ConversationOwnerRequest):
     @model_validator(mode="after")
     def validateChatSkill(self):
         if self.context_type == "chat" and self.skill:
-            raise ValueError("Skills are not available in Chat")
+            raise ValueError(LocalizedText('command.chatRestricted', "Skills are not available in Chat"))
         return self
 
 
@@ -65,7 +67,7 @@ class ChatUpdateRequest(BaseModel):
     @model_validator(mode="after")
     def validateChange(self):
         if self.title is None and self.model_selection is None:
-            raise ValueError("Provide title or model_selection")
+            raise ValueError(LocalizedText('errors.validation', "Provide title or model_selection"))
         return self
 
 
@@ -98,7 +100,7 @@ class SessionUpdateRequest(BaseModel):
     @model_validator(mode="after")
     def validateChange(self):
         if self.title is None and self.model_selection is None:
-            raise ValueError("Provide title or model_selection")
+            raise ValueError(LocalizedText('errors.validation', "Provide title or model_selection"))
         return self
 
 

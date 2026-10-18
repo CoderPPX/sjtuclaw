@@ -1,3 +1,5 @@
+
+from agent.UserMessages import LocalizedText
 import asyncio
 from pathlib import Path
 from typing import Any, Callable
@@ -71,7 +73,7 @@ def createAttachmentRouter(
         except AttachmentStoreError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         if await repository.get(owner_kind, owner_id) is None:
-            raise HTTPException(status_code=404, detail="Conversation not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.conversationNotFound', "Conversation not found"))
         return owner_id, owner_kind
 
     @router.post("", response_model=AttachmentResponse)
@@ -82,9 +84,9 @@ def createAttachmentRouter(
     ) -> AttachmentResponse:
         owner_id, owner_kind = owner
         if not file.filename:
-            raise HTTPException(status_code=400, detail="Filename required")
+            raise HTTPException(status_code=400, detail=LocalizedText('errors.filenameRequired', "Filename required"))
         if source not in SOURCES:
-            raise HTTPException(status_code=400, detail=f"Invalid source: {source}")
+            raise HTTPException(status_code=400, detail=LocalizedText('errors.invalidAttachment', f"Invalid source: {source}"))
         content = await file.read()
         # Unified funnel: web/paste/drag all become an Attachment via createAttachment.
         # Disk work stays off the backend's shared event loop.
@@ -116,10 +118,10 @@ def createAttachmentRouter(
         owner_id, _ = owner
         att = await _storageCall(attachment_index.get, owner_id, attachment_id)
         if att is None:
-            raise HTTPException(status_code=404, detail="Attachment not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.attachmentNotFound', "Attachment not found"))
         path = await _storageCall(attachment_store.getPath, owner_id, attachment_id)
         if path is None:
-            raise HTTPException(status_code=404, detail="Attachment file not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.fileNotFound', "Attachment file not found"))
         mime = await asyncio.to_thread(_inlineMime, path) if inline else None
         return FileResponse(
             path,
@@ -138,7 +140,7 @@ def createAttachmentRouter(
         owner_id, _ = owner
         att = await _storageCall(attachment_index.get, owner_id, attachment_id)
         if att is None:
-            raise HTTPException(status_code=404, detail="Attachment not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.attachmentNotFound', "Attachment not found"))
         await _storageCall(attachment_index.delete, owner_id, attachment_id)
         return {"ok": True}
 

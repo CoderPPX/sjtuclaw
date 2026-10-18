@@ -22,6 +22,8 @@ defaults applied at startup. Missing or malformed files and invalid persisted
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -114,7 +116,7 @@ def defaultUiConfig() -> UiConfig:
 def _configPath(entry: str) -> Path:
     if entry not in VALID_ENTRIES:
         raise UiConfigError(
-            f"Unknown UI entry: {entry!r} (expected one of {VALID_ENTRIES})"
+            LocalizedText('errors.preferenceInvalid', f"Unknown UI entry: {entry!r} (expected one of {VALID_ENTRIES})")
         )
     return CONFIG_DIR / f"{entry}.json"
 
@@ -157,15 +159,15 @@ def saveUiPreferences(
         current = loadUiConfig(entry)
         if expected_revision is not None and expected_revision != current.revision:
             raise UiConfigConflict(
-                f"UI preferences changed in another tab (expected revision {expected_revision}, "
-                f"current revision {current.revision})"
+                LocalizedText('errors.preferenceChanged', f"UI preferences changed in another tab (expected revision {expected_revision}, "
+                f"current revision {current.revision})")
             )
         if default_theme is not None and default_theme not in {t.id for t in current.themes}:
-            raise UiConfigError(f"Invalid theme for {entry}: {default_theme!r}")
+            raise UiConfigError(LocalizedText('errors.preferenceInvalid', f"Invalid theme for {entry}: {default_theme!r}"))
         if default_accent is not None and default_accent not in {a.id for a in current.accents}:
-            raise UiConfigError(f"Invalid accent for {entry}: {default_accent!r}")
+            raise UiConfigError(LocalizedText('errors.preferenceInvalid', f"Invalid accent for {entry}: {default_accent!r}"))
         if default_locale is not None and default_locale not in LOCALES:
-            raise UiConfigError(f"Invalid locale for {entry}: {default_locale!r}")
+            raise UiConfigError(LocalizedText('errors.preferenceInvalid', f"Invalid locale for {entry}: {default_locale!r}"))
 
         data = asdict(current)
         if default_theme is not None:

@@ -13,6 +13,8 @@ splits the tokens after the command path into ``--flag value`` / ``--flag=value`
 
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 from app.runtime.commands.CommandModels import ParsedCommand
 
 
@@ -118,15 +120,15 @@ def parseArguments(command, tokens: list[str]) -> tuple[dict[str, str], list[str
             if "=" in tok:
                 flag, _, val = tok.partition("=")
                 if flag not in flags:
-                    raise ValueError(f"Unknown option: {flag}")
+                    raise ValueError(LocalizedText('command.unknownOption', f"Unknown option: {flag}", option=flag))
                 args[flags[flag].name] = val
                 i += 1
             else:
                 if tok not in flags:
-                    raise ValueError(f"Unknown option: {tok}")
+                    raise ValueError(LocalizedText('command.unknownOption', f"Unknown option: {tok}", option=tok))
                 p = flags[tok]
                 if i + 1 >= len(tokens):
-                    raise ValueError(f"Option {tok} requires a value")
+                    raise ValueError(LocalizedText('command.optionValue', f"Option {tok} requires a value", option=tok))
                 args[p.name] = tokens[i + 1]
                 i += 2
         else:

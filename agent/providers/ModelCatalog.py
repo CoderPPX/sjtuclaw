@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText
+
 import json
 import re
 import threading
@@ -59,8 +61,10 @@ class ModelCatalog:
             return self._revision
 
     @property
-    def defaultSelection(self) -> ModelSelection:
+    def defaultSelection(self) -> ModelSelection | None:
         with self._lock:
+            if self._config.default is None:
+                return None
             return ModelSelection(
                 provider_id=self._config.default.provider_id,
                 model_name=self._config.default.model_name,
@@ -93,7 +97,7 @@ class ModelCatalog:
             return {
                 "version": config.version,
                 "revision": self._revision,
-                "default": config.default.model_dump(mode="json"),
+                "default": config.default.model_dump(mode="json") if config.default else None,
                 "providers": providers,
             }
 
@@ -167,9 +171,11 @@ class ModelCatalog:
         with self._lock:
             config = self._config
             selection = selection or self.defaultSelection
+            if selection is None:
+                raise ModelCatalogError(LocalizedText("errors.modelRequired", "Configure a model in Settings -> Providers first."))
             provider = config.providers.get(selection.provider_id)
             if provider is None:
-                raise ModelCatalogError(f"Provider '{selection.provider_id}' is unavailable")
+                raise ModelCatalogError(LocalizedText('errors.configInvalid', f"Provider '{selection.provider_id}' is unavailable"))
             model = provider.models.get(selection.model_name)
             if model is None:
                 migrated_name = self._legacyAliases.get(
@@ -180,8 +186,8 @@ class ModelCatalog:
                     model = provider.models.get(migrated_name)
             if model is None:
                 raise ModelCatalogError(
-                    f"Model '{selection.model_name}' is unavailable in provider "
-                    f"'{selection.provider_id}'"
+                    LocalizedText('errors.configInvalid', f"Model '{selection.model_name}' is unavailable in provider "
+                    f"'{selection.provider_id}'")
                 )
             provider_type = "openai" if provider.protocol == "openai_chat" else "anthropic"
             flattened = ModelConfig(
@@ -201,12 +207,12 @@ class ModelCatalog:
 
     @classmethod
     def _readPath(cls, path: Path) -> Any:
-        if not path.exists():
-            raise ModelCatalogError(f"{path} not found")
+        if not path.exists() and not path.is_symlink():
+            return {"version":3,"default":None,"providers":{}}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
-            raise ModelCatalogError(f"Failed to load {path}: {error}") from error
+            raise ModelCatalogError(LocalizedText('errors.configInvalid', f"Failed to load {path}: {error}")) from error
         return data
 
     @classmethod
@@ -227,7 +233,7 @@ class ModelCatalog:
     @classmethod
     def _parse(cls, data: Any) -> ModelCatalogConfig:
         if not isinstance(data, dict):
-            raise ModelCatalogError("models config must be a JSON object")
+            raise ModelCatalogError(LocalizedText('errors.configInvalid', "models config must be a JSON object"))
         version = data.get("version")
         if version == 3:
             normalized = data
@@ -245,9 +251,9 @@ class ModelCatalog:
         models = data.get("models")
         default_key = data.get("default")
         if not isinstance(models, dict) or not models:
-            raise ModelCatalogError("legacy models config must contain a non-empty 'models' object")
+            raise ModelCatalogError(LocalizedText('errors.configInvalid', "legacy models config must contain a non-empty 'models' object"))
         if not isinstance(default_key, str) or default_key not in models:
-            raise ModelCatalogError("legacy default model does not exist")
+            raise ModelCatalogError(LocalizedText('errors.configInvalid', "legacy default model does not exist"))
 
         providers: dict[str, dict[str, Any]] = {}
         fingerprint_to_id: dict[tuple[str, str, str], str] = {}
@@ -255,15 +261,15 @@ class ModelCatalog:
         default_model_name = ""
         for key, raw in models.items():
             if not isinstance(raw, dict):
-                raise ModelCatalogError(f"legacy model '{key}' must be an object")
+                raise ModelCatalogError(LocalizedText('errors.configInvalid', f"legacy model '{key}' must be an object"))
             provider_type = str(raw.get("type", ""))
             if provider_type not in {"openai", "anthropic"}:
-                raise ModelCatalogError(f"legacy model '{key}' has unsupported type")
+                raise ModelCatalogError(LocalizedText('errors.configInvalid', f"legacy model '{key}' has unsupported type"))
             base_url = str(raw.get("base_url", "")).rstrip("/")
             api_key = str(raw.get("api_key", ""))
             upstream = str(raw.get("model", key))
             if not base_url or not upstream:
-                raise ModelCatalogError(f"legacy model '{key}' is incomplete")
+                raise ModelCatalogError(LocalizedText('errors.configInvalid', f"legacy model '{key}' is incomplete"))
             fingerprint = (provider_type, base_url, api_key)
             provider_id = fingerprint_to_id.get(fingerprint)
             if provider_id is None:
@@ -286,7 +292,7 @@ class ModelCatalog:
             model_name = upstream
             if model_name in providers[provider_id]["models"]:
                 raise ModelCatalogError(
-                    f"legacy models resolve to duplicate name '{model_name}' in provider '{provider_id}'"
+                    LocalizedText('errors.configInvalid', f"legacy models resolve to duplicate name '{model_name}' in provider '{provider_id}'")
                 )
             providers[provider_id]["models"][model_name] = {
                 "max_tokens": raw.get("max_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
@@ -317,20 +323,20 @@ class ModelCatalog:
         aliases: dict[tuple[str, str], str] = {}
         raw_providers = data.get("providers", {})
         if not isinstance(raw_providers, dict):
-            raise ModelCatalogError("version 2 providers must be an object")
+            raise ModelCatalogError(LocalizedText('errors.configInvalid', "version 2 providers must be an object"))
         for provider_id, raw_provider in raw_providers.items():
             if not isinstance(raw_provider, dict):
-                raise ModelCatalogError(f"provider '{provider_id}' must be an object")
+                raise ModelCatalogError(LocalizedText('errors.configInvalid', f"provider '{provider_id}' must be an object"))
             migrated_models: dict[str, Any] = {}
             for old_id, raw_model in raw_provider.get("models", {}).items():
                 if not isinstance(raw_model, dict):
-                    raise ModelCatalogError(f"model '{provider_id}/{old_id}' must be an object")
+                    raise ModelCatalogError(LocalizedText('errors.configInvalid', f"model '{provider_id}/{old_id}' must be an object"))
                 model_name = str(raw_model.get("model_id") or old_id).strip()
                 if not model_name:
-                    raise ModelCatalogError(f"model '{provider_id}/{old_id}' has no model name")
+                    raise ModelCatalogError(LocalizedText('errors.configInvalid', f"model '{provider_id}/{old_id}' has no model name"))
                 if model_name in migrated_models:
                     raise ModelCatalogError(
-                        f"models in provider '{provider_id}' resolve to duplicate name '{model_name}'"
+                        LocalizedText('errors.configInvalid', f"models in provider '{provider_id}' resolve to duplicate name '{model_name}'")
                     )
                 reasoning = raw_model.get("reasoning") or {}
                 wire_format = reasoning.get("wire_format", "none")

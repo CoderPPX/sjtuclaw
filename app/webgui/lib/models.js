@@ -1,3 +1,4 @@
+import {t as tr} from "./i18n.js";
 export const EFFORT_LEVELS = Object.freeze(["low", "medium", "high", "xhigh"]);
 export const DEFAULT_EFFORT = "medium";
 
@@ -24,7 +25,7 @@ export function effectiveSelection(catalog, selection) {
 }
 
 export function modelLabel(catalog, selection) {
-  return findModel(catalog, selection) ? selection.model_name : "Unavailable model";
+  return findModel(catalog, selection) ? selection.model_name : tr("models.unavailable");
 }
 
 export function selectionForModel(entry, effort = DEFAULT_EFFORT) {
@@ -36,33 +37,33 @@ export function selectionForModel(entry, effort = DEFAULT_EFFORT) {
 }
 
 export function validateCatalogDraft(catalog) {
-  if (!catalog || catalog.version !== 3) return "Catalog version must be 3.";
+  if (!catalog || catalog.version !== 3) return tr("validation.catalogVersion");
   const providers = catalog.providers || {};
-  if (!Object.keys(providers).length) return "Add at least one provider.";
+  if (!Object.keys(providers).length) return tr("validation.providerRequired");
   for (const [providerId, provider] of Object.entries(providers)) {
-    if (!providerId.trim()) return "Provider IDs cannot be empty.";
-    if (!String(provider.name || "").trim()) return `Provider ${providerId} needs a name.`;
-    if (!String(provider.base_url || "").trim()) return `Provider ${providerId} needs a base URL.`;
+    if (!providerId.trim()) return tr("validation.providerId");
+    if (!String(provider.name || "").trim()) return tr("validation.providerName",{provider:providerId});
+    if (!String(provider.base_url || "").trim()) return tr("validation.providerUrl",{provider:providerId});
     const models = provider.models || {};
-    if (!Object.keys(models).length) return `Provider ${providerId} needs at least one model.`;
+    if (!Object.keys(models).length) return tr("validation.modelsRequired",{provider:providerId});
     for (const [modelName, model] of Object.entries(models)) {
-      if (!modelName.trim()) return `Models in ${providerId} need a name.`;
+      if (!modelName.trim()) return tr("validation.modelName",{provider:providerId});
       const outputTokens = parseContextSize(model.max_tokens ?? 50000);
-      if (!outputTokens) return `${providerId}/${modelName} needs a positive max output token count.`;
+      if (!outputTokens) return tr("validation.outputTokens",{model:`${providerId}/${modelName}`});
       const size = parseContextSize(model.context_size ?? 1000000);
       const threshold = parseContextSize(model.compaction_threshold ?? Math.floor(size * .9));
-      if (!size || !threshold || threshold >= size) return `${providerId}/${modelName}: context size must be <=1M and compaction threshold smaller than context size.`;
-      if (outputTokens + Math.min(2048, Math.max(1, Math.floor(size/100))) >= size) return `${providerId}/${modelName}: max output tokens must leave space for input.`;
+      if (!size || !threshold || threshold >= size) return tr("validation.context",{model:`${providerId}/${modelName}`});
+      if (outputTokens + Math.min(2048, Math.max(1, Math.floor(size/100))) >= size) return tr("validation.inputReserve",{model:`${providerId}/${modelName}`});
       const reasoning = model.reasoning || {};
       if (reasoning.wire_format === "anthropic_thinking") {
         const missing = EFFORT_LEVELS.find(effort => !(Number(reasoning.budgets?.[effort]) > 0));
-        if (missing) return `${providerId}/${modelName} needs a token budget for ${missing}.`;
+        if (missing) return tr("validation.budget",{model:`${providerId}/${modelName}`,effort:tr(`models.effort.${missing}`)});
       }
     }
   }
   return findModel(catalog, catalog.default)
     ? ""
-    : "Choose an available default provider and model.";
+    : tr("validation.defaultModel");
 }
 
 export function parseContextSize(value) {

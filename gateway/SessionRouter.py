@@ -1,5 +1,7 @@
 """Repository-only session CRUD and one-way native-history projection."""
 from __future__ import annotations
+
+from agent.UserMessages import LocalizedText
 import asyncio
 from typing import Any
 from fastapi import APIRouter, HTTPException
@@ -54,23 +56,23 @@ def createSessionRouter(service: ConversationService, runner: Any, *, model_cata
     async def getSession(session_id: str) -> SessionResponse:
         record = await repository.get("session", session_id)
         if record is None:
-            raise HTTPException(status_code=404, detail="Session not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.conversationNotFound', "Session not found"))
         return _recordResponse(record, True, model_catalog)
 
     @router.patch("/{session_id}", response_model=SessionResponse)
     async def updateSession(session_id: str, req: SessionUpdateRequest) -> SessionResponse:
         record = await repository.get("session", session_id)
         if record is None:
-            raise HTTPException(status_code=404, detail="Session not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.conversationNotFound', "Session not found"))
         if req.model_selection is not None and runner.isBusy("session", session_id):
-            raise HTTPException(status_code=409, detail="Cannot switch model while running")
+            raise HTTPException(status_code=409, detail=LocalizedText('errors.modelBusy', "Cannot switch model while running"))
         try:
             if req.title is not None:
                 title = req.title.strip()
                 if not title:
-                    raise ValueError("Title must not be empty")
+                    raise ValueError(LocalizedText('errors.titleRequired', "Title must not be empty"))
                 if any(item.owner_id != session_id and item.title == title for item in await repository.list("session")):
-                    raise HTTPException(status_code=409, detail="Title is already in use")
+                    raise HTTPException(status_code=409, detail=LocalizedText('errors.titleUsed', "Title is already in use"))
                 record.title = title
             if req.model_selection is not None:
                 selection = model_catalog.validateSelection(req.model_selection) if model_catalog is not None else req.model_selection
@@ -85,9 +87,9 @@ def createSessionRouter(service: ConversationService, runner: Any, *, model_cata
     @router.delete("/{session_id}")
     async def deleteSession(session_id: str) -> dict[str, bool]:
         if runner.isBusy("session", session_id):
-            raise HTTPException(status_code=409, detail="Cannot delete a running Session")
+            raise HTTPException(status_code=409, detail=LocalizedText('errors.deleteBusy', "Cannot delete a running Session"))
         if not await repository.delete("session", session_id):
-            raise HTTPException(status_code=404, detail="Session not found")
+            raise HTTPException(status_code=404, detail=LocalizedText('errors.conversationNotFound', "Session not found"))
         await asyncio.to_thread(service.cleanup, session_id)
         return {"ok": True}
     return router

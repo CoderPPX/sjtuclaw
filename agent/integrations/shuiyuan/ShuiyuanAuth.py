@@ -1,6 +1,8 @@
 """Process-local Discourse authorization, verification and credential persistence."""
 from __future__ import annotations
 
+from agent.UserMessages import LocalizedText, messageDescriptor
+
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 import secrets
@@ -51,9 +53,9 @@ class ShuiyuanAuth:
         try:
             username = ShuiyuanClient(config).getCurrentUsername()
         except (ValueError, TypeError, AttributeError):
-            raise ShuiyuanAuthError("Couldn't verify sign-in. Try again.", 503) from None
+            raise ShuiyuanAuthError(LocalizedText('errors.auth.verifyFailed', "Couldn't verify sign-in. Try again."), 503) from None
         if not username:
-            raise ShuiyuanAuthError("Couldn't verify the signed-in account.")
+            raise ShuiyuanAuthError(LocalizedText('errors.auth.verifyFailed', "Couldn't verify the signed-in account."))
 
     def begin(self) -> dict[str, Any]:
         config = loadShuiyuanConfig()
@@ -65,7 +67,7 @@ class ShuiyuanAuth:
         except ValueError:
             valid = False
         if not valid:
-            raise ShuiyuanAuthError("Invalid Shuiyuan site URL.")
+            raise ShuiyuanAuthError(LocalizedText('errors.auth.invalidSite', "Invalid Shuiyuan site URL."))
         request = prepareRequest("SJTUClaw", site, scopes=["read", "write"])
         with self._lock:
             now = time.monotonic()
@@ -73,7 +75,7 @@ class ShuiyuanAuth:
                 if value.expires_at <= now:
                     self.cancel(key)
             if len(self._pending) >= 16:
-                raise ShuiyuanAuthError("Too many sign-in attempts. Try again later.", 429)
+                raise ShuiyuanAuthError(LocalizedText('errors.auth.tooMany', "Too many sign-in attempts. Try again later."), 429)
             request_id = secrets.token_urlsafe(32)
             timer = threading.Timer(600, self.cancel, args=(request_id,))
             timer.daemon = True
@@ -85,7 +87,7 @@ class ShuiyuanAuth:
         pending = self._pending.get(request_id)
         if pending is None or pending.expires_at <= time.monotonic():
             self.cancel(request_id)
-            raise ShuiyuanAuthError("Sign-in expired. Start again.", 410)
+            raise ShuiyuanAuthError(LocalizedText('errors.auth.expired', "Sign-in expired. Start again."), 410)
         return pending
 
     def cancel(self, request_id: str) -> dict[str, bool]:
@@ -97,30 +99,30 @@ class ShuiyuanAuth:
 
     def complete(self, request_id: str, encrypted_payload: str) -> dict[str, bool]:
         if not encrypted_payload.strip() or len(encrypted_payload) > 16384:
-            raise ShuiyuanAuthError("Paste a valid encrypted response.")
+            raise ShuiyuanAuthError(LocalizedText('errors.auth.invalidResponse', "Paste a valid encrypted response."))
         with self._lock:
             pending = self._pendingRequest(request_id)
             if pending.busy:
-                raise ShuiyuanAuthError("Sign-in is already being verified.", 409)
+                raise ShuiyuanAuthError(LocalizedText('errors.auth.busy', "Sign-in is already being verified."), 409)
             pending.busy = True
         try:
             try:
                 result = completeRequest(pending.request, encrypted_payload)
             except ApiKeyFlowError:
-                raise ShuiyuanAuthError("Invalid encrypted response.") from None
+                raise ShuiyuanAuthError(LocalizedText('errors.auth.invalidResponse', "Invalid encrypted response.")) from None
             if not isinstance(result.key, str) or not result.key.strip():
-                raise ShuiyuanAuthError("Invalid encrypted response.")
+                raise ShuiyuanAuthError(LocalizedText('errors.auth.invalidResponse', "Invalid encrypted response."))
             candidate = replace(loadShuiyuanConfig(), site_url=pending.site_url,
                                 api_key=result.key, client_id=result.client_id)
             try:
                 self._verify(candidate)
             except ShuiyuanApiError as error:
                 if error.status_code == 401:
-                    raise ShuiyuanAuthError("Authorization is invalid. Start again.") from None
-                raise ShuiyuanAuthError("Couldn't verify sign-in. Try again.", 503) from None
+                    raise ShuiyuanAuthError(LocalizedText('errors.auth.invalid', "Authorization is invalid. Start again.")) from None
+                raise ShuiyuanAuthError(LocalizedText('errors.auth.verifyFailed', "Couldn't verify sign-in. Try again."), 503) from None
             with self._lock:
                 if self._pendingRequest(request_id) is not pending:
-                    raise ShuiyuanAuthError("Sign-in expired. Start again.", 410)
+                    raise ShuiyuanAuthError(LocalizedText('errors.auth.expired', "Sign-in expired. Start again."), 410)
                 previous = loadShuiyuanConfig()
                 # Preserve unrelated settings that may have changed during verification.
                 candidate = replace(previous, site_url=pending.site_url,
@@ -133,8 +135,8 @@ class ShuiyuanAuth:
                     try:
                         saveShuiyuanConfig(previous)
                     except OSError:
-                        raise ShuiyuanAuthError("Couldn't restore the previous sign-in.", 500) from None
-                    raise ShuiyuanAuthError("Couldn't save or activate sign-in. Try again.", 503) from None
+                        raise ShuiyuanAuthError(LocalizedText('errors.auth.restoreFailed', "Couldn't restore the previous sign-in."), 500) from None
+                    raise ShuiyuanAuthError(LocalizedText('errors.auth.activateFailed', "Couldn't save or activate sign-in. Try again."), 503) from None
                 self._verified = (self._fingerprint(candidate), True)
                 self.cancel(request_id)
             return {"saved": True, "valid": True}
@@ -159,10 +161,12 @@ class ShuiyuanAuth:
                 if error.status_code == 401:
                     result["valid"] = False
                 else:
-                    result["error"] = "Couldn't check sign-in. Try again."
+                    result["error"] = LocalizedText('errors.auth.checkFailed', "Couldn't check sign-in. Try again.")
             except (ShuiyuanAuthError, ValueError):
-                result["error"] = "Couldn't check sign-in. Try again."
+                result["error"] = LocalizedText('errors.auth.checkFailed', "Couldn't check sign-in. Try again.")
             if "valid" in result and "error" not in result:
                 with self._lock:
                     self._verified = (fingerprint, result["valid"])
+        if result.get("error"):
+            result["error_ui"] = messageDescriptor(result["error"])
         return result
