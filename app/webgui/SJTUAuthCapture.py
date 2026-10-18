@@ -24,10 +24,11 @@ Only site data from ``CaptureRecipes`` is consulted; new sites are pure data.
 from __future__ import annotations
 
 import sys
+import threading
 from collections.abc import Callable
 from typing import Any
 
-from PyQt6.QtCore import QUrl, QUrlQuery
+from PyQt6.QtCore import QObject, Qt, QUrl, QUrlQuery, pyqtSignal, pyqtSlot
 from PyQt6.QtNetwork import QNetworkCookie
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
@@ -40,6 +41,19 @@ AUTH_COMPLETE_MARKER = "complete"
 def _log(message: str) -> None:
     # stderr: line-buffered even under nohup redirection, unlike stdout.
     print(f"[webgui] {message}", file=sys.stderr)
+
+
+class _ValidationRelay(QObject):
+    completed = pyqtSignal(str, int, object, bool)
+
+    def __init__(self, callback: Callable[..., None], parent: QObject) -> None:
+        super().__init__(parent)
+        self._callback = callback
+        self.completed.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+
+    @pyqtSlot(str, int, object, bool)
+    def _deliver(self, site: str, generation: int, cookies: object, valid: bool) -> None:
+        self._callback(site, generation, cookies, valid)
 
 
 class SJTUAuthCapture:
@@ -56,6 +70,13 @@ class SJTUAuthCapture:
         #: session is validated and saved (desktop shell closes the login
         #: window / refreshes the app page on it).
         self.onSaved: Callable[[str], None] | None = None
+        self.onChecked: Callable[[str, bool], None] | None = None
+        self._active_site: str | None = None
+        self._generations = {site: 0 for site in CAPTURE_RECIPES}
+        self._validating: set[str] = set()
+        self._pending: set[str] = set()
+        self._manual: set[str] = set()
+        self._relay = _ValidationRelay(self._validationFinished, webview)
         self._install()
 
     def _install(self) -> None:
@@ -87,8 +108,7 @@ class SJTUAuthCapture:
             if cookies and self._sessionComplete(CAPTURE_RECIPES[site], cookies):
                 # Silent: a boot re-capture is maintenance, not a login event -
                 # never pop toasts / reopen Settings / close windows on it.
-                if self._saveSession(site, cookies, notify=False):
-                    self._maybeReturnToApp(site)
+                self._queueValidation(site)
 
     def _seedFromProfileStore(self) -> None:
         """Merge persisted cookies from the profile's Chromium cookie DB.
@@ -139,8 +159,7 @@ class SJTUAuthCapture:
             _log(f"SJTU cookie: {site} {name}")
             self._accumulated[site][name] = _cookieValue(cookie)
             if self._sessionComplete(recipe, self._accumulated[site]):
-                if self._saveSession(site, dict(self._accumulated[site])):
-                    self._maybeReturnToApp(site)
+                self._queueValidation(site)
 
     def _sessionComplete(self, recipe: CaptureRecipe, cookies: dict[str, str]) -> bool:
         if len(cookies) < recipe.min_cookies:
@@ -176,12 +195,88 @@ class SJTUAuthCapture:
             if not snapshot:
                 _log(f"SJTU 未捕获到 {target} 的任何 cookie;请先在本窗口内访问该站点")
                 continue
-            if self._saveSession(target, snapshot):
-                _log(f"SJTU 凭证已保存: {target} ({len(snapshot)} cookies)")
+            self._queueValidation(target)
 
     # ── helpers ─────────────────────────────────────────────────────────
 
-    def _saveSession(self, site: str, cookies: dict[str, str], *, notify: bool = True) -> bool:
+    def beginLogin(self, site: str) -> None:
+        self._generations[site] += 1
+        self._active_site = site
+
+    def cancelLogin(self, site: str) -> None:
+        self._generations[site] += 1
+        self._manual.discard(site)
+        self._pending.discard(site)
+        if self._active_site == site:
+            self._active_site = None
+
+    def checkSession(self, site: str, manual: bool = False) -> None:
+        if site != self._active_site:
+            return
+        if manual:
+            self._manual.add(site)
+        recipe = CAPTURE_RECIPES[site]
+        if not self._sessionComplete(recipe, self._accumulated[site]):
+            try:
+                self._seedFromProfileStore()
+            except Exception:
+                _log(f"SJTU 无法读取登录窗口凭据: {site}")
+        if not self._sessionComplete(recipe, self._accumulated[site]):
+            self._manual.discard(site)
+            if manual and self.onChecked is not None:
+                self.onChecked(site, False)
+            return
+        self._queueValidation(site)
+
+    def _queueValidation(self, site: str) -> None:
+        if site in self._validating:
+            self._pending.add(site)
+            return
+        snapshot = dict(self._accumulated[site])
+        if not snapshot:
+            return
+        self._validating.add(site)
+        generation = self._generations[site]
+        recipe = CAPTURE_RECIPES[site]
+        relay = self._relay
+
+        def validate() -> None:
+            try:
+                valid = recipe.probe is None or recipe.probe(snapshot)
+            except Exception:
+                valid = False
+            try:
+                relay.completed.emit(site, generation, snapshot, valid)
+            except RuntimeError:
+                pass  # The desktop may have closed during the request.
+
+        threading.Thread(target=validate, name=f"sjtu-check-{site}", daemon=True).start()
+
+    def _validationFinished(self, site: str, generation: int, cookies: dict[str, str], valid: bool) -> None:
+        self._validating.discard(site)
+        pending = site in self._pending
+        self._pending.discard(site)
+        if generation != self._generations[site] or cookies != self._accumulated[site]:
+            if pending:
+                self._queueValidation(site)
+            return
+        try:
+            saved = valid and self._saveSession(site, cookies, notify=False, validated=True)
+        except Exception:
+            saved = False
+            _log(f"SJTU 凭证保存失败: {site}")
+        manual = site in self._manual
+        self._manual.discard(site)
+        if manual and self.onChecked is not None:
+            self.onChecked(site, saved)
+        if saved:
+            # An explicit login completes even when its validated credentials
+            # equal the saved snapshot. Background maintenance stays silent.
+            if self._active_site == site and self.onSaved is not None:
+                self.onSaved(site)
+            self._maybeReturnToApp(site)
+
+    def _saveSession(self, site: str, cookies: dict[str, str], *, notify: bool = True, validated: bool = False) -> bool:
         """Validate (probe) and persist; return True when the session is saved.
 
         ``notify=False`` marks maintenance saves (boot self-heal): they must
@@ -191,7 +286,7 @@ class SJTUAuthCapture:
         if not cookies:
             return False
         recipe = CAPTURE_RECIPES.get(site)
-        if recipe is not None and recipe.probe is not None and not recipe.probe(cookies):
+        if not validated and recipe is not None and recipe.probe is not None and not recipe.probe(cookies):
             # Pre-auth cookie pairs look identical to a logged-in session;
             # the probe asks the server. Stay silent in the UI, keep listening.
             _log(f"SJTU 捕获校验未通过(尚未登录?): {site} - 继续监听")
@@ -245,7 +340,4 @@ def _cookieName(cookie: QNetworkCookie) -> str:
 
 
 def _cookieValue(cookie: QNetworkCookie) -> str:
-    value = cookie.value()
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return str(value)
+    return bytes(cookie.value()).decode("utf-8", errors="replace")

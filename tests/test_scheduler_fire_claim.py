@@ -152,6 +152,7 @@ class TriggerClaimTest(unittest.TestCase):
             manager = self._manager(Path(tmp))
             peer = SchedulerStore(Path(tmp))
             task = _task("first")
+            manager._store.save(task)
             self.assertTrue(peer.claimFire(task.taskId, "slot-a"))
             manager._handleTrigger(task, "slot-a")
             self.assertEqual(manager.submitted, [])
@@ -162,6 +163,7 @@ class TriggerClaimTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             manager = self._manager(Path(tmp))
             task = _task("manual")
+            manager._store.save(task)
             manager._handleTrigger(task, None)
             manager._handleTrigger(task, None)
             self.assertEqual(manager.submitted, ["manual", "manual"])

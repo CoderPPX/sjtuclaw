@@ -72,17 +72,16 @@ class MemoryCommandTest(unittest.TestCase):
         o = self.reg.dispatch('/memory add preference "prefer Chinese replies"')
         self.assertEqual(o.kind, "result")
         line = o.result["lines"][0]
-        # Display names/content; internal IDs remain in storage.
-        name, content = line.split("  ", 1)
-        mid = self.store.list()[0].memoryId
+        name, mid, content = line.split("  ", 2)
+        self.assertEqual(mid, self.store.list()[0].memoryId)
         self.assertEqual(name, "preference")
         self.assertEqual(content, "prefer Chinese replies")
 
-        # list omits internal IDs
+        # IDs remain paired with the displayed record for --id operations
         o = self.reg.dispatch("/memory list")
         self.assertEqual(o.result["title"], "Memories (1)")
         self.assertIn("preference", o.result["lines"][0])
-        self.assertNotIn(mid, o.result["lines"][0])
+        self.assertIn(mid, o.result["lines"][0])
 
         # delete by name (default)
         o = self.reg.dispatch(f"/memory delete {name}")
@@ -93,7 +92,7 @@ class MemoryCommandTest(unittest.TestCase):
 
     def test_delete_by_id_flag(self):
         self.reg.dispatch('/memory add preference "prefer Chinese replies"')
-        mid = self.store.list()[0].memoryId
+        mid = self.reg.dispatch("/memory list").result["lines"][0].split("  ")[1]
         o = self.reg.dispatch(f"/memory delete --id {mid}")
         self.assertEqual(o.result["title"], "Memory deleted")
         self.assertEqual(self.reg.dispatch("/memory list").result["title"], "Memories (0)")
@@ -105,8 +104,11 @@ class MemoryCommandTest(unittest.TestCase):
         self.assertEqual(o.kind, "error")
         self.assertIn("Multiple", o.message)
         # --id disambiguates
-        mid = self.store.list()[0].memoryId
+        line = next(line for line in self.reg.dispatch("/memory list").result["lines"] if line.endswith("  two"))
+        mid = line.split("  ")[1]
+        self.assertIn(f"{mid}  two", o.message)
         self.assertEqual(self.reg.dispatch(f"/memory delete --id {mid}").kind, "result")
+        self.assertEqual(self.store.list()[0].content, "one")
 
     def test_add_requires_name_and_content(self):
         # a single token is a name with no content -> error
@@ -141,6 +143,17 @@ class SkillCommandTest(unittest.TestCase):
         skill = SkillRegistry().get("shuiyuan-deepsearch")
         self.assertEqual(o.result["lines"][0], skill.display_name or skill.name)
 
+    def test_show_preserves_nonempty_resource_counts(self):
+        from types import SimpleNamespace
+        skill = SimpleNamespace(display_name="Synthetic", name="synthetic", short_description="Example",
+            description="", instructions="Example instructions", resources=["a", "b"], scripts=["a"],
+            references=[], assets=[], checklists=["b"])
+        registry = CommandRegistry()
+        registry.registerAll(buildSkillCommands(SimpleNamespace(get=lambda name: skill), self.tracker))
+        lines = registry.dispatch("/skill show synthetic").result["lines"]
+        self.assertIn("Resources: 2 · Scripts: 1 · Checklists: 1", lines)
+        self.assertFalse(any("References: 0" in line for line in lines))
+
     def test_show_unknown(self):
         self.assertEqual(self.reg.dispatch("/skill show nope").kind, "error")
 
@@ -148,6 +161,7 @@ class SkillCommandTest(unittest.TestCase):
         o = self.reg.dispatch("/skill usage", session_id="s1")
         self.assertEqual(o.kind, "result")
         self.assertEqual(o.result["title"], "Skill usage (1)")
+        self.assertIn("[explicit]", o.result["lines"][0])
 
     def test_usage_no_session(self):
         o = self.reg.dispatch("/skill usage", session_id=None)
@@ -243,6 +257,26 @@ class CompactThroughTheBackendLoopTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runner.calls, [("chat", "c1")])
             self.assertEqual(runner.loops, [loop])
             manager.unbindEventLoop(loop)
+
+    async def test_blocked_compaction_is_visible_even_when_nothing_can_be_compacted(self):
+        from types import SimpleNamespace
+        for count in (0, 3):
+            async def compact(**kwargs):
+                return {"compacted": count, "recent": 2, "before_tokens": 10000,
+                        "after_tokens": 9000, "failed": False, "blocked": True}
+            runner = SimpleNamespace(compactOwner=compact)
+            with tempfile.TemporaryDirectory() as tmp:
+                manager = SchedulerManager(runner, None, tasks_dir=Path(tmp))
+                loop = asyncio.get_running_loop()
+                manager.bindEventLoop(loop)
+                try:
+                    registry = CommandRegistry()
+                    registry.registerAll(buildCompactCommands(runner, manager))
+                    outcome = await asyncio.to_thread(registry.dispatch, "/compact", "synthetic", "chat")
+                    self.assertIn("Still above context threshold.", outcome.result["lines"])
+                    self.assertEqual(outcome.result["title"], "Chat unchanged" if count == 0 else "Chat compacted")
+                finally:
+                    manager.unbindEventLoop(loop)
 
     async def test_submitting_from_the_bound_loop_refuses_instead_of_hanging(
         self,

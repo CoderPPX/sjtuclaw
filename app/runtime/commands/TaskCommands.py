@@ -7,7 +7,7 @@ a ``CommandOutcome(kind="result")`` through ``/commands/dispatch``.
 
   /task add <name> --cron "<expr>" <prompt>   -> recurring cron task
   /task add <name> --at "<iso>" <prompt>      -> one-shot task
-  /task list                                   -> list this owner's tasks
+  /task list                                   -> list this owner's tasks (name + id)
   /task delete <name>                          -> delete by name (default)
   /task delete --id <id>                       -> delete by id instead
 """
@@ -60,7 +60,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
             return CommandOutcome(kind="error", message=str(e))
         return CommandOutcome(
             kind="result",
-            result={"title": "Task added", "lines": [f"{t.name}  {_schedule(t)}"]},
+            result={"title": "Task added", "lines": [f"{t.name}  {t.taskId}  {_schedule(t)}"]},
         )
 
     def _list(parsed) -> CommandOutcome:
@@ -70,7 +70,7 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
         tasks = _owned(scheduler_manager.listTasks(), owner_id, owner_type)
         if not tasks:
             return CommandOutcome(kind="result", result={"title": "Tasks (0)", "lines": ["(no tasks)"]})
-        lines = [f"{t.name}  {_schedule(t)}  {t.status}" for t in tasks]
+        lines = [f"{t.name}  {t.taskId}  {_schedule(t)}  {t.status}" for t in tasks]
         return CommandOutcome(kind="result", result={"title": f"Tasks ({len(tasks)})", "lines": lines})
 
     def _delete(parsed) -> CommandOutcome:
@@ -80,11 +80,12 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
         # --id overrides: delete by id. Otherwise the positional is a name.
         tid = (parsed.args.get("id") or "").strip()
         if tid:
-            if scheduler_manager.getTask(tid) is None:
+            task = scheduler_manager.getTask(tid)
+            if task is None:
                 return CommandOutcome(kind="error", message=f"No task with id: {tid}")
             scheduler_manager.deleteTask(tid)
             return CommandOutcome(
-                kind="result", result={"title": "Task deleted", "lines": []},
+                kind="result", result={"title": "Task deleted", "lines": [task.name]},
             )
         if not parsed.positional:
             return CommandOutcome(
@@ -95,10 +96,10 @@ def buildTaskCommands(scheduler_manager) -> list[SlashCommand]:
         if not matches:
             return CommandOutcome(kind="error", message=f"No task named: {name}")
         if len(matches) > 1:
-            ids = ", ".join(t.taskId for t in matches)
+            choices = "\n".join(f"{t.taskId}  {_schedule(t)}  {t.prompt}" for t in matches)
             return CommandOutcome(
                 kind="error",
-                message=f"Multiple tasks named '{name}'; use --id to disambiguate: {ids}",
+                message=f"Multiple tasks named '{name}'; use --id:\n{choices}",
             )
         t = matches[0]
         scheduler_manager.deleteTask(t.taskId)

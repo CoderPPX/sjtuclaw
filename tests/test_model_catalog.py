@@ -56,6 +56,19 @@ class ModelCatalogTest(unittest.TestCase):
         context = catalog.resolve()
         self.assertFalse(hasattr(context, "client"))
 
+    def test_output_budget_defaults_and_k_input_round_trip(self) -> None:
+        data = _config()
+        del data["providers"]["provider-a"]["models"]["model-a"]["max_tokens"]
+        temp, catalog = self._catalog(data); self.addCleanup(temp.cleanup)
+        self.assertEqual(catalog.resolve().config.max_tokens, 50000)
+        updated = catalog.configDict()
+        updated["providers"]["provider-a"]["models"]["model-a"]["max_tokens"] = "64K"
+        catalog.replace(updated, persist=True)
+        self.assertEqual(catalog.resolve().config.max_tokens, 64000)
+        saved = json.loads((Path(temp.name)/"models.json").read_text())
+        self.assertEqual(saved["providers"]["provider-a"]["models"]["model-a"]["max_tokens"], 64000)
+        self.assertEqual(saved["providers"]["provider-b"]["models"]["model-b"]["max_tokens"], 8192)
+
     def test_effort_is_conversation_state_for_non_reasoning_model(self) -> None:
         temp, catalog = self._catalog(); self.addCleanup(temp.cleanup)
         context = catalog.resolve({"provider_id": "provider-b", "model_name": "model-b", "effort": "high"})

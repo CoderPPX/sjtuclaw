@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from agent.integrations.sjtu.JwxtClient import probeJwxtSession
+from agent.integrations.sjtu.IcourseClient import probeIcourseSession
 from agent.integrations.sjtu.SjtuConfig import ICOURSE_SESSION_COOKIES
 
 
@@ -54,6 +55,7 @@ CAPTURE_RECIPES: dict[str, CaptureRecipe] = {
         capture_domain_suffix="icourse163.org",
         required_cookies=ICOURSE_SESSION_COOKIES,
         min_cookies=len(ICOURSE_SESSION_COOKIES),
+        probe=probeIcourseSession,
     ),
 }
 

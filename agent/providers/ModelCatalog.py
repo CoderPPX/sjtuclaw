@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from agent.persistence import atomicWriteJson
 from agent.providers.ModelConfig import (
     DEFAULT_EFFORT,
+    DEFAULT_MAX_OUTPUT_TOKENS,
     EFFORT_LEVELS,
     LLMRequestOptions,
     ModelCatalogConfig,
@@ -288,7 +289,7 @@ class ModelCatalog:
                     f"legacy models resolve to duplicate name '{model_name}' in provider '{provider_id}'"
                 )
             providers[provider_id]["models"][model_name] = {
-                "max_tokens": int(raw.get("max_tokens", 8192)),
+                "max_tokens": raw.get("max_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
                 # Legacy clients exposed both tool and image paths without a
                 # capability declaration. Preserve that behavior during the
                 # compatibility migration; users can narrow it in Settings.
@@ -339,7 +340,7 @@ class ModelCatalog:
                     for effort in EFFORT_LEVELS:
                         budgets.setdefault(effort, defaults[effort])
                 migrated_models[model_name] = {
-                    "max_tokens": int(raw_model.get("max_tokens", 8192)),
+                    "max_tokens": raw_model.get("max_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
                     "capabilities": raw_model.get("capabilities", {"tools": True, "vision": False}),
                     "reasoning": {
                         "wire_format": wire_format,

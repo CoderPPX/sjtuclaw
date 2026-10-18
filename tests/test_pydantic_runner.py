@@ -144,7 +144,7 @@ class AttachmentToolImageNoteTest(unittest.IsolatedAsyncioTestCase):
         service = mock.Mock()
         service.get.return_value = attachment
         service.loadContent.return_value = content
-        toolset = buildAsyncAttachmentToolset(include_workspace_writes=False)
+        toolset = buildAsyncAttachmentToolset()
         read_attachment = toolset.tools["read_attachment"].function
         return await read_attachment(
             self._ctx(service), attachment_id=attachment.attachment_id

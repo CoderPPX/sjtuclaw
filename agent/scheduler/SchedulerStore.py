@@ -2,9 +2,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import Callable
+from contextlib import contextmanager
+from collections.abc import Iterator
 
 from agent.scheduler.SchedulerTask import SchedulerTask
-from agent.persistence import atomicWriteJson, readJsonFile
+from agent.persistence import atomicWriteJson, readJsonFile, jsonFileLock
 
 
 TASKS_DIR = Path("data/tasks")
@@ -39,9 +42,29 @@ class SchedulerStore:
         """Save a task to disk."""
         path = self._dir / f"{task.taskId}.json"
         try:
-            atomicWriteJson(path, task.toDict())
+            with jsonFileLock(path):
+                atomicWriteJson(path, task.toDict())
         except OSError as e:
             raise SchedulerStoreError(f"Failed to save task: {e}")
+
+    @contextmanager
+    def locked(self, task_id: str) -> Iterator[None]:
+        """Serialize lifecycle changes and their associated history cleanup."""
+        with jsonFileLock(self._dir / f"{task_id}.json"):
+            yield
+
+    def mutate(self, task_id: str, change: Callable[[SchedulerTask], None]) -> SchedulerTask | None:
+        """Merge a change into the latest record; never recreate a deleted task."""
+        path = self._dir / f"{task_id}.json"
+        try:
+            with self.locked(task_id):
+                task = self.load(task_id)
+                if task is not None:
+                    change(task)
+                    atomicWriteJson(path, task.toDict())
+                return task
+        except OSError as error:
+            raise SchedulerStoreError(f"Failed to update task: {error}") from error
 
     def load(self, task_id: str) -> SchedulerTask | None:
         """Load a task from disk."""
@@ -57,13 +80,14 @@ class SchedulerStore:
     def delete(self, task_id: str) -> None:
         """Delete a task file."""
         path = self._dir / f"{task_id}.json"
-        if path.exists():
-            try:
-                path.unlink()
-            except OSError as e:
-                raise SchedulerStoreError(f"Failed to delete task: {e}")
-        for marker in self._fireDir.glob(f"{task_id}-*"):
-            marker.unlink(missing_ok=True)
+        with self.locked(task_id):
+            if path.exists():
+                try:
+                    path.unlink()
+                except OSError as e:
+                    raise SchedulerStoreError(f"Failed to delete task: {e}")
+            for marker in self._fireDir.glob(f"{task_id}-*"):
+                marker.unlink(missing_ok=True)
 
     @property
     def _fireDir(self) -> Path:

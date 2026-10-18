@@ -32,13 +32,14 @@ class JCourseKeyPayload(BaseModel):
 class AuthRouter:
     """Serves the SJTU authentication surface (stateless; reads config on demand)."""
 
-    def __init__(self, sjtu_reloader: Any = None, login_opener: Any = None) -> None:
+    def __init__(self, sjtu_reloader: Any = None, login_opener: Any = None, login_closer: Any = None) -> None:
         self._sjtu_reloader = sjtu_reloader
         #: Optional zero-arg getter returning the desktop login-window opener
         #: (or None). Late-bound: the desktop shell registers after the router
         #: is built. The opener receives the site id and must marshal itself
         #: to the Qt main thread.
         self._login_opener = login_opener
+        self._login_closer = login_closer
 
     def createRouter(self) -> APIRouter:
         router = APIRouter(prefix="/auth/sjtu", tags=["sjtu-auth"])
@@ -78,9 +79,21 @@ class AuthRouter:
                 try:
                     opener(site)
                     payload["dialog"] = True
-                except Exception:
-                    pass
+                except Exception as error:
+                    raise HTTPException(status_code=503, detail="Couldn't open the sign-in window.") from error
             return payload
+
+        @router.post("/{site}/cancel")
+        async def cancel(site: str) -> dict[str, bool]:
+            if recipeForSite(site) is None:
+                raise HTTPException(status_code=404, detail=f"未知站点: {site}")
+            closer = self._login_closer() if callable(self._login_closer) else None
+            if closer is not None:
+                try:
+                    closer(site)
+                except Exception as error:
+                    raise HTTPException(status_code=503, detail="Couldn't close the sign-in window.") from error
+            return {"cancelled": True}
 
         @router.post("/jcourse")
         async def saveJCourse(payload: JCourseKeyPayload) -> dict[str, Any]:

@@ -486,6 +486,7 @@ def reloadModels() -> str:
 #: callback receives the site id and must marshal itself to the Qt main
 #: thread (PyQt signal emit is thread-safe for that).
 _sjtu_login_opener: Any = None
+_sjtu_login_closer: Any = None
 
 def setSjtuLoginOpener(callback: Any) -> None:
     """Register the desktop login-window opener (late-bound, desktop only)."""
@@ -495,6 +496,13 @@ def setSjtuLoginOpener(callback: Any) -> None:
 def getSjtuLoginOpener() -> Any:
     """Return the registered opener, or None (webserver-only mode)."""
     return _sjtu_login_opener
+
+def setSjtuLoginCloser(callback: Any) -> None:
+    global _sjtu_login_closer
+    _sjtu_login_closer = callback
+
+def getSjtuLoginCloser() -> Any:
+    return _sjtu_login_closer
 
 #: The desktop shell registers this so a language chosen in the web Settings
 #: can rebuild its native tray menu; a plain browser session has none.
@@ -599,6 +607,7 @@ def buildGatewayApp(session_manager: ConversationService):
         model_catalog=getModelCatalog(),
         sjtu_reloader=reloadSjtu,
         sjtu_login_opener=getSjtuLoginOpener,
+        sjtu_login_closer=getSjtuLoginCloser,
         workspace_manager=getWorkspaceManager(),
         download_registry=getDownloadRegistry(),
         permission_rules=getPermissionRules(),

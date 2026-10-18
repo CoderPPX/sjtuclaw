@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 import threading
 from collections import defaultdict
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -299,15 +299,30 @@ class ShuiyuanClient:
         followed - httpx defaults to not following them, which would leave the
         download with an empty body.
         """
-        if not url.startswith(("http://", "https://")):
-            raise ShuiyuanApiError(f"Invalid download URL: {url}")
-        headers = self._headers if url.startswith(self._site) else {}
+        def origin(value: str) -> tuple[str, str, int]:
+            try:
+                parsed = urlsplit(value)
+                if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+                    raise ValueError("Invalid resource origin")
+                port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+                return parsed.scheme, parsed.hostname.lower(), port
+            except ValueError as error:
+                raise ShuiyuanApiError("Invalid download URL") from error
+
+        site_origin = origin(self._site)
         try:
             with compatibleProxyEnvironment():
-                resp = httpx.get(
-                    url, headers=headers, timeout=self._timeout,
-                    follow_redirects=True,
-                )
+                for _ in range(21):
+                    headers = self._headers if origin(url) == site_origin else {}
+                    resp = httpx.get(url, headers=headers, timeout=self._timeout, follow_redirects=False)
+                    if resp.status_code not in {301, 302, 303, 307, 308}:
+                        break
+                    location = resp.headers.get("location")
+                    if not location:
+                        raise ShuiyuanApiError("Download redirect has no destination")
+                    url = urljoin(url, location)
+                else:
+                    raise ShuiyuanApiError("Too many download redirects")
             if resp.status_code == 401:
                 raise ShuiyuanApiError("API key invalid or expired (401)")
             if resp.status_code == 429:

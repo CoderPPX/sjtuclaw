@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from decimal import Decimal
 import re
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 
 Effort = Literal["low", "medium", "high", "xhigh"]
@@ -52,6 +52,10 @@ def parseContextSize(value: Any) -> int:
     return int(number)
 
 
+DEFAULT_MAX_OUTPUT_TOKENS = 50_000
+OutputTokenCount = Annotated[int, BeforeValidator(parseContextSize), Field(ge=1, le=1_000_000)]
+
+
 class ContextConfig(BaseModel):
     context_size: int = 1_000_000
     compaction_threshold: int = 900_000
@@ -80,7 +84,7 @@ class ContextConfig(BaseModel):
 
 
 class ModelDefinition(ContextConfig):
-    max_tokens: int = Field(default=8192, ge=1)
+    max_tokens: OutputTokenCount = DEFAULT_MAX_OUTPUT_TOKENS
     capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
     reasoning: ReasoningConfig = Field(default_factory=ReasoningConfig)
 
@@ -166,7 +170,7 @@ class ModelConfig(ContextConfig):
     base_url: str
     api_key: str
     model: str
-    max_tokens: int = 8192
+    max_tokens: OutputTokenCount = DEFAULT_MAX_OUTPUT_TOKENS
     provider_id: str = ""
     model_name: str = ""
     capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)

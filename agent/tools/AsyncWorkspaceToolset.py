@@ -68,7 +68,7 @@ def _authorizeWrite(ctx: RunContext[PydanticRunDeps], name: str, arguments: dict
 def buildAsyncWorkspaceToolset() -> FunctionToolset:
     toolset = FunctionToolset(id="workspace-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['session']})
     async def get_workspace(ctx: RunContext[PydanticRunDeps]) -> str:
         """Get the absolute path of the current Session workspace."""
         manager = ctx.deps.workspace_manager
@@ -79,12 +79,12 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
             raise ToolFailed("No workspace bound to this Session")
         return str(workspace.rootPath)
 
-    @toolset.tool_plain
+    @toolset.tool_plain(metadata={'modes': ['session']})
     def current_time() -> str:
         """Get the current local date and time in ISO 8601 format."""
         return datetime.now().astimezone().isoformat()
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['session']})
     async def read_file(
         ctx: RunContext[PydanticRunDeps],
         path: str,
@@ -105,7 +105,7 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         except (OSError, UnicodeError, FileOperationError, PathResolverError) as error:
             raise ToolFailed(str(error)) from error
 
-    @toolset.tool(sequential=True)
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
     async def write_file(
         ctx: RunContext[PydanticRunDeps], path: str, content: str,
     ) -> dict[str, Any]:
@@ -131,7 +131,7 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         except (OSError, UnicodeError, FileOperationError, PathResolverError) as error:
             raise ToolFailed(str(error)) from error
 
-    @toolset.tool(sequential=True)
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
     async def edit_file(
         ctx: RunContext[PydanticRunDeps], path: str,
         edits: Annotated[list[Replacement], Field(min_length=1)],
@@ -158,7 +158,7 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         except (OSError, UnicodeError, FileOperationError, PathResolverError) as error:
             raise ToolFailed(str(error)) from error
 
-    @toolset.tool(sequential=True)
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
     async def run_command(
         ctx: RunContext[PydanticRunDeps],
         command: str,

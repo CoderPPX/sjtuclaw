@@ -31,7 +31,7 @@ _SCRIPT_INTERPRETERS = {
 def buildAsyncSkillToolset() -> FunctionToolset:
     toolset = FunctionToolset(id="skills-async")
 
-    @toolset.tool(sequential=True)
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
     async def select_skill(
         ctx: RunContext[PydanticRunDeps],
         skill_name: str,
@@ -62,7 +62,7 @@ def buildAsyncSkillToolset() -> FunctionToolset:
             "created_at": datetime.now(timezone.utc).isoformat()})
         return skill.toContextBlock()
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['session']})
     async def read_skill_resource(
         ctx: RunContext[PydanticRunDeps],
         skill_name: str,
@@ -100,7 +100,7 @@ def buildAsyncSkillToolset() -> FunctionToolset:
         metadata["binary"] = True
         return json.dumps(metadata, ensure_ascii=False, indent=2)
 
-    @toolset.tool(sequential=True)
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
     async def run_skill_script(
         ctx: RunContext[PydanticRunDeps],
         skill_name: str,

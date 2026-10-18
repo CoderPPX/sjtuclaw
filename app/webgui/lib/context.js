@@ -17,6 +17,12 @@ export function contextId(item, mode) {
 
 export function ownerKey(mode, id) { return id ? `${mode}:${id}` : ""; }
 
+// Rules remain globs; GUI-generated "exact" rules quote every metacharacter.
+export function literalGlob(value) {
+  const escapes = {"*":"[*]", "?":"[?]", "[":"[[]", "]":"[]]"};
+  return Array.from(String(value), ch => escapes[ch] || ch).join("");
+}
+
 /**
  * Return only a context the user explicitly selected in this browser session.
  * An empty mode must stay on its landing page; callers must not substitute the
@@ -88,13 +94,13 @@ export function fmtTaskTime(iso) {
 }
 
 export const WEEKDAYS = [
-  { value: "1", short: "Mon", long: "Monday" },
-  { value: "2", short: "Tue", long: "Tuesday" },
-  { value: "3", short: "Wed", long: "Wednesday" },
-  { value: "4", short: "Thu", long: "Thursday" },
-  { value: "5", short: "Fri", long: "Friday" },
-  { value: "6", short: "Sat", long: "Saturday" },
-  { value: "0", short: "Sun", long: "Sunday" },
+  { value: "mon", short: "Mon", long: "Monday" },
+  { value: "tue", short: "Tue", long: "Tuesday" },
+  { value: "wed", short: "Wed", long: "Wednesday" },
+  { value: "thu", short: "Thu", long: "Thursday" },
+  { value: "fri", short: "Fri", long: "Friday" },
+  { value: "sat", short: "Sat", long: "Saturday" },
+  { value: "sun", short: "Sun", long: "Sunday" },
 ];
 
 export function pad2(n) { return String(n).padStart(2, "0"); }

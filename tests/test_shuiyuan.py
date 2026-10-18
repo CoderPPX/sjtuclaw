@@ -163,7 +163,7 @@ class ShuiyuanClientTest(unittest.TestCase):
         # secure-uploads need the 302 followed to the storage CDN
         result = client.download("https://s.example/secure-uploads/x.png")
         self.assertEqual(result, b"\x89PNG\r\n\x1a\nbytes")
-        self.assertTrue(mock_get.call_args.kwargs.get("follow_redirects"))
+        self.assertFalse(mock_get.call_args.kwargs.get("follow_redirects"))
         self.assertIn("User-Api-Key", mock_get.call_args.kwargs.get("headers", {}))
         # external hotlinked images are fetched without the forum API key
         mock_get.reset_mock()
@@ -629,7 +629,9 @@ class ShuiyuanAvatarTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("get_shuiyuan_user_info", full)
         self.assertIn("get_shuiyuan_user_avatar", full)
         self.assertNotIn("get_shuiyuan_user", full)
-        no_images = buildAsyncShuiyuanToolset(include_images=False).tools
+        from agent.runtime.ToolProfiles import CHAT_PROFILE, exposedToolNames
+        restricted = frozenset(full) - {"extract_shuiyuan_images", "get_shuiyuan_user_avatar"}
+        no_images = exposedToolNames(buildAsyncShuiyuanToolset(), CHAT_PROFILE, restricted)
         self.assertIn("get_shuiyuan_user_info", no_images)
         self.assertNotIn("get_shuiyuan_user_avatar", no_images)
 
@@ -664,7 +666,7 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
     async def test_search_truncated_to_configured_limit(self) -> None:
         client = self._client()
         client.search.return_value = {"topics": [{"id":1,"title": "x" * 30000}], "posts":[{"topic_id":1,"post_number":1}]}
-        tool = buildAsyncShuiyuanToolset(include_writes=False, include_images=False).tools["search_shuiyuan"].function
+        tool = buildAsyncShuiyuanToolset().tools["search_shuiyuan"].function
         result = await tool(self._ctx(client, limit=500), query="t")
         from agent.runtime.ToolResultPolicy import normalizeResult, serialize
         bounded = normalizeResult(result)
@@ -674,12 +676,12 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
     async def test_default_limit_keeps_small_result(self) -> None:
         client = self._client()
         client.search.return_value = {"topics": []}
-        tool = buildAsyncShuiyuanToolset(include_writes=False, include_images=False).tools["search_shuiyuan"].function
+        tool = buildAsyncShuiyuanToolset().tools["search_shuiyuan"].function
         result = await tool(self._ctx(client), query="t")
         self.assertNotIn("truncated", result)
 
     async def test_avatar_tool_returns_image_and_payload(self) -> None:
-        tool = buildAsyncShuiyuanToolset(include_writes=False).tools["get_shuiyuan_user_avatar"].function
+        tool = buildAsyncShuiyuanToolset().tools["get_shuiyuan_user_avatar"].function
         result = await tool(
             self._ctx(self._client(), service=ShuiyuanAvatarTest._attachments()),
             username="jet",
@@ -696,7 +698,7 @@ class ShuiyuanAsyncToolTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_avatar_template_shortcut_skips_profile_lookup(self) -> None:
         client = self._client()
-        tool = buildAsyncShuiyuanToolset(include_writes=False).tools["get_shuiyuan_user_avatar"].function
+        tool = buildAsyncShuiyuanToolset().tools["get_shuiyuan_user_avatar"].function
         result = await tool(
             self._ctx(client, service=ShuiyuanAvatarTest._attachments()),
             username="jet",
@@ -805,7 +807,7 @@ class ShuiyuanCultureTest(unittest.TestCase):
 
     def test_toolset_exposes_plain_read_only_tool(self) -> None:
         from agent.tools.AsyncShuiyuanToolset import buildAsyncShuiyuanToolset
-        toolset = buildAsyncShuiyuanToolset(include_writes=False, include_images=False)
+        toolset = buildAsyncShuiyuanToolset()
         self.assertIn("read_shuiyuan_culture", toolset.tools)
         self.assertIn("unfamiliar Shuiyuan", toolset.tools["read_shuiyuan_culture"].description)
 

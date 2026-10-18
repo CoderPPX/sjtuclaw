@@ -12,10 +12,11 @@ import {
   selectedContextForMode,
   selectionAfterDelete,
   localDateTimeToIso,
+  literalGlob, WEEKDAYS,
 } from "../app/webgui/lib/context.js";
 import { ApiError, errorMessage, parseSSE } from "../app/webgui/lib/api.js";
 import { clearPending, restorePending } from "../app/webgui/lib/runs.js";
-import { activateMathWithModule, clearMarkdownCaches, renderAssistantMarkdown } from "../app/webgui/lib/markdown.js";
+import { activateMathWithModule, clearMarkdownCaches, MAX_ASSISTANT_SOURCE, renderAssistantMarkdown } from "../app/webgui/lib/markdown.js";
 import { groupToolRuns, msgReducer } from "../app/webgui/lib/messages.js";
 import { COMPOSER_LIMITS, resizeComposerTextarea } from "../app/webgui/lib/composer.js";
 import { EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "../app/webgui/lib/models.js";
@@ -45,6 +46,12 @@ test("context helpers keep Chat and Session namespaces separate", () => {
   assert.equal(selectedContextForMode({ chat: "c1", session: "" }, "chat"), "c1");
   assert.equal(selectedContextForMode({ chat: "c1", session: "" }, "session"), "");
   assert.equal(selectedContextForMode({}, "session"), "");
+});
+
+test("GUI exact rules quote glob syntax and schedules use named weekdays", () => {
+  assert.equal(literalGlob('echo "*"'), 'echo "[*]"');
+  assert.equal(literalGlob('a[b]*?.txt'), 'a[[]b[]][*][?].txt');
+  assert.deepEqual(WEEKDAYS.map(day => day.value), ['mon','tue','wed','thu','fri','sat','sun']);
 });
 
 test("stream abort controllers are owner-scoped", async () => {
@@ -508,4 +515,38 @@ test('command outcomes survive owner refresh but explicit clear removes them', (
   messages=msgReducer(messages,{type:'set',msgs:[{type:'assistant',content:'answer'}],preserve_commands:true});
   assert.equal(messages.filter(message=>message.type==='cmd').length,1);
   assert.deepEqual(msgReducer(messages,{type:'set',msgs:[]}),[]);
+});
+
+
+test("long assistant content can be expanded without enabling raw HTML", () => {
+  const source = "A".repeat(MAX_ASSISTANT_SOURCE) + "\n<script>synthetic_tail</script>";
+  assert.doesNotMatch(renderAssistantMarkdown(source), /synthetic_tail/);
+  const expanded = renderAssistantMarkdown(source, {maxChars:source.length});
+  assert.match(expanded, /synthetic_tail/);
+  assert.doesNotMatch(expanded, /<script>/);
+  assert.match(expanded, /&lt;script&gt;/);
+});
+
+
+test("model output budgets accept decimal K input and reserve context space", () => {
+  const config={version:3,default:{provider_id:"p",model_name:"synthetic"},providers:{p:{name:"Synthetic",base_url:"https://invalid.example",models:{synthetic:{context_size:"1M",compaction_threshold:"900K",max_tokens:"50K"}}}}};
+  assert.equal(validateCatalogDraft(config), "");
+  config.providers.p.models.synthetic.max_tokens="1M";
+  assert.match(validateCatalogDraft(config), /leave space for input/);
+  for(const value of ["", "0", "invalid", true]) {
+    config.providers.p.models.synthetic.max_tokens=value;
+    assert.match(validateCatalogDraft(config), /max output token count/);
+  }
+});
+
+test("web links open separately while anchors and controlled downloads keep their flows", () => {
+  const html=renderAssistantMarkdown('[external](https://example.invalid/path) [anchor](#section) [download](/downloads/id) [preview](/attachments/id?inline=true) [mail](mailto:test@example.invalid)');
+  assert.match(html, /href="https:\/\/example.invalid\/path"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/);
+  assert.match(html, /<a href="#section">anchor<\/a>/);
+  assert.match(html, /<a href="\/downloads\/id">download<\/a>/);
+  assert.match(html, /href="\/attachments\/id\?inline=true"[^>]*target="_blank"/);
+  assert.doesNotMatch(html, /href="mailto:/);
+  assert.match(html, /<span>mail<\/span>/);
+  assert.doesNotMatch(renderAssistantMarkdown('[local](file:///tmp/file)'), /href="file:/);
+  assert.match(renderAssistantMarkdown('![pixel](data:image/png;base64,iVBORw0KGgo=)'), /<img/);
 });

@@ -85,7 +85,7 @@ def buildAsyncComfyUIToolset() -> FunctionToolset:
     """Build the generate_image toolset (one tool; templates from config)."""
     toolset = FunctionToolset(id="comfyui-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def generate_image(
         ctx: RunContext[PydanticRunDeps],
         prompt: str,

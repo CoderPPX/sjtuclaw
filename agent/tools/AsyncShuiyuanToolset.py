@@ -239,12 +239,10 @@ def readShuiyuanCulture(term: str, max_chars: int = _DEFAULT_MAX_CHARS) -> str:
     return result
 
 
-def buildAsyncShuiyuanToolset(
-    *, include_writes: bool = True, include_images: bool = True
-) -> FunctionToolset:
+def buildAsyncShuiyuanToolset() -> FunctionToolset:
     toolset = FunctionToolset(id="shuiyuan-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def search_shuiyuan(ctx: RunContext[PydanticRunDeps], query: str, page: StrictInt = 1) -> str:
         """Search topic titles and post bodies. excerpt is a search snippet, not full content."""
         if not query.strip():
@@ -265,7 +263,7 @@ def buildAsyncShuiyuanToolset(
         except ShuiyuanApiError as error:
             raise ToolFailed(str(error)) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def get_shuiyuan_user_info(ctx: RunContext[PydanticRunDeps], username: str) -> str:
         """Get a user's username, name, biography and profile URL; names are always included."""
         if not username.strip():
@@ -281,7 +279,7 @@ def buildAsyncShuiyuanToolset(
         except ShuiyuanApiError as error:
             raise ToolFailed(str(error)) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session'], 'enabled': False})
     async def check_shuiyuan_replies(
         ctx: RunContext[PydanticRunDeps],
         after_notification_id: int = 0,
@@ -331,7 +329,7 @@ def buildAsyncShuiyuanToolset(
         except ShuiyuanApiError as error:
             raise ToolFailed(str(error)) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def read_shuiyuan_topic(
         ctx: RunContext[PydanticRunDeps], topic_id: StrictInt = 0, url: str = "",
         post_number: StrictInt = 0, page: StrictInt = 0,
@@ -372,7 +370,7 @@ def buildAsyncShuiyuanToolset(
         except ShuiyuanApiError as error:
             raise ToolFailed(str(error)) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def read_shuiyuan_posts(
         ctx: RunContext[PydanticRunDeps], topic_id: StrictInt, post_numbers: list[StrictInt],
     ) -> str:
@@ -409,236 +407,234 @@ def buildAsyncShuiyuanToolset(
         except ShuiyuanApiError as error:
             raise ToolFailed(str(error)) from error
 
-    if include_writes:
-        @toolset.tool(sequential=True)
-        async def like_shuiyuan_post(ctx: RunContext[PydanticRunDeps], topic_id: StrictInt, post_number: StrictInt) -> str:
-            """Ensure a like on exactly topic_id/post_number. Repeating never intentionally cancels it."""
-            _positive(topic_id, "topic_id")
-            _positive(post_number, "post_number")
-            try:
-                client = _client(ctx)
-                post = await asyncio.to_thread(client.resolvePost, topic_id, post_number)
-                _authorize(ctx, "like_shuiyuan_post", {"topic_id": topic_id, "post_number": post_number, "target_author": post.get("username")})
-                await asyncio.to_thread(client.likePost, post["id"])
-                return _payload({"status": "succeeded", "topic_id": topic_id, "post_number": post_number})
-            except ShuiyuanApiError as error:
-                raise ToolFailed(str(error)) from error
-
-        @toolset.tool(sequential=True)
-        async def react_shuiyuan_post(ctx: RunContext[PydanticRunDeps], topic_id: StrictInt, post_number: StrictInt, reaction: str) -> str:
-            """Ensure this exact emoji on topic_id/post_number. Repeating never intentionally toggles it off."""
-            _positive(topic_id, "topic_id")
-            _positive(post_number, "post_number")
-            if not reaction.strip().strip(":"):
-                raise ToolFailed("reaction is required")
-            try:
-                client = _client(ctx)
-                post = await asyncio.to_thread(client.resolvePost, topic_id, post_number)
-                _authorize(ctx, "react_shuiyuan_post", {"topic_id": topic_id, "post_number": post_number, "reaction": reaction, "target_author": post.get("username")})
-                result = await asyncio.to_thread(client.reactToPost, post["id"], reaction)
-                return _payload({"status": "succeeded", "topic_id": topic_id, "post_number": post_number, "reaction": result["reaction"]})
-            except ShuiyuanApiError as error:
-                raise ToolFailed(str(error)) from error
-
-        @toolset.tool(sequential=True)
-        async def create_shuiyuan_topic(ctx: RunContext[PydanticRunDeps], title: str, raw: str, category: int = 0) -> str:
-            """Create a Shuiyuan topic after mandatory approval."""
-            _authorize(ctx, "create_shuiyuan_topic", {"title": title}, True)
-            if not title or not raw:
-                raise ToolFailed("title and raw are required")
-            try:
-                return _payload(await asyncio.to_thread(_client(ctx).createTopic, title, raw, int(category or 0)))
-            except (ShuiyuanApiError, TypeError, ValueError) as error:
-                raise ToolFailed(str(error)) from error
-
-        @toolset.tool(sequential=True)
-        async def reply_shuiyuan(
-            ctx: RunContext[PydanticRunDeps],
-            topic_id: StrictInt,
-            content: str = "",
-            post_number: StrictInt = 1,
-            dice_nums: int = 0,
-            dice_max: int = 0,
-            attachment_ids: list[str] | None = None,
-        ) -> str:
-            """Reply to a Shuiyuan topic after mandatory approval.
-
-            post_number defaults to 1 for a topic reply; explicit numbers must exist.
-            topic_id must never be guessed: use a topic ID the user gave
-            (or linked) or one returned by read_shuiyuan_* in this
-            conversation, so the reply lands on the topic the user actually
-            means; if ambiguous, ask the user first. attachment_ids (max 4)
-            reference image attachments already in the store (uploads,
-            extracted forum images, avatars, generated images); each is
-            uploaded to the forum and appended to the reply as image markdown.
-            """
-            ids = [str(value).strip() for value in (attachment_ids or []) if str(value).strip()]
-            if len(ids) > _MAX_REPLY_IMAGES:
-                raise ToolFailed(f"at most {_MAX_REPLY_IMAGES} images per reply")
-            if topic_id <= 0:
-                raise ToolFailed("topic_id must be positive")
+    @toolset.tool(sequential=True, metadata={'modes': ['chat', 'session']})
+    async def like_shuiyuan_post(ctx: RunContext[PydanticRunDeps], topic_id: StrictInt, post_number: StrictInt) -> str:
+        """Ensure a like on exactly topic_id/post_number. Repeating never intentionally cancels it."""
+        _positive(topic_id, "topic_id")
+        _positive(post_number, "post_number")
+        try:
             client = _client(ctx)
-            _positive(topic_id, "topic_id")
-            _positive(post_number, "post_number")
-            try:
-                target = await asyncio.to_thread(client.resolvePost, topic_id, post_number)
-            except ShuiyuanApiError as error:
-                raise ToolFailed(str(error)) from error
-            reply_to = post_number
-            if bool(dice_nums) != bool(dice_max) or min(dice_nums, dice_max) < 0:
-                raise ToolFailed("dice_nums and dice_max must both be positive or both zero")
-            if not content and not ids and not dice_nums:
-                raise ToolFailed("topic_id and content are required")
-            uploads: list[dict[str, str]] = []
-            image_inputs: list[tuple[Any, bytes]] = []
-            if ids:
-                service = ctx.deps.attachment_service
-                if service is None:
-                    raise ToolFailed("Attachments are not configured")
-                for attachment_id in ids:
-                    try:
-                        attachment = await asyncio.to_thread(
-                            service.get, ctx.deps.owner_id, attachment_id
-                        )
-                    except Exception:
-                        attachment = None
-                    if attachment is None:
-                        raise ToolFailed(f"Attachment not found: {attachment_id}")
-                    if not str(attachment.mime_type).startswith("image/"):
-                        raise ToolFailed(
-                            f"attachment {attachment_id} is not an image "
-                            f"({attachment.mime_type})"
-                        )
-                    image_content = await asyncio.to_thread(
-                        service.loadContent, ctx.deps.owner_id, attachment_id
+            post = await asyncio.to_thread(client.resolvePost, topic_id, post_number)
+            _authorize(ctx, "like_shuiyuan_post", {"topic_id": topic_id, "post_number": post_number, "target_author": post.get("username")})
+            await asyncio.to_thread(client.likePost, post["id"])
+            return _payload({"status": "succeeded", "topic_id": topic_id, "post_number": post_number})
+        except ShuiyuanApiError as error:
+            raise ToolFailed(str(error)) from error
+
+    @toolset.tool(sequential=True, metadata={'modes': ['chat', 'session']})
+    async def react_shuiyuan_post(ctx: RunContext[PydanticRunDeps], topic_id: StrictInt, post_number: StrictInt, reaction: str) -> str:
+        """Ensure this exact emoji on topic_id/post_number. Repeating never intentionally toggles it off."""
+        _positive(topic_id, "topic_id")
+        _positive(post_number, "post_number")
+        if not reaction.strip().strip(":"):
+            raise ToolFailed("reaction is required")
+        try:
+            client = _client(ctx)
+            post = await asyncio.to_thread(client.resolvePost, topic_id, post_number)
+            _authorize(ctx, "react_shuiyuan_post", {"topic_id": topic_id, "post_number": post_number, "reaction": reaction, "target_author": post.get("username")})
+            result = await asyncio.to_thread(client.reactToPost, post["id"], reaction)
+            return _payload({"status": "succeeded", "topic_id": topic_id, "post_number": post_number, "reaction": result["reaction"]})
+        except ShuiyuanApiError as error:
+            raise ToolFailed(str(error)) from error
+
+    @toolset.tool(sequential=True, metadata={'modes': ['chat', 'session'], 'enabled': False})
+    async def create_shuiyuan_topic(ctx: RunContext[PydanticRunDeps], title: str, raw: str, category: int = 0) -> str:
+        """Create a Shuiyuan topic after mandatory approval."""
+        _authorize(ctx, "create_shuiyuan_topic", {"title": title}, True)
+        if not title or not raw:
+            raise ToolFailed("title and raw are required")
+        try:
+            return _payload(await asyncio.to_thread(_client(ctx).createTopic, title, raw, int(category or 0)))
+        except (ShuiyuanApiError, TypeError, ValueError) as error:
+            raise ToolFailed(str(error)) from error
+
+    @toolset.tool(sequential=True, metadata={'modes': ['chat', 'session']})
+    async def reply_shuiyuan(
+        ctx: RunContext[PydanticRunDeps],
+        topic_id: StrictInt,
+        content: str = "",
+        post_number: StrictInt = 1,
+        dice_nums: int = 0,
+        dice_max: int = 0,
+        attachment_ids: list[str] | None = None,
+    ) -> str:
+        """Reply to a Shuiyuan topic after mandatory approval.
+
+        post_number defaults to 1 for a topic reply; explicit numbers must exist.
+        topic_id must never be guessed: use a topic ID the user gave
+        (or linked) or one returned by read_shuiyuan_* in this
+        conversation, so the reply lands on the topic the user actually
+        means; if ambiguous, ask the user first. attachment_ids (max 4)
+        reference image attachments already in the store (uploads,
+        extracted forum images, avatars, generated images); each is
+        uploaded to the forum and appended to the reply as image markdown.
+        """
+        ids = [str(value).strip() for value in (attachment_ids or []) if str(value).strip()]
+        if len(ids) > _MAX_REPLY_IMAGES:
+            raise ToolFailed(f"at most {_MAX_REPLY_IMAGES} images per reply")
+        if topic_id <= 0:
+            raise ToolFailed("topic_id must be positive")
+        client = _client(ctx)
+        _positive(topic_id, "topic_id")
+        _positive(post_number, "post_number")
+        try:
+            target = await asyncio.to_thread(client.resolvePost, topic_id, post_number)
+        except ShuiyuanApiError as error:
+            raise ToolFailed(str(error)) from error
+        reply_to = post_number
+        if bool(dice_nums) != bool(dice_max) or min(dice_nums, dice_max) < 0:
+            raise ToolFailed("dice_nums and dice_max must both be positive or both zero")
+        if not content and not ids and not dice_nums:
+            raise ToolFailed("topic_id and content are required")
+        uploads: list[dict[str, str]] = []
+        image_inputs: list[tuple[Any, bytes]] = []
+        if ids:
+            service = ctx.deps.attachment_service
+            if service is None:
+                raise ToolFailed("Attachments are not configured")
+            for attachment_id in ids:
+                try:
+                    attachment = await asyncio.to_thread(
+                        service.get, ctx.deps.owner_id, attachment_id
                     )
-                    if not image_content:
-                        raise ToolFailed(f"Attachment content missing: {attachment_id}")
-                    image_inputs.append((attachment, image_content))
-            _authorize(ctx, "reply_shuiyuan", {"topic_id": topic_id, "post_number": post_number,
-                "content": content, "dice_nums": dice_nums, "dice_max": dice_max, "attachment_ids": ids,
-                "target_author": target.get("username"), "target_excerpt": str(target.get("raw") or target.get("cooked") or "")[:300]}, True)
-            if dice_nums:
-                content = rollDice(DiceMatch(nums=dice_nums, max_val=dice_max))
-            for attachment, image_content in image_inputs:
-                try:
-                    uploaded = await asyncio.to_thread(client.uploadImage, image_content, attachment.filename, attachment.mime_type)
-                except ShuiyuanApiError as error:
-                    raise ToolFailed(str(error)) from error
-                uploads.append({"attachment_id": attachment.attachment_id, "filename": attachment.filename, "short_url": uploaded["short_url"]})
-            if uploads:
-                image_md = "\n\n".join(
-                    f"![{item['filename']}]({item['short_url']})" for item in uploads
+                except Exception:
+                    attachment = None
+                if attachment is None:
+                    raise ToolFailed(f"Attachment not found: {attachment_id}")
+                if not str(attachment.mime_type).startswith("image/"):
+                    raise ToolFailed(
+                        f"attachment {attachment_id} is not an image "
+                        f"({attachment.mime_type})"
+                    )
+                image_content = await asyncio.to_thread(
+                    service.loadContent, ctx.deps.owner_id, attachment_id
                 )
-                content = f"{content}\n\n{image_md}" if content else image_md
+                if not image_content:
+                    raise ToolFailed(f"Attachment content missing: {attachment_id}")
+                image_inputs.append((attachment, image_content))
+        _authorize(ctx, "reply_shuiyuan", {"topic_id": topic_id, "post_number": post_number,
+            "content": content, "dice_nums": dice_nums, "dice_max": dice_max, "attachment_ids": ids,
+            "target_author": target.get("username"), "target_excerpt": str(target.get("raw") or target.get("cooked") or "")[:300]}, True)
+        if dice_nums:
+            content = rollDice(DiceMatch(nums=dice_nums, max_val=dice_max))
+        for attachment, image_content in image_inputs:
             try:
-                result = await asyncio.to_thread(client.reply, topic_id, content, reply_to)
+                uploaded = await asyncio.to_thread(client.uploadImage, image_content, attachment.filename, attachment.mime_type)
             except ShuiyuanApiError as error:
                 raise ToolFailed(str(error)) from error
-            return _payload({
-                "status": "pending" if result.get("action") == "enqueued" else "succeeded",
-                "topic_id": topic_id, "post_number": result.get("post_number"),
-                "reply_to_post_number": post_number,
-                "url": client.postUrl(topic_id, result["post_number"]) if result.get("post_number") else None,
-                "images": len(uploads),
-                "uploads": uploads,
-            })
-
-    if include_images:
-        @toolset.tool
-        async def extract_shuiyuan_images(
-            ctx: RunContext[PydanticRunDeps], topic_id: int, post_number: int = 0, max_images: int = 5
-        ) -> str:
-            """Download topic images into the current owner's attachment store."""
-            client = _client(ctx)
-            attachments = ctx.deps.attachment_service
-            if attachments is None:
-                raise ToolFailed("Attachments are not configured")
-            if topic_id <= 0:
-                raise ToolFailed("topic_id must be positive")
-            max_images = max(1, min(int(max_images), 20))
-            try:
-                data = await asyncio.to_thread(client.readTopic, topic_id, post_number=post_number)
-            except Exception as error:
-                raise ToolFailed(f"Failed to read topic: {error}") from error
-            extracted: list[dict[str, Any]] = []
-            failures: list[dict[str, Any]] = []
-            seen: set[str] = set()
-            for post in _post_list(data):
-                if not isinstance(post, dict):
-                    continue
-                if post_number and post.get("post_number") != post_number:
-                    continue
-                for url in _image_urls(post):
-                    if url in seen:
-                        continue
-                    seen.add(url)
-                    if len(extracted) >= max_images:
-                        break
-                    try:
-                        content = await asyncio.to_thread(client.download, url)
-                        filename = f"shuiyuan_{topic_id}_p{post.get('post_number', '')}_{Path(url.split('?')[0]).name or 'image_' + str(len(extracted) + 1)}"
-                        attachment = await asyncio.to_thread(
-                            attachments.createAttachment,
-                            session_id=ctx.deps.owner_id,
-                            content=content,
-                            filename=filename,
-                            mime_type=_sniff_mime(content),
-                            source=SOURCE_FORUM_IMAGE,
-                            original_path=url,
-                        )
-                    except Exception as error:
-                        failures.append({"post_number": post.get("post_number"), "url": url, "error": str(error)[:300]})
-                        continue
-                    extracted.append({"post_number": post.get("post_number"), "attachment_id": attachment.attachment_id, "filename": filename, "mime_type": _sniff_mime(content), "url": url})
-            return _payload({"topic_id": topic_id, "images": extracted, "failures": failures})
-
-        @toolset.tool
-        async def get_shuiyuan_user_avatar(
-            ctx: RunContext[PydanticRunDeps],
-            username: str,
-            size: int = 0,
-        ) -> str | ToolReturn:
-            """Download a Shuiyuan user's avatar into the attachment store.
-
-            Vision-capable models receive native image content. The stored
-            attachment_id can be reused by reply_shuiyuan; size=0 uses the host default.
-            """
-            if not username.strip():
-                raise ToolFailed("username is required")
-            client = _client(ctx)
-            template = ""
-            if not template.strip():
-                try:
-                    data = await asyncio.to_thread(client.getUser, username)
-                except ShuiyuanApiError as error:
-                    raise ToolFailed(str(error)) from error
-                user = data.get("user") if isinstance(data, dict) else None
-                found = user.get("avatar_template") if isinstance(user, dict) else None
-                if not isinstance(found, str) or not found.strip():
-                    raise ToolFailed(f"user {username!r} has no avatar_template")
-                template = found
-            attachments = ctx.deps.attachment_service
-            if attachments is None:
-                raise ToolFailed("Attachments are not configured")
-            try:
-                avatar, content = await downloadShuiyuanAvatar(
-                    client, attachments, ctx.deps.owner_id,
-                    username=username.strip(), template=template.strip(), size=size,
-                )
-            except ShuiyuanApiError as error:
-                raise ToolFailed(str(error)) from error
-            except Exception as error:
-                raise ToolFailed(f"Failed to fetch avatar: {error}") from error
-            return ToolReturn(
-                return_value=_payload({
-                    "avatar": avatar,
-                    "note": "头像已存入附件库；视觉模型随本结果接收图片，回复可复用 attachment_id。",
-                }),
-                content=[BinaryContent(data=content, media_type=avatar["mime_type"])],
+            uploads.append({"attachment_id": attachment.attachment_id, "filename": attachment.filename, "short_url": uploaded["short_url"]})
+        if uploads:
+            image_md = "\n\n".join(
+                f"![{item['filename']}]({item['short_url']})" for item in uploads
             )
+            content = f"{content}\n\n{image_md}" if content else image_md
+        try:
+            result = await asyncio.to_thread(client.reply, topic_id, content, reply_to)
+        except ShuiyuanApiError as error:
+            raise ToolFailed(str(error)) from error
+        return _payload({
+            "status": "pending" if result.get("action") == "enqueued" else "succeeded",
+            "topic_id": topic_id, "post_number": result.get("post_number"),
+            "reply_to_post_number": post_number,
+            "url": client.postUrl(topic_id, result["post_number"]) if result.get("post_number") else None,
+            "images": len(uploads),
+            "uploads": uploads,
+        })
 
-    @toolset.tool_plain
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
+    async def extract_shuiyuan_images(
+        ctx: RunContext[PydanticRunDeps], topic_id: int, post_number: int = 0, max_images: int = 5
+    ) -> str:
+        """Download topic images into the current owner's attachment store."""
+        client = _client(ctx)
+        attachments = ctx.deps.attachment_service
+        if attachments is None:
+            raise ToolFailed("Attachments are not configured")
+        if topic_id <= 0:
+            raise ToolFailed("topic_id must be positive")
+        max_images = max(1, min(int(max_images), 20))
+        try:
+            data = await asyncio.to_thread(client.readTopic, topic_id, post_number=post_number)
+        except Exception as error:
+            raise ToolFailed(f"Failed to read topic: {error}") from error
+        extracted: list[dict[str, Any]] = []
+        failures: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for post in _post_list(data):
+            if not isinstance(post, dict):
+                continue
+            if post_number and post.get("post_number") != post_number:
+                continue
+            for url in _image_urls(post):
+                if url in seen:
+                    continue
+                seen.add(url)
+                if len(extracted) >= max_images:
+                    break
+                try:
+                    content = await asyncio.to_thread(client.download, url)
+                    filename = f"shuiyuan_{topic_id}_p{post.get('post_number', '')}_{Path(url.split('?')[0]).name or 'image_' + str(len(extracted) + 1)}"
+                    attachment = await asyncio.to_thread(
+                        attachments.createAttachment,
+                        session_id=ctx.deps.owner_id,
+                        content=content,
+                        filename=filename,
+                        mime_type=_sniff_mime(content),
+                        source=SOURCE_FORUM_IMAGE,
+                        original_path=url,
+                    )
+                except Exception as error:
+                    failures.append({"post_number": post.get("post_number"), "url": url, "error": str(error)[:300]})
+                    continue
+                extracted.append({"post_number": post.get("post_number"), "attachment_id": attachment.attachment_id, "filename": filename, "mime_type": _sniff_mime(content), "url": url})
+        return _payload({"topic_id": topic_id, "images": extracted, "failures": failures})
+
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
+    async def get_shuiyuan_user_avatar(
+        ctx: RunContext[PydanticRunDeps],
+        username: str,
+        size: int = 0,
+    ) -> str | ToolReturn:
+        """Download a Shuiyuan user's avatar into the attachment store.
+
+        Vision-capable models receive native image content. The stored
+        attachment_id can be reused by reply_shuiyuan; size=0 uses the host default.
+        """
+        if not username.strip():
+            raise ToolFailed("username is required")
+        client = _client(ctx)
+        template = ""
+        if not template.strip():
+            try:
+                data = await asyncio.to_thread(client.getUser, username)
+            except ShuiyuanApiError as error:
+                raise ToolFailed(str(error)) from error
+            user = data.get("user") if isinstance(data, dict) else None
+            found = user.get("avatar_template") if isinstance(user, dict) else None
+            if not isinstance(found, str) or not found.strip():
+                raise ToolFailed(f"user {username!r} has no avatar_template")
+            template = found
+        attachments = ctx.deps.attachment_service
+        if attachments is None:
+            raise ToolFailed("Attachments are not configured")
+        try:
+            avatar, content = await downloadShuiyuanAvatar(
+                client, attachments, ctx.deps.owner_id,
+                username=username.strip(), template=template.strip(), size=size,
+            )
+        except ShuiyuanApiError as error:
+            raise ToolFailed(str(error)) from error
+        except Exception as error:
+            raise ToolFailed(f"Failed to fetch avatar: {error}") from error
+        return ToolReturn(
+            return_value=_payload({
+                "avatar": avatar,
+                "note": "头像已存入附件库；视觉模型随本结果接收图片，回复可复用 attachment_id。",
+            }),
+            content=[BinaryContent(data=content, media_type=avatar["mime_type"])],
+        )
+
+    @toolset.tool_plain(metadata={'modes': ['chat', 'session']})
     def read_shuiyuan_culture(
         term: str,
     ) -> str:

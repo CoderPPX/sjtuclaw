@@ -44,8 +44,12 @@ class ContextSizeTest(unittest.TestCase):
     def test_decimal_counts_and_defaults(self):
         self.assertEqual(parseContextSize(' 1m '),1000000)
         self.assertEqual(parseContextSize('28.8K'),28800)
-        self.assertEqual(ModelDefinition(context_size='32K').compaction_threshold,28800)
+        self.assertEqual(ModelDefinition(context_size='32K',max_tokens=8192).compaction_threshold,28800)
         self.assertEqual(ModelDefinition().compaction_threshold,900000)
+        self.assertEqual(ModelDefinition().max_tokens,50000)
+        self.assertEqual(ModelDefinition(max_tokens="50K").max_tokens,50000)
+        self.assertEqual(ModelDefinition(max_tokens=8192).max_tokens,8192)
+        with self.assertRaises(ValueError):ModelDefinition(context_size="32K")
 
     def test_invalid_and_cross_field_counts(self):
         for value in (True,1.5,'NaN','1.1','1.1M',0,'',None):

@@ -41,7 +41,7 @@ def buildAsyncWebSearchToolset() -> FunctionToolset:
     """Build the web_search toolset (one tool; provider chosen by config)."""
     toolset = FunctionToolset(id="web-search-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def web_search(
         ctx: RunContext[PydanticRunDeps],
         query: str,

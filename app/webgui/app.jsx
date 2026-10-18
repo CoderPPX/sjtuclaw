@@ -5,9 +5,9 @@ import {
   approvalImageIds, contextId, ownerKey, ownerQuery, selectedContextForMode, selectionAfterDelete,
   isNativePreview, isTextAttachment, isRasterAttachment, formatRunDuration, fmtSize, fmtTime, fmtTaskTime,
   WEEKDAYS, pad2, localDateInputValue, localTimeInputValue, isoWithLocalOffset,
-  localDateTimeToIso,
+  localDateTimeToIso, literalGlob,
 } from "./lib/context.js";
-import { renderAssistantMarkdown, highlightAttachment, whenMathReady } from "./lib/markdown.js";
+import { renderAssistantMarkdown, MAX_ASSISTANT_SOURCE, highlightAttachment, whenMathReady } from "./lib/markdown.js";
 import {
   asCopyText, isLongToolText,
   groupRunMessages, groupToolRuns,
@@ -84,17 +84,19 @@ function ToolDisclosure({ kind, toolName, text, isError=false, open=false }) {
   const wrapped = kind !== "call" && parsed && typeof parsed.truncated === "boolean" && "content" in parsed;
   const value = asCopyText(wrapped ? parsed.content : text);
   const isCall = kind === "call";
+  const truncation = wrapped && parsed.truncated ? <span className="result-status">{tr("result.truncated")}</span> : null;
   const long = isLongToolText(value, isCall ? 140 : 300, isCall ? 4 : 7);
   if (!long) {
     return isCall
       ? <div className="tool-chip"><span className="tool-name">{toolName}</span><span className="tool-args">{value}</span></div>
-      : <>{isError && <div className="observation-label">tool error</div>}<div className={"observation"+(isError?" error":"")}>{value}</div></>;
+      : <>{isError && <div className="observation-label">tool error</div>}{truncation}<div className={"observation"+(isError?" error":"")}>{value}</div></>;
   }
   const summary = value.split("\n").find(line => line.trim()) || "";
   return (
     <details open={open} className={"tool-disclosure "+(isCall?"call":"result")+(isError?" error":"")}>
       <summary>
         {isError && <span className="tool-disclosure-kind">TOOL ERROR</span>}
+        {truncation}
         {toolName && <span className="tool-disclosure-name">{toolName}</span>}
         <span className="tool-disclosure-preview">{summary}</span>
         <span className="tool-disclosure-arrow">⌄</span>
@@ -176,14 +178,24 @@ function ImageGroup({ group, ownerId, ownerType, onPreviewImage }) {
   );
 }
 
+function AssistantBody({ content, streaming, ownerId, ownerType }) {
+  const [limit, setLimit] = useState(MAX_ASSISTANT_SOURCE);
+  const clipped = content.length > limit;
+  return <div className="paper">
+    <div className="paper-body" dangerouslySetInnerHTML={{__html: renderAssistantMarkdown(content, {
+      streaming, attachmentQuery:ownerQuery(ownerType, ownerId), maxChars:limit,
+    }) + (streaming && !clipped ? "<span class='streaming-cursor'></span>" : "")}}/>
+    {clipped && <button type="button" className="inline-action assistant-show-more"
+      onClick={()=>setLimit(current=>current+MAX_ASSISTANT_SOURCE)}>{tr("common.showMore")}</button>}
+  </div>;
+}
+
 function Step({ msg, streaming, ownerId, ownerType, onPreviewImage }) {
   const t = msg.type;
   if (t === "user") return <StepFrame kind="user" copyText={msg.content}><div className="user-prompt">{msg.content}</div></StepFrame>;
   if (t === "assistant") return (
     <StepFrame kind="assistant" streaming={streaming} copyText={msg.content||""}>
-      <div className="paper">
-        <div className="paper-body" dangerouslySetInnerHTML={{__html: renderAssistantMarkdown(msg.content||"", {streaming, attachmentQuery: ownerQuery(ownerType, ownerId)})+(streaming?"<span class='streaming-cursor'></span>":"")}}/>
-      </div>
+      <AssistantBody content={msg.content||""} streaming={streaming} ownerId={ownerId} ownerType={ownerType}/>
     </StepFrame>);
   if (t === "tool_call") {
     const args = asCopyText(msg.arguments||{});
@@ -246,12 +258,16 @@ const MemoizedImageGroup = React.memo(ImageGroup);
 // latency (+16ms worst case, still ~30fps feel).
 const STREAM_RENDER_INTERVAL_MS = 32;
 
-// Keep approval excerpts bounded without adding explanatory copy.
-function truncateLines(text, maxLines) {
-  if (!text) return "";
-  const lines = String(text).split("\n");
-  if (lines.length <= maxLines) return text;
-  return lines.slice(0, maxLines).join("\n");
+function ApprovalExcerpt({ text, maxLines, className="ad-code", prefix="" }) {
+  const [expanded, setExpanded] = useState(false);
+  const value = String(text || "");
+  const lines = value.split("\n");
+  const clipped = lines.length > maxLines;
+  return <div className="approval-excerpt">
+    <pre className={className}>{prefix}{expanded ? value : lines.slice(0,maxLines).join("\n")}</pre>
+    {clipped && <button type="button" className="inline-action" aria-expanded={expanded}
+      onClick={()=>setExpanded(current=>!current)}>{tr(expanded?"common.showLess":"common.showAll")}</button>}
+  </div>;
 }
 
 function defaultTaskDraft() {
@@ -266,7 +282,7 @@ function defaultTaskDraft() {
     repeat_mode:"daily",
     interval:"15",
     daily_time:"09:00",
-    weekly_days:["1"],
+    weekly_days:["mon"],
     weekly_time:"09:00",
     monthly_day:"1",
     monthly_time:"09:00",
@@ -309,7 +325,7 @@ function buildRecurringSchedule(d) {
     const t = parseTaskTime(d.daily_time);
     if (!t) return { error:"Choose a valid daily time." };
     return {
-      cron: `${t.minute} ${t.hour} * * ${mode === "weekdays" ? "1-5" : "*"}`,
+      cron: `${t.minute} ${t.hour} * * ${mode === "weekdays" ? "mon-fri" : "*"}`,
       label: mode === "weekdays" ? `Weekdays at ${d.daily_time}` : `Daily at ${d.daily_time}`,
     };
   }
@@ -358,9 +374,9 @@ function describeCron(expr) {
   if (minute === "0" && hour === "*" && day === "*" && month === "*" && weekday === "*") return "Every hour";
   if (minute === "0" && /^\*\/\d+$/.test(hour) && day === "*" && month === "*" && weekday === "*") return `Every ${hour.slice(2)} hours`;
   if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && weekday === "*") return `Daily at ${pad2(hour)}:${pad2(minute)}`;
-  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && weekday === "1-5") return `Weekdays at ${pad2(hour)}:${pad2(minute)}`;
-  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && /^[0-6](,[0-6])*$/.test(weekday)) {
-    const labelDays = weekday.split(",").map(v => (WEEKDAYS.find(day => day.value === v) || {}).short || v).join(", ");
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && weekday === "mon-fri") return `Weekdays at ${pad2(hour)}:${pad2(minute)}`;
+  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && weekday.split(",").every(v => /^[0-6]$/.test(v) || WEEKDAYS.some(d => d.value === v))) {
+    const labelDays = weekday.split(",").map(v => (/^[0-6]$/.test(v) ? WEEKDAYS[Number(v)] : WEEKDAYS.find(day => day.value === v)).short).join(", ");
     return `Weekly on ${labelDays} at ${pad2(hour)}:${pad2(minute)}`;
   }
   if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && /^\d+$/.test(day) && month === "*" && weekday === "*") return `Monthly on day ${day} at ${pad2(hour)}:${pad2(minute)}`;
@@ -379,19 +395,19 @@ function taskFilterQuery(targetMode, ownerId) {
 
 // Phase 3: rich per-tool rendering of what the approval will do (replaces the
 // raw JSON dump). riskHint comes from the backend (agent.approval.RiskHint).
-function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType, ownerId }) {
+function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType, ownerId, attachments=[] }) {
   const a = args || {};
   if (tool_name === "run_command") {
     return (<div className="ad">
       <div className="ad-cmd">{a.command || ""}</div>
-      <div className="ad-meta">{a.workdir || "."}</div>
+      <div className="ad-meta">{[a.workdir || ".", a.shell, a.timeout != null ? `${a.timeout}s` : ""].filter(Boolean).join(" · ")}</div>
       {hint && <div className="ad-risk">⚠ {hint}</div>}
     </div>);
   }
   if (tool_name === "write_file") {
     return (<div className="ad">
       <div className="ad-path">{a.operation || tool_name} → {a.resolved_path || a.path || "?"}</div>
-      <pre className="ad-code">{truncateLines(a.content, 15)}</pre>
+      <ApprovalExcerpt text={a.content} maxLines={15}/>
       {hint && <div className="ad-risk">⚠ {hint}</div>}
     </div>);
   }
@@ -401,15 +417,16 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
       <div className="ad-diff">
         {(a.edits || []).map((edit, index) => <div key={index}>
           <div className="ad-meta">#{index + 1}</div>
-          <div className="ad-del">- {truncateLines(edit.old_text, 6)}</div>
-          <div className="ad-add">+ {truncateLines(edit.new_text, 6)}</div>
+          <ApprovalExcerpt text={edit.old_text} maxLines={6} className="ad-del" prefix="- "/>
+          <ApprovalExcerpt text={edit.new_text} maxLines={6} className="ad-add" prefix="+ "/>
         </div>)}
       </div>
     </div>);
   }
   if (tool_name === "copy_attachment_to_workspace") {
+    const source = attachments.find(file=>file.attachment_id===a.attachment_id)?.filename || a.filename || a.attachment_id || "?";
     return (<div className="ad">
-      <div className="ad-path">→ {a.target_path || "?"}</div>
+      <div className="ad-path">{source} → {a.target_path || "?"}</div>
     </div>);
   }
   if (tool_name === "select_skill") {
@@ -423,7 +440,7 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
       {a.target_author && <div className="ad-meta">{a.target_author}: {a.target_excerpt}</div>}
       {dice
         ? <div className="ad-meta">🎲 dice: {a.dice_nums}d{a.dice_max}</div>
-        : <pre className="ad-code">{truncateLines(a.content || "", 15)}</pre>}
+        : <ApprovalExcerpt text={a.content} maxLines={15}/>}
       {images.length > 0 && (
         <div className="ad-images">
           {images.map(id => {
@@ -447,6 +464,7 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
 function Hero({ onStart }) { return (
   <div className="empty session-empty">
     <section className="hero-copy session-hero-copy">
+      <h1 className="hero-thesis">{tr("hero.sessionQ1")} <em>{tr("hero.sessionQ2")}</em></h1>
       <div className="session-hero-actions">
         <button className="hero-primary" onClick={onStart}>
           <span>{tr("hero.chooseWorkspace")}</span>
@@ -456,6 +474,13 @@ function Hero({ onStart }) { return (
     </section>
   </div>);}
 
+
+function ChatHero() { return (
+  <div className="empty chat-empty">
+    <section className="hero-copy chat-hero-copy">
+      <h1 className="hero-thesis">{tr("hero.askAnything")}</h1>
+    </section>
+  </div>);}
 
 function CommandProgress({command}) {
   const [now, setNow] = useState(Date.now());
@@ -615,7 +640,7 @@ function ProvidersTab({ flash, notice }) {
     return candidate;
   };
   const newModel = () => ({
-    max_tokens:8192, context_size:1000000, compaction_threshold:900000,
+    max_tokens:50000, context_size:1000000, compaction_threshold:900000,
     capabilities:{tools:true, vision:false},
     reasoning:{wire_format:"none", budgets:{}},
   });
@@ -702,9 +727,9 @@ function ProvidersTab({ flash, notice }) {
                     renameModel(providerId,modelId,value);
                     return true;
                   }}/></div>
-                  <div className="mc-field"><label>Max tokens</label><input className="mc-input mono" type="number" min="1" value={model.max_tokens} onChange={e=>updateModel(providerId,modelId,"max_tokens",Number(e.target.value)||1)}/></div>
                   <div className="mc-field"><label>{tr("settings.contextSize")}</label><input className="mc-input mono" value={formatContextSize(model.context_size ?? "1M")} onChange={e=>updateContextSize(providerId,modelId,e.target.value)}/></div>
                   <div className="mc-field"><label>{tr("settings.compactionThreshold")}</label><input className="mc-input mono" value={formatContextSize(model.compaction_threshold ?? "900K")} onChange={e=>updateModel(providerId,modelId,"compaction_threshold",e.target.value)}/></div>
+                  <div className="mc-field"><label>{tr("settings.maxOutputTokens")}</label><input className="mc-input mono" value={formatContextSize(model.max_tokens ?? 50000)} onChange={e=>updateModel(providerId,modelId,"max_tokens",e.target.value)}/></div>
                   <div className="mc-field"><label>Reasoning format</label><select className="mc-input" value={model.reasoning.wire_format} onChange={e=>changeWireFormat(providerId,modelId,e.target.value)}><option value="none">None</option><option value="reasoning_effort">reasoning_effort</option><option value="openrouter_reasoning">OpenRouter reasoning</option><option value="anthropic_thinking">Anthropic thinking</option><option value="enable_thinking">enable_thinking</option></select></div>
                   {model.reasoning.wire_format==="anthropic_thinking" && EFFORT_LEVELS.map(effort=><div className="mc-field" key={effort}><label>{effort} token budget</label><input className="mc-input mono" type="number" min="1" value={model.reasoning.budgets?.[effort]||1} onChange={e=>updateBudget(providerId,modelId,effort,e.target.value)}/></div>)}
                 </div>
@@ -803,17 +828,16 @@ function RuntimeTab({ flash, notice }) {
   const dirty = JSON.stringify(vals)!==JSON.stringify(saved);
   const field = key => <RuntimeNumberField key={key} label={RUNTIME_NUMERIC_RULES[key].label} value={vals[key]} min="1" onValueChange={value=>setVals(current=>({...current,[key]:value}))}/>;
   return <div>
-    {field("max_tool_calls_per_run")}
-    {field("command_timeout_seconds")}
-    <details><summary>{tr("settings.advanced")}</summary>
-      {field("max_model_requests_per_run")}{field("agent_run_timeout_seconds")}
-      <div className="settings-field"><label>{tr("settings.shell")}</label>
+    <div className="runtime-fields">
+      {field("max_tool_calls_per_run")}{field("max_model_requests_per_run")}
+      {field("command_timeout_seconds")}{field("agent_run_timeout_seconds")}
+      <div className="settings-field runtime-shell"><label>{tr("settings.shell")}</label>
         <input list="shell-list" value={vals.shell||""} placeholder="auto" onChange={e=>setVals({...vals,shell:e.target.value})}/>
         <datalist id="shell-list">{shells.map(s=><option key={s.name} value={s.name}>{s.path}</option>)}</datalist>
         {shellError && <div role="alert">{shellError}</div>}
       </div>
-    </details>
-    <div className="settings-save-row"><button disabled={!dirty||saving} onClick={()=>setVals({...saved})}>Revert</button><button className="dialog-confirm" onClick={save} disabled={!dirty||saving||!!parseRuntimeDraft(vals).error}>{saving?"Saving…":tr("common.save")}</button></div>
+    </div>
+    <div className="settings-save-row"><button className="dialog-cancel" type="button" disabled={!dirty||saving} onClick={()=>setVals({...saved})}>{tr("common.revert")}</button><button className="dialog-confirm" onClick={save} disabled={!dirty||saving||!!parseRuntimeDraft(vals).error}>{saving?"Saving…":tr("common.save")}</button></div>
   </div>;
 }
 
@@ -1020,7 +1044,7 @@ function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect
         </div>
         <div className="preview-actions">
           {isText && <button className="preview-text-action" onClick={() => setWrap(v=>!v)}>{tr(wrap?"preview.noWrap":"preview.wrap")}</button>}
-          {isText && !current.loading && !current.error && <span className="preview-copy" title={tr("common.copy")}><CopyButton text={current.text} label={tr("common.copy")}/></span>}
+          {isText && !current.loading && !current.error && <span className="preview-copy"><CopyButton text={current.text} label={tr(current.truncated?"preview.copyVisible":"common.copy")}/></span>}
           {isImg && <button className="preview-text-action" onClick={() => setZoomed(v=>!v)}>{tr(zoomed?"preview.fit":"preview.actual")}</button>}
           <a className="preview-action" href={downloadUrl} download={att.filename} title={tr("common.download", {filename:att.filename})} aria-label={tr("common.download", {filename:att.filename})}>↓</a>
           <button className="preview-action" onClick={onClose} title={tr("composer.closePreview")} aria-label={tr("composer.closePreview")}>×</button>
@@ -1095,113 +1119,102 @@ function authState(site, status) {
   if (!entry.configured) return {tone: "off", label: tr("settings.auth.notSignedIn")};
   return entry.valid === false
     ? {tone: "warn", label: tr("settings.auth.expired")}
-    : {tone: "on", label: tr("settings.auth.signedIn")};
+    : entry.valid === true
+      ? {tone: "on", label: tr("settings.auth.signedIn")}
+      : {tone: "idle", label: tr("settings.auth.configured")};
 }
 
 function AuthTab({ flash, notice }) {
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(false);
   const [jkey, setJkey] = useState("");
+  const [editingKey, setEditingKey] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
-  const [active, setActive] = useState(null); // {site,label,login_url} in-progress login
-
+  const [active, setActive] = useState(null);
+  const [starting, setStarting] = useState("");
+  const [error, setError] = useState(null);
+  const startingRef = useRef(false);
+  const mounted = useRef(true);
+  const refreshSeq = useRef(0);
+  const isDesktop = new URLSearchParams(window.location.search).get("entry") === "webgui";
   const refresh = useCallback(async (withProbe = false) => {
+    const seq = ++refreshSeq.current;
     setLoading(true);
     try {
-      setStatus(await requestJson(`/auth/sjtu/status${withProbe ? "?probe=1" : ""}`));
+      const data = await requestJson(`/auth/sjtu/status${withProbe ? "?probe=1" : ""}`);
+      if (mounted.current && seq === refreshSeq.current) setStatus(data);
     } catch (e) {
-      console.error(e);
-      flash(tr("settings.authStatusFailed"));
-    }
-    finally { setLoading(false); }
+      if (mounted.current && seq === refreshSeq.current) flash(tr("settings.authStatusFailed"));
+    } finally { if (mounted.current && seq === refreshSeq.current) setLoading(false); }
   }, [flash]);
-  useEffect(() => { refresh(false); }, [refresh]);
-
-  const startLogin = async (site) => {
-    try { setActive(await requestJson(`/auth/sjtu/${site}/begin`, {method: "POST"})); }
-    catch (e) { console.error(e); flash(tr("settings.authStartFailed")); }
-  };
-  // Notify the desktop shell (Qt cookie capture) via a completion URL; the
-  // app reloads and reopens Settings on the Authentication tab with a toast.
-  const finishLogin = () => {
-    if (active) window.location.href = `/?entry=webgui&auth=complete&site=${active.site}`;
-  };
-  const openFullPage = () => { if (active) window.location.href = active.login_url; };
-  const saveJCourse = async () => {
-    setSavingKey(true);
+  useEffect(() => { mounted.current=true; refresh(false); return ()=>{mounted.current=false;}; }, [refresh]);
+  const startLogin = async site => {
+    if (startingRef.current) return;
+    startingRef.current=true; setStarting(site); setError(null);
     try {
-      const r = await requestJson("/auth/sjtu/jcourse", {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ api_key: jkey.trim() }),
+      const data = await requestJson(`/auth/sjtu/${site}/begin`, {method:"POST"});
+      if (!data.dialog) throw new Error(tr("settings.auth.desktopOnly"));
+      if (mounted.current) setActive(data);
+    } catch (e) {
+      if (mounted.current) setError({site, message:errorMessage(e, tr("settings.authStartFailed"))});
+    } finally { startingRef.current=false; if (mounted.current) setStarting(""); }
+  };
+  const cancelLogin = async site => {
+    if (startingRef.current) return;
+    startingRef.current=true; setStarting(site);
+    try {
+      await requestJson(`/auth/sjtu/${site}/cancel`, {method:"POST"});
+      if (mounted.current) { setActive(null); setError(null); }
+    } catch (e) {
+      if (mounted.current) setError({site, message:errorMessage(e, tr("settings.auth.cancelFailed"))});
+    } finally { startingRef.current=false; if (mounted.current) setStarting(""); }
+  };
+  const saveJCourse = async () => {
+    if (savingKey || !jkey.trim()) return;
+    setSavingKey(true); setError(null);
+    try {
+      await requestJson("/auth/sjtu/jcourse", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({api_key:jkey.trim()}),
       });
-      notice(tr("settings.saved"));
-      setJkey("");
-      refresh(false);
-    } catch (e) { console.error(e); flash(errorMessage(e, tr("settings.saveFailed"))); }
-    finally { setSavingKey(false); }
+      if (mounted.current) { setJkey(""); setEditingKey(false); notice(tr("settings.saved")); refresh(true); }
+    } catch (e) {
+      if (mounted.current) setError({site:"jcourse", message:errorMessage(e,tr("settings.saveFailed"))});
+    } finally { if (mounted.current) setSavingKey(false); }
   };
-
-  // Browser sign-in only works inside the desktop app's embedded browser
-  // (the Qt cookie capture lives there). entry=webgui marks desktop mode.
-  const isDesktop = new URLSearchParams(window.location.search).get("entry") === "webgui";
-  const frame = {width: "100%", height: "360px", border: "1px solid var(--hairline)", borderRadius: "14px", background: "var(--canvas-alt)"};
-
-  const loginInProgress = () => (
-    <div>
-      {active.dialog
-        ? null
-        : <iframe src={active.login_url} title={active.label} style={frame}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"/>}
-      <div className="dialog-row">
-        <button className="dialog-cancel" onClick={() => setActive(null)}>{tr("common.cancel")}</button>
-        <button className="dialog-cancel" onClick={openFullPage}>{tr("settings.auth.openFullPage")}</button>
-        {!active.dialog && <button className="dialog-confirm" onClick={finishLogin}>{tr("settings.auth.finishSave")}</button>}
-      </div>
+  return <div className="auth-settings">
+    <div className="auth-head">
+      <button className="dialog-cancel" type="button" onClick={()=>refresh(true)} disabled={loading}>
+        {loading?tr("settings.auth.checking"):tr("settings.auth.recheck")}
+      </button>
     </div>
-  );
-
-  const siteCard = (site) => {
-    const state = authState(site, status);
-    const signingIn = active && active.site === site.key;
-    return (
-      <div className="mc-card auth-site" key={site.key}>
+    <div className="mc-list auth-list">{SJTU_SITES.map(site=>{
+      const state=authState(site,status), signingIn=active?.site===site.key;
+      const showKey=site.method==="key" && (editingKey || status?.jcourse?.configured===false);
+      return <section className="mc-card auth-site" key={site.key}>
         <div className="auth-site-head">
-          <span className="auth-site-id">{site.host} · {tr(`settings.site.${site.key}`)}</span>
-          <span className={"auth-pill " + state.tone}><i className="dot"></i>{state.label}</span>
-        </div>
-        {signingIn ? loginInProgress() : site.method === "key" ? (
-          <div className="settings-field auth-key-row">
-            <input placeholder={tr("settings.auth.keyPlaceholder")} value={jkey}
-                   aria-label={tr("settings.auth.keyLabel")}
-                   onChange={e => setJkey(e.target.value)}
-                   onKeyDown={e => { if (e.key === "Enter" && jkey.trim() && !savingKey) saveJCourse(); }}/>
-            <button className="dialog-confirm" onClick={saveJCourse}
-                    disabled={savingKey || !jkey.trim()}>
-              {savingKey ? tr("settings.auth.verifying") : tr("common.save")}
-            </button>
+          <span className={"auth-pill "+state.tone}><i className="dot"/>{state.label}</span>
+          <strong className="auth-site-id">{site.host} · {tr(`settings.site.${site.key}`)}</strong>
+          <div className="auth-site-actions">
+            {site.method==="key" && !showKey && <button className="dialog-cancel" type="button" disabled={!status}
+              onClick={()=>{setEditingKey(true);setError(null);}}>{tr("settings.auth.signIn")}</button>}
+            {site.method==="browser" && (signingIn ? <>
+              <button className="dialog-cancel" type="button" disabled={!!starting} onClick={()=>startLogin(site.key)}>{tr("settings.auth.showWindow")}</button>
+              <button className="dialog-cancel" type="button" disabled={!!starting} onClick={()=>cancelLogin(site.key)}>{tr("common.cancel")}</button>
+            </> : <button className="dialog-cancel" type="button" disabled={!isDesktop || !!starting} onClick={()=>startLogin(site.key)}
+              title={!isDesktop?tr("settings.auth.desktopOnly"):undefined}>{starting===site.key?tr("settings.auth.checking"):tr("settings.auth.signIn")}</button>)}
           </div>
-        ) : site.method === "browser" && isDesktop ? (
-          <button className="mc-icon-btn auth-action" type="button" onClick={() => startLogin(site.key)}>
-            {state.tone === "off" ? tr("settings.auth.signIn") : tr("settings.auth.signInAgain")}
-          </button>
-        ) : site.method === "browser" ? (
-          <p className="settings-note">{tr("settings.auth.desktopOnly")}</p>
-        ) : null}
-      </div>
-    );
-  };
-
-  return (
-    <div>
-      <div className="auth-head">
-        <div className="settings-section-label">{tr("settings.auth.sites")}</div>
-        <button className="mc-icon-btn" type="button" onClick={() => refresh(true)} disabled={loading}>
-          {loading ? tr("settings.auth.checking") : tr("settings.auth.recheck")}
-        </button>
-      </div>
-      <div className="mc-list auth-list">{SJTU_SITES.map(siteCard)}</div>
-    </div>
-  );
+        </div>
+        {showKey && <div className="auth-key-row">
+          <input type="password" autoComplete="off" className="mc-input" placeholder={tr("settings.auth.keyPlaceholder")} value={jkey}
+            aria-label={tr("settings.auth.keyLabel")} onChange={e=>setJkey(e.target.value)}
+            onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();saveJCourse();}}}/>
+          <button className="dialog-confirm" type="button" disabled={savingKey||!jkey.trim()} onClick={saveJCourse}>{savingKey?tr("settings.auth.verifying"):tr("common.save")}</button>
+          {editingKey && <button className="dialog-cancel" type="button" disabled={savingKey} onClick={()=>{setEditingKey(false);setJkey("");setError(null);}}>{tr("common.cancel")}</button>}
+        </div>}
+        {error?.site===site.key && <div className="auth-error" role="alert">{error.message}</div>}
+      </section>;
+    })}</div>
+  </div>;
 }
 
 function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, onLocaleChange, flash, notice, initialTab }) {
@@ -1269,17 +1282,48 @@ function RenameDialog({ item, mode, onRename, onClose }) {
       </div>
     </div>);}
 
+function DeleteContextDialog({ target, onDelete, onClose }) {
+  const [deleting, setDeleting] = useState(false);
+  const cancelRef = useRef(null);
+  const pendingRef = useRef(false);
+  const close = () => { if (!pendingRef.current) onClose(); };
+  useDialogLifecycle(close, cancelRef);
+  const remove = async () => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setDeleting(true);
+    const deleted = await onDelete(target.ownerId, target.mode);
+    pendingRef.current = false;
+    if (deleted) onClose();
+    else setDeleting(false);
+  };
+  return <div className="overlay" onClick={e => { if (e.target === e.currentTarget) close(); }}>
+    <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-name" aria-busy={deleting}>
+      <div className="dialog-title" id="delete-dialog-title">{tr(target.mode === "chat" ? "conversation.deleteChat" : "conversation.deleteSession")}</div>
+      <p id="delete-dialog-name" className="delete-dialog-name">{target.title}</p>
+      <div className="dialog-row">
+        <button ref={cancelRef} className="dialog-cancel" disabled={deleting} onClick={close}>{tr("common.cancel")}</button>
+        <button className="dialog-confirm dialog-danger" disabled={deleting} onClick={remove}>{tr("common.delete")}</button>
+      </div>
+    </div>
+  </div>;
+}
+
 function NewChatDialog({ onCreate, onClose }) {
   const [name, setName] = useState("New Chat");
   const [creating, setCreating] = useState(false);
+  const [error, setError] = useState("");
+  const pendingRef = useRef(false);
   const ref = useRef(null);
   useDialogLifecycle(onClose, ref);
   useEffect(() => { ref.current?.select(); }, []);
   const create = async () => {
-    if (!name.trim() || creating) return;
-    setCreating(true);
+    if (!name.trim() || pendingRef.current) return;
+    pendingRef.current = true;
+    setCreating(true); setError("");
     try { await onCreate(name.trim()); onClose(); }
-    finally { setCreating(false); }
+    catch (failure) { setError(errorMessage(failure, tr("conversation.createFailed"))); }
+    finally { pendingRef.current = false; setCreating(false); }
   };
   return (
     <div className="overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
@@ -1287,6 +1331,7 @@ function NewChatDialog({ onCreate, onClose }) {
         <div className="dialog-title" id="new-chat-dialog-title">Start a Chat</div>
         <input ref={ref} value={name} onChange={e => setName(e.target.value)}
           onKeyDown={e => { if (e.key==="Enter") create(); }} />
+        {error && <div className="ws-validation" role="alert">{error}</div>}
         <div className="dialog-row">
           <button className="dialog-cancel" onClick={onClose}>Cancel</button>
           <button className="dialog-confirm" onClick={create} disabled={!name.trim() || creating}>
@@ -1309,8 +1354,16 @@ function WorkspaceDialog({ onClose, createSession }) {
   const inputRef = useRef(null);
   const popupRef = useRef(null);
   const compTimer = useRef(null);
+  const pathRef = useRef("");
+  const validationRef = useRef({seq:0, controller:null});
+  const completionRef = useRef({seq:0, controller:null});
+  const mountedRef = useRef(true);
+  const creatingRef = useRef(false);
   useDialogLifecycle(onClose, inputRef);
   useEffect(() => () => {
+    mountedRef.current = false;
+    validationRef.current.controller?.abort();
+    completionRef.current.controller?.abort();
     if (compTimer.current) clearTimeout(compTimer.current);
   }, []);
 
@@ -1326,23 +1379,40 @@ function WorkspaceDialog({ onClose, createSession }) {
   }, []);
 
   const validate = async (p) => {
-    if (!p.trim()) { setVal(null); return; }
+    if (!mountedRef.current || p !== pathRef.current) return;
+    validationRef.current.controller?.abort();
+    const seq = ++validationRef.current.seq;
+    const controller = new AbortController();
+    validationRef.current.controller = controller;
+    const current = () => mountedRef.current && seq === validationRef.current.seq && p === pathRef.current;
+    if (!p.trim()) { setVal(null); setChecking(false); return; }
     setChecking(true);
     try {
-      const r = await fetch(API+"/workspace/validate?path="+encodeURIComponent(p));
-      setVal(await r.json());
-    } catch(e) { setVal(null); }
-    setChecking(false);
+      const value = await requestJson("/workspace/validate?path="+encodeURIComponent(p), {signal:controller.signal});
+      if (current()) setVal({...value, input:p});
+    } catch(e) { if (current()) setVal(null); }
+    if (current()) setChecking(false);
   };
 
   const fetchCompletions = async (v) => {
+    if (!mountedRef.current || v !== pathRef.current) return;
+    completionRef.current.controller?.abort();
+    const seq = ++completionRef.current.seq;
+    const controller = new AbortController();
+    completionRef.current.controller = controller;
+    const current = () => mountedRef.current && seq === completionRef.current.seq && v === pathRef.current;
     if (!v.trim()) { setCompletions([]); return; }
     try {
-      const r = await fetch(API+"/workspace/list?prefix="+encodeURIComponent(v));
-      if (!r.ok) { setCompletions([]); return; }
-      const data = await r.json();
-      setCompletions(Array.isArray(data) ? data : []);
-    } catch(e) { setCompletions([]); }
+      const data = await requestJson("/workspace/list?prefix="+encodeURIComponent(v), {signal:controller.signal});
+      if (current()) setCompletions(Array.isArray(data) ? data : []);
+    } catch(e) { if (current()) setCompletions([]); }
+  };
+
+  const changePath = value => {
+    pathRef.current = value;
+    validationRef.current.seq += 1; completionRef.current.seq += 1;
+    validationRef.current.controller?.abort(); completionRef.current.controller?.abort();
+    setPath(value); setVal(null); setChecking(false); setCompletions([]); setErr("");
   };
 
   const scheduleComplete = (v) => {
@@ -1354,20 +1424,21 @@ function WorkspaceDialog({ onClose, createSession }) {
   const pickCompletion = (item) => {
     setCompletions([]);
     setCompIdx(-1);
-    setPath(item.path);
-    setVal(null);
-    setErr("");
+    changePath(item.path);
     setTimeout(() => validate(item.path), 50);
   };
 
   const create = async () => {
-    if (!val || !val.valid) { setErr("Choose an existing directory first."); return; }
+    if (creatingRef.current) return;
+    if (checking || !val || !val.valid || val.input !== pathRef.current) { setErr("Choose an existing directory first."); return; }
+    creatingRef.current = true;
     setCreating(true); setErr("");
     try {
       await createSession(val.resolved, title.trim()||"New Session");
       onClose();
     } catch(e) { setErr(e.message || "Couldn't create the session."); }
     setCreating(false);
+    creatingRef.current = false;
   };
 
   return (
@@ -1377,7 +1448,7 @@ function WorkspaceDialog({ onClose, createSession }) {
         <div className="settings-field" style={{position:"relative"}}>
           <label>Workspace directory</label>
           <input ref={inputRef} value={path} spellCheck={false}
-                 onChange={e=>{setPath(e.target.value); setVal(null); setErr(""); scheduleComplete(e.target.value);}}
+                 onChange={e=>{changePath(e.target.value); scheduleComplete(e.target.value);}}
                  onBlur={()=>{ /* defer so pickCompletion (mousedown) runs first and updates path */ setTimeout(() => validate(path), 80); }}
                  onKeyDown={e=>{
                    if (completions.length) {
@@ -1416,7 +1487,7 @@ function WorkspaceDialog({ onClose, createSession }) {
         {err && <div className="ws-validation"><span className="ws-err">{err}</span></div>}
         <div className="dialog-row">
           <button className="dialog-cancel" onClick={onClose}>Cancel</button>
-          <button className="dialog-confirm" onClick={create} disabled={creating || !(val && val.valid)}>{creating?"Creating…":"Create Session"}</button>
+          <button className="dialog-confirm" onClick={create} disabled={creating || checking || !(val && val.valid && val.input === path)}>{creating?"Creating…":"Create Session"}</button>
         </div>
       </div>
     </div>
@@ -1672,6 +1743,7 @@ function App() {
   const [taskRuns, setTaskRuns] = useState({}); // task_id -> runs[] (expanded)
   const [ctxMenu, setCtxMenu] = useState(null); // { ownerId, mode, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState("ui");
   const [showWorkspace, setShowWorkspace] = useState(false);
@@ -1683,7 +1755,10 @@ function App() {
   // Which owner a file is on the wire for, and how far along. Keyed because
   // the progress bar is view state: an unkeyed counter left a frozen bar on
   // whichever context the user switched to.
-  const [uploading, setUploading] = useState(null);
+  const [uploads, setUploads] = useState([]);
+  const uploadTicketsRef = useRef(new Map());
+  const nextUploadRef = useRef(0);
+  const composerRevisionRef = useRef(0);
   // The workspace stage owns the page scrollbar; keeping the ref on that
   // viewport preserves auto-scroll while leaving the message column centered.
   const convRef = useRef(null);
@@ -1776,6 +1851,7 @@ function App() {
   }, [mode]);
 
   const setComposerValue = useCallback((value) => {
+    composerRevisionRef.current += 1;
     const next = String(value || "");
     if (taRef.current) {
       taRef.current.value = next;
@@ -1852,30 +1928,22 @@ function App() {
   // and only for the request that actually expired.
   const dropExpiredApproval = useCallback((key, approvalId, message) => {
     setRunsByOwner(prev => clearPending(prev, key, "approval", approvalId));
-    setRejecting(false);
-    setRejectDraft("");
+    if (currentKeyRef.current === key) { setRejecting(false); setRejectDraft(""); }
     if (message) showNotice(message);
   }, [showNotice]);
 
-  // Phase 3: live countdown for the pending approval banner. The runtime owns
-  // the deadline and says so with approval_expired; this only counts down the
-  // wait, so a lost stream can never strand the card it stops at zero.
+  // Countdown is presentation only; the backend owns interaction expiry.
   useEffect(() => {
     if (!pendingApproval) { setApprovalCountdown(0); return; }
-    const approvalKey = currentKey;
-    const approvalId = pendingApproval.approval_id;
-    let remaining = permTimeout || 300;
-    setApprovalCountdown(remaining);
+    if (permTimeout <= 0) { setApprovalCountdown(0); return; }
+    const deadline = (pendingApproval.receivedAt || Date.now()) + permTimeout * 1000;
+    const remaining = () => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    setApprovalCountdown(remaining());
     const id = setInterval(() => {
-      remaining -= 1;
-      setApprovalCountdown(remaining);
-      if (remaining <= 0) {
+      setApprovalCountdown(remaining());
+      if (remaining() <= 0) {
         clearInterval(id);
-        // Fallback only: the runtime sends approval_expired at the same
-        // deadline. If that frame never arrived, the stream is gone and
-        // leaving the card up would strand the run with nothing to click.
-        dropExpiredApproval(approvalKey, approvalId,
-          "Approval timed out - the tool was denied.");
+        // Only backend events/decisions can finish an interaction.
       }
     }, 1000);
     return () => clearInterval(id);
@@ -2058,13 +2126,13 @@ function App() {
   }, [currentId, taskDraft, flash, mode, openTasks]);
 
   const cancelTask = useCallback(async (tid) => {
-    try { await fetch(API+"/tasks/"+tid, {method:"DELETE"}); await openTasks(); }
-    catch (e) { flash("Couldn't cancel the task."); }
+    try { await api("/tasks/"+tid, {method:"DELETE"}); await openTasks(); }
+    catch (e) { flash(errorMessage(e, tr("tasks.cancelFailed"))); }
   }, [flash, openTasks]);
 
   const triggerTaskNow = useCallback(async (tid) => {
-    try { await fetch(API+"/tasks/"+tid+"/trigger", {method:"POST"}); showNotice("Task triggered."); }
-    catch (e) { flash("Couldn't trigger the task."); }
+    try { await api("/tasks/"+tid+"/trigger", {method:"POST"}); showNotice(tr("tasks.triggered")); }
+    catch (e) { flash(errorMessage(e, tr("tasks.triggerFailed"))); }
   }, [flash, showNotice]);
 
   const toggleTaskRuns = useCallback(async (tid) => {
@@ -2133,7 +2201,8 @@ function App() {
   const alwaysAllow = async () => {
     if (!pendingApproval) return;
     const {approval_id, tool_name, arguments: args} = pendingApproval;
-    const pattern = signatureFor(tool_name, args);
+    const signature = signatureFor(tool_name, args);
+    const pattern = signature ? literalGlob(signature) : "";
     if (!pattern) { resolveApproval("approve"); return; } // nothing to pin a rule to
     try {
       await api("/approvals/rules", {
@@ -2163,7 +2232,10 @@ function App() {
       // The run is still parked on this request, so nothing will resume it. Put
       // the card back - unless a newer request already took its place - rather
       // than leaving a stream that can never stream.
-      setRunsByOwner(prev => restorePending(prev, key, "approval", interaction));
+      if (e?.status === 404 || e?.status === 409) {
+        const latest = await api("/approvals/"+aid).catch(() => null);
+        if (latest?.status === "pending") setRunsByOwner(prev => restorePending(prev, key, "approval", interaction));
+      } else setRunsByOwner(prev => restorePending(prev, key, "approval", interaction));
       flash(e?.status === 404
         ? "That approval is no longer known to the run. Stop and resend."
         : "Couldn't send the decision.");
@@ -2308,12 +2380,12 @@ function App() {
     else { setShowWorkspace(true); }
   }, [mode]);
 
-  const onSessionCreated = async (s) => {
+  const onSessionCreated = async (s, ticket, draftRevision) => {
     setSessions(p => [...p, s]);
-    await switchContext(s.session_id, "session");
+    if (ticket === contextSwitchSeqRef.current) await switchContext(s.session_id, "session", ticket, draftRevision);
   };
 
-  const switchContext = async (id, targetMode=mode, requestSeq=++contextSwitchSeqRef.current) => {
+  const switchContext = async (id, targetMode=mode, requestSeq=++contextSwitchSeqRef.current, draftRevision=null) => {
     setCtxMenu(null);
     modelRequestSeqRef.current += 1;
     permissionRequestSeqRef.current += 1;
@@ -2326,7 +2398,7 @@ function App() {
       if (requestSeq !== contextSwitchSeqRef.current) return;
       setPreviewAtt(null);
       setStagedAttachments([]);
-      setComposerValue("");
+      if (draftRevision === null || composerRevisionRef.current === draftRevision) setComposerValue("");
       setModeState(targetMode);
       setCurrentByMode(prev => ({...prev, [targetMode]: id}));
       currentKeyRef.current = ownerKey(targetMode, id);
@@ -2334,6 +2406,7 @@ function App() {
       setModelSelection(effectiveSelection(modelCatalog, item.model_selection));
       setRejecting(false);
       setRejectDraft("");
+      setDropActive(false); dropCounter.current = 0;
       const targetKey = ownerKey(targetMode, id);
       // The ref, not the render closure: a run that started or finished since
       // this render must be seen the same way refreshMessages sees it.
@@ -2350,6 +2423,7 @@ function App() {
     modelRequestSeqRef.current += 1;
     permissionRequestSeqRef.current += 1;
     setShowTasks(false);
+    setDropActive(false); dropCounter.current = 0;
     setPreviewAtt(null);
     setAttachments([]);
     setStagedAttachments([]);
@@ -2399,32 +2473,35 @@ function App() {
       const deletedKey = ownerKey(targetMode, ownerId);
       dispatchOwnerMsg(deletedKey, {type:"set", msgs:[]});
       setCurrentByMode(prev => selectionAfterDelete(prev, targetMode, ownerId));
-      if (currentKeyRef.current !== deletedKey) return;
+      if (currentKeyRef.current !== deletedKey) return true;
       setPreviewAtt(null);
       setAttachments([]);
       setStagedAttachments([]);
       setPermMode("ask");
       setModelSelection(effectiveSelection(modelCatalog, null));
-    } catch(e) { flash(`Couldn't delete that ${targetMode}.`); }
+      return true;
+    } catch(e) { flash(`Couldn't delete that ${targetMode}.`); return false; }
   };
 
   /* ── Session creation (shared by the dialog and /session new) ─────── */
   const createSession = async (workspace, title) => {
+    const ticket = ++contextSwitchSeqRef.current;
+    const draftRevision = composerRevisionRef.current;
     const r = await fetch(API+"/sessions", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({workspace, title: title || "New Session", model_selection:modelSelection || effectiveSelection(modelCatalog, null)})});
     if (!r.ok) { let d={}; try{d=await r.json();}catch(e){} throw new Error(d.detail || ("HTTP "+r.status)); }
     const s = await r.json();
-    await onSessionCreated(s);
+    await onSessionCreated(s, ticket, draftRevision);
     return s;
   };
 
   const createChat = async (title) => {
-    const r = await fetch(API+"/chats", {method:"POST", headers:{"Content-Type":"application/json"},
+    const ticket = ++contextSwitchSeqRef.current;
+    const draftRevision = composerRevisionRef.current;
+    const chat = await api("/chats", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({title: title || "New Chat", model_selection:modelSelection || effectiveSelection(modelCatalog, null)})});
-    if (!r.ok) throw new Error("HTTP "+r.status);
-    const chat = await r.json();
     setChats(p => [...p, chat]);
-    await switchContext(chat.chat_id, "chat");
+    if (ticket === contextSwitchSeqRef.current) await switchContext(chat.chat_id, "chat", ticket, draftRevision);
     return chat;
   };
 
@@ -2523,6 +2600,7 @@ function App() {
     const v = taRef.current ? taRef.current.value : "";
     if (!v.trim()) return;
     if (!modelReady) { flash("Choose an available model before sending."); return; }
+    if (hasPendingUploads(currentKey)) { flash(tr("composer.uploadPending")); return; }
     if (loading || dispatchingRef.current.has(currentKey)) return;  // don't dispatch/send while a chat stream or command dispatch is active
     if (v.trim().startsWith("/") && (mode === "session" || v.trim().split(/\s+/, 1)[0] === "/compact")) dispatchSlashCommand(v);
     else send(v);
@@ -2540,53 +2618,57 @@ function App() {
   };
 
   /* ── Upload (click + drag-drop) ───────────────────────────────── */
+  const hasPendingUploads = key => Array.from(uploadTicketsRef.current.values())
+    .some(ticket => ticket.key === (key || "chat:new"));
+  const publishUploads = () => setUploads(Array.from(uploadTicketsRef.current.values(), ticket => ({key:ticket.key, percent:ticket.percent})));
   const uploadFile = useCallback(async (file, source) => {
-    if (!file) return;
+    if (!file || (!currentId && mode !== "chat")) return;
+    const ticketId = ++nextUploadRef.current;
+    const ticket = {key:currentKeyRef.current || "chat:new", percent:1};
+    uploadTicketsRef.current.set(ticketId, ticket);
+    publishUploads();
     let uploadOwnerId = currentId;
-    let uploadMode = mode;
-    if (!uploadOwnerId && uploadMode === "chat") {
-      try {
+    const uploadMode = mode;
+    try {
+      if (!uploadOwnerId) {
         const chat = await ensureChat(file.name ? `Chat about ${file.name}`.slice(0, 48) : "New Chat");
         uploadOwnerId = chat.chat_id;
-        uploadMode = "chat";
-      } catch (e) {
-        flash("Couldn't start a chat for this attachment.");
-        return;
       }
-    }
-    if (!uploadOwnerId) return;
-    const uploadKey = ownerKey(uploadMode, uploadOwnerId);
-    const isViewingUpload = () => currentKeyRef.current === uploadKey;
-    setUploading({key: uploadKey, percent: 1});
-    const xhr = new XMLHttpRequest();
-    const fd = new FormData();
-    fd.append("file", file);
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) {
-        setUploading({key: uploadKey, percent: Math.round(100*e.loaded/e.lengthComputable)});
-      }
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const a=JSON.parse(xhr.responseText);
-          if (isViewingUpload()) {
-            setAttachments(p => [...p, a]);
-            setStagedAttachments(p => [...p.filter(item => item.attachment_id !== a.attachment_id), a]);
-            if (isNativePreview(a)) setPreviewAtt(a);
+      const uploadKey = ownerKey(uploadMode, uploadOwnerId);
+      ticket.key = uploadKey;
+      publishUploads();
+      const attachment = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const fd = new FormData();
+        fd.append("file", file);
+        xhr.upload.onprogress = event => {
+          if (event.lengthComputable) {
+            ticket.percent = Math.max(1, Math.round(100 * event.loaded / event.total));
+            publishUploads();
           }
-          dispatchOwnerMsg(uploadKey, {type:"add-uploaded", attachment:a});
-        } catch(e) {
-          dispatchOwnerMsg(uploadKey, {type:"add-uploaded", filename:file.name});
-        }
-        setUploading(null);
-      } else { flash("Upload failed."); setUploading(null); }
-    };
-    xhr.onerror = () => { flash("Upload failed."); setUploading(null); };
-    xhr.open("POST", API+"/attachments?"+ownerQuery(uploadMode, uploadOwnerId)+"&source="+encodeURIComponent(source||"web_upload"));
-    xhr.send(fd);
-    if (taRef.current) taRef.current.focus();
-  }, [currentId, dispatchOwnerMsg, flash, mode]);
+        };
+        xhr.onload = () => {
+          if (xhr.status < 200 || xhr.status >= 300) { reject(new Error("Upload failed")); return; }
+          try { resolve(JSON.parse(xhr.responseText)); } catch (error) { reject(error); }
+        };
+        xhr.onerror = xhr.onabort = () => reject(new Error("Upload failed"));
+        xhr.open("POST", API+"/attachments?"+ownerQuery(uploadMode, uploadOwnerId)+"&source="+encodeURIComponent(source||"web_upload"));
+        xhr.send(fd);
+      });
+      if (currentKeyRef.current === uploadKey) {
+        setAttachments(items => [...items.filter(item => item.attachment_id !== attachment.attachment_id), attachment]);
+        setStagedAttachments(items => [...items.filter(item => item.attachment_id !== attachment.attachment_id), attachment]);
+        if (isNativePreview(attachment)) setPreviewAtt(attachment);
+      }
+      dispatchOwnerMsg(uploadKey, {type:"add-uploaded", attachment});
+      return attachment;
+    } catch (error) {
+      flash(errorMessage(error, tr("composer.uploadFailed")));
+    } finally {
+      uploadTicketsRef.current.delete(ticketId);
+      publishUploads();
+    }
+  }, [currentId, dispatchOwnerMsg, flash, mode, ensureChat]);
 
   const removeStagedAttachment = useCallback(async (attachment) => {
     if (!attachment || !currentId) return;
@@ -2620,16 +2702,21 @@ function App() {
   }, [currentId, mode, uploadFile]);
 
   /* drag-drop */
+  const onDragEnter = useCallback((e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!currentId && mode !== "chat") return;
+    dropCounter.current++;
+    setDropActive(true);
+  }, [currentId, mode]);
   const onDragOver = useCallback((e) => {
     e.preventDefault(); e.stopPropagation();
     if (!currentId && mode !== "chat") return;
     e.dataTransfer.dropEffect = "copy";
-    dropCounter.current++;
-    if (dropCounter.current === 1) setDropActive(true);
   }, [currentId, mode]);
   const onDragLeave = useCallback((e) => {
     e.preventDefault(); e.stopPropagation();
     dropCounter.current--;
+    if (!e.currentTarget.contains(e.relatedTarget)) dropCounter.current = 0;
     if (dropCounter.current <= 0) { dropCounter.current = 0; setDropActive(false); }
   }, []);
   const onDrop = useCallback((e) => {
@@ -2639,6 +2726,13 @@ function App() {
     const files = Array.from(e.dataTransfer.files||[]);
     for (const f of files) uploadFile(f, "drag_drop");
   }, [currentId, mode, uploadFile]);
+
+  useEffect(() => {
+    const reset = () => { dropCounter.current = 0; setDropActive(false); };
+    window.addEventListener("dragend", reset);
+    window.addEventListener("blur", reset);
+    return () => { window.removeEventListener("dragend", reset); window.removeEventListener("blur", reset); };
+  }, []);
 
   /* ── Abort ─────────────────────────────────────────────────────── */
   const abortChat = useCallback(async () => {
@@ -2668,9 +2762,11 @@ function App() {
   /* ── Streaming send ────────────────────────────────────────────── */
   const send = async (text, skillName) => {
     if (!text || !text.trim()) return;
+    if (hasPendingUploads(currentKeyRef.current)) { flash(tr("composer.uploadPending")); return; }
     const runMode = mode;
     const body = text.trim();
     const viewAtSubmit = currentKeyRef.current;
+    const submittedRevision = composerRevisionRef.current;
     let runOwnerId = currentId;
     if (!runOwnerId && runMode === "chat") {
       if (creatingChatRef.current) return;
@@ -2687,6 +2783,7 @@ function App() {
     }
     if (!runOwnerId) { flash("Choose a workspace first."); return; }
     const runKey = ownerKey(runMode, runOwnerId);
+    if (hasPendingUploads(runKey) || hasPendingUploads(viewAtSubmit)) { flash(tr("composer.uploadPending")); return; }
     // React state is updated asynchronously. Keep a synchronous owner gate as
     // well, otherwise two rapid clicks can both pass the runsByOwner check and
     // append duplicate optimistic messages before RunRegistry rejects one.
@@ -2698,7 +2795,7 @@ function App() {
     // Clear the draft the user submitted, not whatever is in the box now: a
     // chat created during the await may have let them open another context and
     // start a different draft.
-    if (currentKeyRef.current === viewAtSubmit || currentKeyRef.current === runKey) {
+    if ((currentKeyRef.current === viewAtSubmit || currentKeyRef.current === runKey) && composerRevisionRef.current === submittedRevision) {
       setComposerValue("");
       setStagedAttachments([]);
     }
@@ -2822,7 +2919,7 @@ function App() {
             status:"approval",
             mode:runMode,
             ownerId:runOwnerId,
-            pendingApproval:{approval_id: ev.approval_id, tool_name: ev.tool_name, arguments: ev.arguments, risk_hint: ev.risk_hint || ""},
+            pendingApproval:{approval_id: ev.approval_id, tool_name: ev.tool_name, arguments: ev.arguments, risk_hint: ev.risk_hint || "", receivedAt:Date.now()},
           });
         } else if (ev.type === "ask_user") {
           setOwnerRun(runKey, {
@@ -2931,7 +3028,8 @@ function App() {
   };
 
   const empty = messages.length===0 && !loading && !pendingCommand;
-  const uploadPercent = uploading && uploading.key === currentKey ? uploading.percent : 0;
+  const visibleUploads = uploads.filter(upload => upload.key === (currentKey || "chat:new"));
+  const uploadPercent = visibleUploads.length ? visibleUploads.reduce((sum, upload) => sum + upload.percent, 0) / visibleUploads.length : 0;
   return (
     <>
       <aside className="sidebar">
@@ -2994,21 +3092,27 @@ function App() {
             setCtxMenu(null);
             setRenameTarget({item:source.find(x=>contextId(x,ctxMenu.mode)===ctxMenu.ownerId)||null, mode:ctxMenu.mode});
           }}>Rename</button>
-          <button className="ctx-item danger" role="menuitem" onClick={()=>deleteContext(ctxMenu.ownerId,ctxMenu.mode)}>Delete</button>
+          <button className="ctx-item danger" role="menuitem" onClick={()=>{
+            const source = ctxMenu.mode === "chat" ? chats : sessions;
+            const item = source.find(x=>contextId(x,ctxMenu.mode)===ctxMenu.ownerId);
+            setDeleteTarget({ownerId:ctxMenu.ownerId, mode:ctxMenu.mode, title:item?.title || ""});
+            setCtxMenu(null);
+          }}>{tr("common.delete")}</button>
         </div>
       )}
       {renameTarget && renameTarget.item && <RenameDialog item={renameTarget.item} mode={renameTarget.mode}
         onRename={(id,name)=>renameContext(id,name,renameTarget.mode)} onClose={()=>setRenameTarget(null)}/>}
-      {showNewChat && <NewChatDialog onCreate={createChat} onClose={()=>setShowNewChat(false)}/>}
+      {deleteTarget && <DeleteContextDialog target={deleteTarget} onDelete={deleteContext} onClose={()=>setDeleteTarget(null)}/>}
+      {showNewChat && <NewChatDialog onCreate={createChat} onClose={()=>{contextSwitchSeqRef.current += 1; setShowNewChat(false);}}/>}
       {showSettings && (
         <SettingsDialog onClose={()=>setShowSettings(false)} theme={theme} setTheme={setTheme} initialTab={settingsTab} onLocaleChange={changeLocale}
           accent={accent} setAccent={setAccent} flash={flash} notice={showNotice}/>
       )}
       {showWorkspace && <WorkspaceDialog
-        onClose={()=>{setShowWorkspace(false); }}
+        onClose={()=>{contextSwitchSeqRef.current += 1; setShowWorkspace(false); }}
         createSession={createSession}/>}
 
-      <main className="main" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPaste={onPaste}>
+      <main className="main" onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onPaste={onPaste}>
         <header className="topbar">
           <nav className="topbar-mode-switch" role="tablist" aria-label="Conversation mode">
             <button role="tab" aria-selected={mode==="chat"} className={mode==="chat"?"active":""}
@@ -3020,7 +3124,7 @@ function App() {
         <div className="workspace-stage" ref={convRef}>
           <div className="conversation">
             <div className={"drop-zone"+(dropActive?" active":"")}>{tr("dropzone.files")}</div>
-            {!currentId && empty ? (mode === "chat" ? null : <Hero onStart={startContext}/>) : empty ? null : (
+            {!currentId && empty ? (mode === "chat" ? <ChatHero/> : <Hero onStart={startContext}/>) : empty ? null : (
               <>
                 {renderedMessages.map((m,i,grouped) => {
                   const isLast = i===grouped.length-1;
@@ -3052,7 +3156,7 @@ function App() {
               </div>
               <ApprovalDetails tool_name={pendingApproval.tool_name}
                 arguments={pendingApproval.arguments} riskHint={pendingApproval.risk_hint}
-                ownerType={mode} ownerId={currentId} />
+                ownerType={mode} ownerId={currentId} attachments={attachments} />
             </div>
             {rejecting ? (
               <div className="ab-reject-form">
@@ -3077,6 +3181,9 @@ function App() {
           {pendingAsk && (
           <div className="ask-banner" role="dialog" aria-label="Question from the agent">
             <div className="ab-text">
+              <div className="ab-head">
+                <span className="ab-tool">❓ {tr("interaction.needsInput")}</span>
+              </div>
               <div className="ask-question">{pendingAsk.question}</div>
             </div>
             <div className="ask-actions">
@@ -3121,6 +3228,7 @@ function App() {
             <textarea ref={taRef} defaultValue=""
                       aria-label={mode === "chat" ? tr("composer.ariaChat") : tr("composer.ariaSession")}
                       onChange={e => {
+                        composerRevisionRef.current += 1;
                         setHasText(e.target.value.trim().length > 0);
                         const inputType = e.nativeEvent?.inputType || "";
                         scheduleComposerResize(e.currentTarget, {allowShrink:inputType.startsWith("delete")});
@@ -3171,7 +3279,7 @@ function App() {
                   disabled={!modelCatalog||loading||streaming||!!pendingApproval||!!pendingAsk||!!pendingCommand}/>
                 <button className={"send-btn"+(loading||streaming||pendingApproval||pendingAsk?" running":"")}
                     onClick={loading||streaming||pendingApproval||pendingAsk ? abortChat : submitInput}
-                    disabled={!!pendingCommand || ((loading||streaming||!!pendingApproval||!!pendingAsk) ? false : (!hasText||!modelReady))}
+                    disabled={!!pendingCommand || ((loading||streaming||!!pendingApproval||!!pendingAsk) ? false : (!hasText||!modelReady||visibleUploads.length>0))}
                     title={loading||streaming?tr("composer.abort"):(pendingApproval||pendingAsk)?tr("composer.abortPending"):tr("composer.send")}>
                   {loading||streaming||pendingApproval||pendingAsk ? <Icon name="stop" size={16}/> : <Icon name="send" size={18}/>}
                 </button>

@@ -9,6 +9,7 @@ SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期�
 - Memory：跨 Session 的长期记忆，支持 `/memory add/list/delete`。
 - Compaction：Session/Chat 按完整 turn 和实际 token 预算自动压缩，也可使用 `/compact` 手动压缩；完整历史仍保留在本地。
 - Scheduler：支持 cron 周期任务和 ISO-8601 一次性任务，任务结果写回所属 Session 或 Chat。
+- GUI 周任务使用 `mon`–`sun` 名称，工作日为 `mon-fri`。高级 cron 与旧数字表达式沿用 APScheduler 语义（周一=0），实际下次时间由后端计算；已有任务不会自动平移星期。
 - Skills：扫描 `skills/`，支持显式 `/skill <name> <task>` 和模型自主选择；`shuiyuan-deepsearch` 提供水源社区多来源只读调研流程。
 - Workflows：在普通 Agent loop 之外提供有预算、阶段、并发和 abort 边界的长任务；当前 `shuiyuan_deepsearch` 通过通用 `run_workflow` 工具暴露。
 - Gateway/Web：提供 Session、Chat、附件、审批、任务和 Skill 管理接口及网页界面。
@@ -138,6 +139,23 @@ python -m pip install --break-system-packages -r requirements-dev.txt
 python scripts/test-backend.py -q
 python -m compileall -q agent app/runtime app/webgui app/webserver gateway tests
 ```
+
+GUI 行为回归使用临时浏览器 profile 和模拟接口，不连接真实账号：
+
+```bash
+npm run test:webgui
+npm run test:webgui:flows
+```
+
+浏览器测试默认使用本机 Chrome（可通过 `SJTUCLAW_TEST_BROWSER` 指定路径），其余环境使用 Playwright 的 Chromium。
+
+旧版 GUI 创建的 glob 规则和数字星期任务缺少来源标记，可运行只读检查：
+
+```bash
+python scripts/audit_legacy_settings.py
+```
+
+输出仅包含待核对项的位置，不输出命令正文、任务提示词或凭据，也不修改配置。含 glob 字符的规则不一定有误：确认原意后在现有 permissions 配置中重建精确规则；确认日期有误的旧任务通过创建正确任务、取消旧任务修正，历史保留。
 
 修改 Web UI 后重新构建：
 

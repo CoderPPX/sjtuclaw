@@ -33,7 +33,7 @@ _SESSION_EXPIRED_HINT = (
 )
 
 #: Semester (xqm) codes: first=3, second=12, summer=16.
-SEMESTER_CODES = {"1": 3, "2": 12, "summer": 16}
+SEMESTER_CODES = {"fall": 3, "spring": 12, "summer": 16}
 
 _HIDDEN_INPUT_RE = re.compile(r"<input\b[^>]*>", re.IGNORECASE)
 _NAME_RE = re.compile(r"name\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
@@ -109,15 +109,8 @@ class JwxtClient:
                 headers={"Referer": f"{self._base_url}/"},
             )
             self._checkSession(response)
-            try:
-                payload = response.json()
-            except json.JSONDecodeError:
-                raise JwxtError(
-                    "invalid_json",
-                    "教务课表接口返回非 JSON",
-                    status_code=response.status_code,
-                )
-            return list(payload.get("kbList") or [])
+            payload = self._jsonObject(response)
+            return self._recordList(payload, "kbList")
 
     def getGrades(self, xnm: int, xqm: int) -> list[dict[str, Any]]:
         """Two-step jqGrid query: fetch hidden fields, then POST the query."""
@@ -126,42 +119,118 @@ class JwxtClient:
             # (they carry session-bound user context and must be re-fetched
             # on every call - never cached).
             step1_path = "/cjcx/cjcx_cxDgXscj.html"
-            step1 = self._client.get(
-                step1_path, params={"gnmkdm": "N305005"},
-                headers={"Referer": f"{self._base_url}/"},
-            )
+            try:
+                step1 = self._client.get(
+                    step1_path, params={"gnmkdm": "N305005"},
+                    headers={"Referer": f"{self._base_url}/"},
+                )
+            except httpx.TimeoutException as error:
+                raise JwxtError("timeout", "教务系统请求超时") from error
+            except httpx.HTTPError as error:
+                raise JwxtError("http_error", "教务系统请求失败") from error
             self._checkSession(step1)
             hidden = extractHiddenFields(step1.text)
 
-            # Step 2: POST the jqGrid query with hidden fields + paging.
-            params: dict[str, Any] = {
-                **hidden,
-                "xnm": str(xnm), "xqm": str(xqm),
-                "page": 1, "rows": 500, "sidx": "xnm", "sord": "desc",
-                "_search": False, "nd": int(time.time() * 1000),
-                "zd_fzdm": "N305005-xs", "kcbjdm": "",
-            }
-            response = self._postForm(
-                "/cjcx/cjcx_cxXsgrcj.html",
-                params={"doType": "query", "gnmkdm": "N305005"},
-                data=params,
-                headers={
-                    "X-Requested-With": "XMLHttpRequest",
-                    "Referer": f"{self._base_url}{step1_path}?gnmkdm=N305005",
-                },
-            )
-            self._checkSession(response)
-            try:
-                payload = response.json()
-            except json.JSONDecodeError:
-                raise JwxtError(
-                    "invalid_json",
-                    "教务成绩接口返回非 JSON",
-                    status_code=response.status_code,
+            # ZF's grid uses queryModel.* form fields, not jqGrid's page/rows.
+            # Keep identity fields local to this request; never include them in
+            # tool results or error messages.
+            records: list[dict[str, Any]] = []
+            seen_pages: set[str] = set()
+            seen_keys: set[str] = set()
+            expected_total: int | None = None
+            for page in range(1, 101):
+                params: dict[str, Any] = {
+                    **hidden,
+                    "xnm": str(xnm), "xqm": str(xqm),
+                    "queryModel.currentPage": page,
+                    "queryModel.showCount": 100,
+                    "queryModel.sortName": "xnm",
+                    "queryModel.sortOrder": "desc",
+                    "_search": False, "nd": int(time.time() * 1000),
+                    "zd_fzdm": "N305005-xs", "kcbjdm": "",
+                }
+                response = self._postForm(
+                    "/cjcx/cjcx_cxXsgrcj.html",
+                    params={"doType": "query", "gnmkdm": "N305005"},
+                    data=params,
+                    headers={
+                        "X-Requested-With": "XMLHttpRequest",
+                        "Referer": f"{self._base_url}{step1_path}?gnmkdm=N305005",
+                    },
                 )
-            return list(payload.get("items") or [])
+                self._checkSession(response)
+                payload = self._jsonObject(response)
+                batch = self._recordList(payload, "items")
+                total = self._gradeTotal(payload)
+                if total is not None:
+                    if expected_total is not None and total != expected_total:
+                        raise JwxtError("incomplete_grades", "成绩总数在分页期间发生变化,请重新查询")
+                    expected_total = total
+                if not batch:
+                    if expected_total is not None and len(records) != expected_total:
+                        raise JwxtError("incomplete_grades", "成绩分页提前结束,未能取得全部记录")
+                    return records
+                # Ignore per-page framework fields when detecting an ignored
+                # page parameter. Do not deduplicate course codes: retakes
+                # and multiple teaching classes are distinct grade records.
+                ignored = {"row_id", "queryModel", "userModel", "pageTotal",
+                           "pageable", "rangeable", "listnav", "localeKey", "totalResult"}
+                fingerprint = json.dumps(
+                    [{k: v for k, v in row.items() if k not in ignored} for row in batch],
+                    sort_keys=True, ensure_ascii=False,
+                )
+                if fingerprint in seen_pages:
+                    raise JwxtError("incomplete_grades", "成绩接口重复返回同一页,无法确认完整性")
+                seen_pages.add(fingerprint)
+                for row in batch:
+                    key = row.get("key")
+                    if isinstance(key, str) and key:
+                        if key in seen_keys:
+                            raise JwxtError("incomplete_grades", "成绩分页出现重复记录,无法确认完整性")
+                        seen_keys.add(key)
+                records.extend(batch)
+                if expected_total is not None:
+                    if len(records) > expected_total:
+                        raise JwxtError("incomplete_grades", "成绩返回条数与总数不一致")
+                    if len(records) == expected_total:
+                        return records
+            raise JwxtError("incomplete_grades", "成绩分页超过安全上限,未能确认全部记录")
 
     # ── private helpers (assume self._lock is held) ─────────────────────
+
+    @staticmethod
+    def _jsonObject(response: httpx.Response) -> dict[str, Any]:
+        try:
+            payload = response.json()
+        except (ValueError, UnicodeError) as error:
+            raise JwxtError("invalid_json", "教务接口返回非 JSON") from error
+        if not isinstance(payload, dict):
+            raise JwxtError("invalid_response", "教务接口响应结构异常")
+        return payload
+
+    @staticmethod
+    def _recordList(payload: dict[str, Any], field: str) -> list[dict[str, Any]]:
+        records = payload.get(field)
+        if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
+            raise JwxtError("invalid_response", "教务接口缺少有效的记录列表")
+        return records
+
+    @staticmethod
+    def _gradeTotal(payload: dict[str, Any]) -> int | None:
+        query = payload.get("queryModel")
+        sources = [payload, query] if isinstance(query, dict) else [payload]
+        totals: list[int] = []
+        for source in sources:
+            for field in ("totalResult", "records"):
+                value = source.get(field)
+                if value is None or value == "":
+                    continue
+                if isinstance(value, bool) or not str(value).isdigit():
+                    raise JwxtError("invalid_response", "成绩分页总数格式异常")
+                totals.append(int(value))
+        if len(set(totals)) > 1:
+            raise JwxtError("invalid_response", "成绩分页总数不一致")
+        return totals[0] if totals else None
 
     def _postForm(
         self,
@@ -177,9 +246,9 @@ class JwxtClient:
                 headers={"Content-Type": "application/x-www-form-urlencoded", **(headers or {})},
             )
         except httpx.TimeoutException as e:
-            raise JwxtError("timeout", f"教务系统请求超时: {e}") from e
+            raise JwxtError("timeout", "教务系统请求超时") from e
         except httpx.HTTPError as e:
-            raise JwxtError("http_error", f"教务系统请求失败: {e}") from e
+            raise JwxtError("http_error", "教务系统请求失败") from e
 
     def _checkSession(self, response: httpx.Response) -> None:
         """Raise session_expired when the SSO bounce landing page shows up."""

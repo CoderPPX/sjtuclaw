@@ -29,7 +29,10 @@ class SchedulerHistoryTest(unittest.IsolatedAsyncioTestCase):
     def manager(self, runner):
         return SchedulerManager(runner,_Owners(),tasks_dir=self.root)
     def task(self):
-        return SchedulerTask(session_id='s1',name='test',prompt='request',cron_expression='*/5 * * * *')
+        task = SchedulerTask(session_id='s1',name='test',prompt='request',cron_expression='*/5 * * * *')
+        from agent.scheduler.SchedulerStore import SchedulerStore
+        SchedulerStore(self.root).save(task)
+        return task
     async def waitRuns(self, manager, task):
         for _ in range(100):
             rows=manager.listRuns(task.taskId)

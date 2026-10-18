@@ -4,7 +4,7 @@ Covers:
   - timetable: POST /kbcx/xskbcx_cxXsKb.html, form body xnm/xqm, Referer, kbList parse
   - grades two-step: hidden-field harvest (both attribute orders) -> jqGrid POST
   - session expiry: "jAccount" marker in any response -> session_expired
-  - SEMESTER_CODES mapping (1->3, 2->12, summer->16)
+  - SEMESTER_CODES mapping (fall->3, spring->12, summer->16)
 
 Runs with: python -m unittest tests.test_jwxt -v
 """
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from urllib.parse import parse_qs
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -56,6 +57,7 @@ def _transport(requests: list[httpx.Request]) -> httpx.MockTransport:
             return httpx.Response(200, text=_GRADES_PAGE)
         if request.url.path == "/cjcx/cjcx_cxXsgrcj.html":
             return httpx.Response(200, json={
+                "totalResult": 1,
                 "items": [{"xnm": "2025", "xqmmc": "第一学期", "kch": "MATH1201",
                            "kcmc": "高等数学I", "cj": "95", "jd": "4.3",
                            "xf": 6, "kcbj": "必修", "khfsmc": "考试"}]
@@ -69,7 +71,7 @@ def _transport(requests: list[httpx.Request]) -> httpx.MockTransport:
 
 class JwxtClientTests(unittest.TestCase):
     def test_semester_codes(self) -> None:
-        self.assertEqual(SEMESTER_CODES, {"1": 3, "2": 12, "summer": 16})
+        self.assertEqual(SEMESTER_CODES, {"fall": 3, "spring": 12, "summer": 16})
 
     def test_missing_cookies_raises(self) -> None:
         with self.assertRaises(JwxtError) as ctx:
@@ -115,7 +117,8 @@ class JwxtClientTests(unittest.TestCase):
         self.assertIn("xsh=011", body)
         self.assertIn("xnm=2025", body)
         self.assertIn("xqm=3", body)
-        self.assertIn("rows=500", body)
+        self.assertIn("queryModel.currentPage=1", body)
+        self.assertIn("queryModel.showCount=100", body)
         self.assertIn("zd_fzdm=N305005-xs", body)
         self.assertEqual(rows[0]["cj"], "95")
         client.close()
@@ -142,6 +145,107 @@ class JwxtClientTests(unittest.TestCase):
             client.getGrades(2025, 3)
         self.assertEqual(ctx.exception.code, "session_expired")
         client.close()
+
+
+class JwxtPaginationTests(unittest.TestCase):
+    def _client(self, pages: list[dict], requests: list[dict[str, list[str]]]) -> JwxtClient:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(200, text=_GRADES_PAGE)
+            form = parse_qs(request.read().decode())
+            requests.append(form)
+            page = int(form["queryModel.currentPage"][0])
+            return httpx.Response(200, json=pages[min(page - 1, len(pages) - 1)])
+        return JwxtClient({"JSESSIONID": "synthetic"}, transport=httpx.MockTransport(handler))
+
+    def test_reads_all_pages_even_when_server_caps_page_size(self) -> None:
+        requests: list[dict[str, list[str]]] = []
+        rows = [{"kch": f"DEMO{i}"} for i in range(13)]
+        client = self._client([
+            {"items": rows[:10], "queryModel": {"totalResult": "13"}},
+            {"items": rows[10:], "queryModel": {"totalResult": "13"}},
+        ], requests)
+        self.addCleanup(client.close)
+        self.assertEqual(client.getGrades(2025, 3), rows)
+        self.assertEqual([r["queryModel.currentPage"] for r in requests], [["1"], ["2"]])
+        self.assertTrue(all(r["xsh"] == ["011"] for r in requests))
+
+    def test_no_total_requires_empty_page_confirmation(self) -> None:
+        requests: list[dict[str, list[str]]] = []
+        # Repeated course codes must not be collapsed; per-row totals are noise.
+        rows = [{"kch": "DEMO", "cj": "60", "totalResult": "999"},
+                {"kch": "DEMO", "cj": "90", "totalResult": "999"}]
+        client = self._client([{"items": rows}, {"items": []}], requests)
+        self.addCleanup(client.close)
+        self.assertEqual(client.getGrades(2025, 3), rows)
+        self.assertEqual(len(requests), 2)
+
+    def test_pagination_failures_never_return_partial_records(self) -> None:
+        cases = [
+            [{"items": [{"kch": "DEMO"}], "totalResult": 2}, {"items": [], "totalResult": 2}],
+            [{"items": [{"kch": "DEMO"}]}],
+            [{"items": [{"kch": "DEMO"}], "totalResult": 2},
+             {"items": [{"kch": "OTHER"}], "totalResult": 3}],
+            [{"items": [{"kch": "DEMO"}], "totalResult": 0}],
+            [{"items": [{"key": "synthetic-key", "cj": "60"}], "totalResult": 2},
+             {"items": [{"key": "synthetic-key", "cj": "90"}], "totalResult": 2}],
+        ]
+        for pages in cases:
+            with self.subTest(pages=pages):
+                client = self._client(pages, [])
+                self.addCleanup(client.close)
+                with self.assertRaises(JwxtError) as error:
+                    client.getGrades(2025, 3)
+                self.assertEqual(error.exception.code, "incomplete_grades")
+
+    def test_changed_row_numbers_do_not_hide_repeated_pages(self) -> None:
+        client = self._client([
+            {"items": [{"row_id": 1, "kch": "DEMO"}]},
+            {"items": [{"row_id": 11, "kch": "DEMO"}]},
+        ], [])
+        self.addCleanup(client.close)
+        with self.assertRaisesRegex(JwxtError, "同一页"):
+            client.getGrades(2025, 3)
+
+    def test_invalid_shapes_are_errors_not_empty_results(self) -> None:
+        for payload in ({}, {"items": None}, {"items": {}}, {"items": [1]},
+                        {"items": [], "totalResult": "invalid"},
+                        {"items": [], "totalResult": 0, "queryModel": {"totalResult": 1}}):
+            with self.subTest(payload=payload):
+                client = self._client([payload], [])
+                self.addCleanup(client.close)
+                with self.assertRaises(JwxtError):
+                    client.getGrades(2025, 3)
+        client = JwxtClient({"JSESSIONID": "synthetic"}, transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"unexpected": []})))
+        self.addCleanup(client.close)
+        with self.assertRaises(JwxtError):
+            client.getTimetable(2025, 3)
+
+    def test_second_page_session_expiry_is_not_partial_success(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(200, text=_GRADES_PAGE)
+            page = parse_qs(request.read().decode())["queryModel.currentPage"][0]
+            if page == "1":
+                return httpx.Response(200, json={"items": [{"kch": "DEMO"}], "totalResult": 2})
+            return httpx.Response(200, text="jAccount")
+        client = JwxtClient({"JSESSIONID": "synthetic"}, transport=httpx.MockTransport(handler))
+        self.addCleanup(client.close)
+        with self.assertRaises(JwxtError) as error:
+            client.getGrades(2025, 3)
+        self.assertEqual(error.exception.code, "session_expired")
+
+    def test_transport_error_does_not_echo_private_request_details(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("synthetic-secret-student", request=request)
+        client = JwxtClient({"JSESSIONID": "synthetic"}, transport=httpx.MockTransport(handler))
+        self.addCleanup(client.close)
+        for method in (client.getGrades, client.getTimetable):
+            with self.assertRaises(JwxtError) as error:
+                method(2025, 3)
+            self.assertEqual(error.exception.code, "timeout")
+            self.assertNotIn("synthetic-secret-student", str(error.exception))
 
 
 class ProbeJwxtSessionTests(unittest.TestCase):

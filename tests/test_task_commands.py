@@ -74,15 +74,14 @@ class TaskCommandTest(unittest.TestCase):
         o = self._dispatch('/task add daily --cron "*/5 * * * *" run the report')
         self.assertEqual(o.kind, "result")
         line = o.result["lines"][0]
-        name, schedule = line.split("  ", 1)
-        tid = next(iter(self.sm.tasks))
+        name, tid, schedule = line.split("  ", 2)
         self.assertEqual(name, "daily")
         self.assertEqual(schedule, "*/5 * * * *")
 
         o = self._dispatch("/task list")
         self.assertEqual(o.result["title"], "Tasks (1)")
         self.assertIn("daily", o.result["lines"][0])
-        self.assertNotIn(tid, o.result["lines"][0])
+        self.assertIn(tid, o.result["lines"][0])
 
         # delete by name (default)
         o = self._dispatch(f"/task delete {name}")
@@ -97,7 +96,7 @@ class TaskCommandTest(unittest.TestCase):
 
     def test_delete_by_id_flag(self):
         self._dispatch('/task add daily --cron "0 9 * * * *" run')
-        tid = next(iter(self.sm.tasks))
+        tid = self._dispatch("/task list").result["lines"][0].split("  ")[1]
         o = self._dispatch(f"/task delete --id {tid}")
         self.assertEqual(o.result["title"], "Task deleted")
 
@@ -107,8 +106,11 @@ class TaskCommandTest(unittest.TestCase):
         o = self._dispatch("/task delete dup")
         self.assertEqual(o.kind, "error")
         self.assertIn("Multiple", o.message)
-        tid = next(iter(self.sm.tasks))
+        line = next(line for line in self._dispatch("/task list").result["lines"] if "0 10 * * *" in line)
+        tid = line.split("  ")[1]
+        self.assertIn(f"{tid}  0 10 * * *  two", o.message)
         self.assertEqual(self._dispatch(f"/task delete --id {tid}").kind, "result")
+        self.assertEqual(self.sm.getTask(tid).status, "canceled")
 
     def test_list_is_owner_scoped(self):
         self._dispatch('/task add a --cron "0 9 * * *" run', session_id="s1")

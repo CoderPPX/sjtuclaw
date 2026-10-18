@@ -28,7 +28,7 @@ def buildAsyncIcourseToolset() -> FunctionToolset:
     """Read-only 中国大学MOOC tools (my courses / quiz deadlines)."""
     toolset = FunctionToolset(id="icourse-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def icourse_list_courses(
         ctx: RunContext[PydanticRunDeps],
         course_type: int = 1,
@@ -43,7 +43,7 @@ def buildAsyncIcourseToolset() -> FunctionToolset:
         except (IcourseError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def icourse_get_quiz_deadlines(
         ctx: RunContext[PydanticRunDeps],
         course_id: int,
@@ -63,7 +63,7 @@ def buildAsyncIcourseToolset() -> FunctionToolset:
         except (IcourseError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def icourse_aggregate_deadlines(
         ctx: RunContext[PydanticRunDeps],
         course_types: str = "[1,2]",

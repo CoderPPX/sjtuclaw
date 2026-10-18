@@ -106,6 +106,10 @@ class SchedulerManager:
         self, task: SchedulerTask, slot: str | None = None
     ) -> None:
         """Dispatch a scheduled task without creating a per-trigger event loop."""
+        latest = self._store.load(task.taskId)
+        if latest is None or latest.status in {"canceled", "disabled"} or (slot is not None and not latest.enabled):
+            return
+        task.__dict__.update(latest.__dict__)
         if slot is not None and not self._store.claimFire(task.taskId, slot):
             # Another process on this data directory already owns this fire.
             # Every process restores every task into its own scheduler, so
@@ -124,8 +128,11 @@ class SchedulerManager:
             loop = self._event_loop
             if loop is None or loop.is_closed() or not loop.is_running():
                 self._pending_pydantic[task_id] = task
+                def queue(current: SchedulerTask) -> None:
+                    if current.status not in {"canceled", "disabled"}:
+                        current.status = "queued"
+                self._store.mutate(task_id, queue)
                 task.status = "queued"
-                self._store.save(task)
                 logger.info("Queued scheduler task %s until the runtime loop is bound", task_id[:8])
                 return
         self._submitPydantic(task, loop=loop)
@@ -157,8 +164,8 @@ class SchedulerManager:
             with self._loop_lock:
                 self._submitted_pydantic.discard(task_id)
                 self._pending_pydantic[task_id] = task
-            task.status = "queued"
-            self._store.save(task)
+            self._store.mutate(task_id, lambda current: setattr(current, "status", "queued")
+                if current.status not in {"canceled", "disabled"} else None)
 
     def _pydanticTriggerDone(
         self,
@@ -177,7 +184,8 @@ class SchedulerManager:
         """Run a Pydantic task on the already-bound backend event loop."""
         started = datetime.now(timezone.utc)
         reply, error = "", ""
-        await asyncio.to_thread(self._markRunning, task)
+        if not await asyncio.to_thread(self._markRunning, task):
+            return
         try:
             if task.ownerType == "chat":
                 if self._chat_manager is None:
@@ -218,9 +226,16 @@ class SchedulerManager:
                 error,
             )
 
-    def _markRunning(self, task: SchedulerTask) -> None:
-        task.status = "running"
-        self._store.save(task)
+    def _markRunning(self, task: SchedulerTask) -> bool:
+        ready = False
+        def mark(current: SchedulerTask) -> None:
+            nonlocal ready
+            if current.status not in {"canceled", "disabled"}:
+                current.status = "running"
+                task.__dict__.update(current.__dict__)
+                ready = True
+        self._store.mutate(task.taskId, mark)
+        return ready
 
     def _finishTrigger(
         self,
@@ -229,24 +244,24 @@ class SchedulerManager:
         reply: str,
         error: str,
     ) -> None:
-        # One-shot tasks fire once and are then disabled. Preserve the terminal
-        # status because SchedulerTask.enabled resets it to ``disabled``.
-        if task.isOneShot:
-            terminal = task.status
-            task.enabled = False
-            task.status = terminal
-        # Do not resurrect a task deleted while its run was in flight.
-        if self._store.load(task.taskId) is not None:
-            self._store.save(task)
-        self._runs.append(task.taskId, {
+        outcome = task.status
+        record = {
             "run_id": str(uuid.uuid4()),
             "task_id": task.taskId,
             "started_at": started.isoformat(),
             "finished_at": datetime.now(timezone.utc).isoformat(),
-            "status": task.status,
+            "status": outcome,
             "reply": reply[:4000],
             "error": error,
-        })
+        }
+        def finish(current: SchedulerTask) -> None:
+            # Keep cancellation, disabling and edits made during this run.
+            if current.status not in {"canceled", "disabled"}:
+                if task.isOneShot and current.runAt == task.runAt:
+                    current.enabled = False
+                current.status = outcome
+            self._runs.append(task.taskId, record)
+        self._store.mutate(task.taskId, finish)
 
     def start(self) -> None:
         self._scheduler.start()
@@ -302,57 +317,44 @@ class SchedulerManager:
         cron_expression: str | None = None,
         enabled: bool | None = None,
     ) -> bool:
-        task = self._store.load(task_id)
-        if task is None:
-            return False
-
-        if name is not None:
-            task.name = name
-        if prompt is not None:
-            task.prompt = prompt
-        if cron_expression is not None:
-            task.cronExpression = cron_expression
-        if enabled is not None:
-            task.enabled = enabled
-
-        self._scheduler.updateTask(task)
-        self._store.save(task)
-        return True
+        def update(task: SchedulerTask) -> None:
+            if name is not None:
+                task.name = name
+            if prompt is not None:
+                task.prompt = prompt
+            if cron_expression is not None:
+                task.cronExpression = cron_expression
+            if enabled is not None:
+                task.enabled = enabled
+            # Validate/register before publishing the candidate.
+            self._scheduler.updateTask(task)
+        return self._store.mutate(task_id, update) is not None
 
     def deleteTask(self, task_id: str) -> bool:
-        task = self._store.load(task_id)
-        if task is None:
-            return False
-        self._scheduler.deleteTask(task_id)
         # Cancellation is a state transition, not deletion. Keep the task and
         # its run history visible so users can audit what was cancelled.
-        task.enabled = False
-        task.status = "canceled"
-        self._store.save(task)
-        return True
+        def cancel(task: SchedulerTask) -> None:
+            task.enabled = False
+            task.status = "canceled"
+            self._scheduler.deleteTask(task_id)
+        changed = self._store.mutate(task_id, cancel)
+        with self._loop_lock:
+            self._pending_pydantic.pop(task_id, None)
+        return changed is not None
 
     def enableTask(self, task_id: str) -> bool:
-        task = self._store.load(task_id)
-        if task is None:
-            return False
-        task.enabled = True
-        self._scheduler.enableTask(task_id)
-        self._store.save(task)
-        return True
+        return self.updateTask(task_id, enabled=True)
 
     def disableTask(self, task_id: str) -> bool:
-        task = self._store.load(task_id)
-        if task is None:
-            return False
-        task.enabled = False
-        self._scheduler.disableTask(task_id)
-        self._store.save(task)
-        return True
+        changed = self.updateTask(task_id, enabled=False)
+        with self._loop_lock:
+            self._pending_pydantic.pop(task_id, None)
+        return changed
 
     def triggerTask(self, task_id: str) -> bool:
         """Manually trigger a task immediately."""
         task = self._store.load(task_id)
-        if task is None:
+        if task is None or task.status in {"canceled", "disabled"}:
             return False
         self._scheduler.triggerTask(task_id)
         return True

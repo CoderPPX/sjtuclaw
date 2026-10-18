@@ -54,11 +54,12 @@ def buildPydanticMcpToolsets(
             name: str,
             arguments: dict[str, Any],
             _safety=server.safety,
+            _prefix=f"mcp__{server.id}",
         ):
             policy = getattr(ctx.deps, "permission_policy", None)
             if policy is not None:
                 decision = policy.decide(
-                    name,
+                    f"{_prefix}_{name}",
                     arguments,
                     _safety,
                     mode=ctx.deps.owner.approval_mode,

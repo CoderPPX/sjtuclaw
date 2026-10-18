@@ -64,10 +64,10 @@ def _workspace_path(ctx: RunContext[PydanticRunDeps], path: str):
         raise ToolFailed(str(error)) from error
 
 
-def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
+def buildAsyncCanvasToolset() -> FunctionToolset:
     toolset = FunctionToolset(id="canvas-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_list_courses(ctx: RunContext[PydanticRunDeps]) -> str:
         """List the user's active Canvas courses."""
         try:
@@ -75,7 +75,7 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
         except CanvasError as error:
             raise ToolFailed(error.message) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_list_assignments(ctx: RunContext[PydanticRunDeps], course_id: int) -> str:
         """List assignments for a Canvas course."""
         try:
@@ -83,7 +83,7 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
         except (CanvasError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_get_assignment_detail(
         ctx: RunContext[PydanticRunDeps], course_id: int, assignment_id: int
     ) -> str:
@@ -95,7 +95,7 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
         except (CanvasError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_extract_assignment_links(
         ctx: RunContext[PydanticRunDeps],
         course_id: int,
@@ -174,7 +174,7 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
             "llm_error": llm_error, "links": links,
         })
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_list_announcements(
         ctx: RunContext[PydanticRunDeps], course_id: int, limit: int = 20
     ) -> str:
@@ -186,7 +186,7 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
         except (CanvasError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_list_quizzes(ctx: RunContext[PydanticRunDeps], course_id: int) -> str:
         """List quizzes for a Canvas course."""
         try:
@@ -194,7 +194,7 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
         except (CanvasError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_get_todo(ctx: RunContext[PydanticRunDeps]) -> str:
         """List the user's Canvas to-do items."""
         try:
@@ -202,7 +202,7 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
         except CanvasError as error:
             raise ToolFailed(error.message) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_list_files(
         ctx: RunContext[PydanticRunDeps], course_id: int, folder_id: int | None = None
     ) -> str:
@@ -214,7 +214,7 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
         except (CanvasError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def canvas_get_course_updates(ctx: RunContext[PydanticRunDeps], course_id: int) -> str:
         """Get recent announcements, assignments, and quizzes for a course."""
         try:
@@ -222,65 +222,64 @@ def buildAsyncCanvasToolset(*, include_writes: bool) -> FunctionToolset:
         except (CanvasError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    if include_writes:
-        @toolset.tool(sequential=True)
-        async def canvas_download_file(
-            ctx: RunContext[PydanticRunDeps], file_id: int, target_path: str
-        ) -> str:
-            """Download a Canvas file into the Session workspace."""
-            _authorize(ctx, "canvas_download_file", {"target_path": target_path}, "workspace_write")
-            destination = _workspace_path(ctx, target_path)
-            try:
-                saved = await asyncio.to_thread(_client(ctx).downloadFile, int(file_id), str(destination))
-            except (CanvasError, TypeError, ValueError) as error:
-                raise ToolFailed(str(getattr(error, "message", error))) from error
-            return _json({"file_id": int(file_id), "saved_to": saved})
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
+    async def canvas_download_file(
+        ctx: RunContext[PydanticRunDeps], file_id: int, target_path: str
+    ) -> str:
+        """Download a Canvas file into the Session workspace."""
+        _authorize(ctx, "canvas_download_file", {"target_path": target_path}, "workspace_write")
+        destination = _workspace_path(ctx, target_path)
+        try:
+            saved = await asyncio.to_thread(_client(ctx).downloadFile, int(file_id), str(destination))
+        except (CanvasError, TypeError, ValueError) as error:
+            raise ToolFailed(str(getattr(error, "message", error))) from error
+        return _json({"file_id": int(file_id), "saved_to": saved})
 
-        @toolset.tool(sequential=True)
-        async def canvas_upload_submission_file(
-            ctx: RunContext[PydanticRunDeps],
-            course_id: int,
-            assignment_id: int,
-            file_path: str,
-            upload_name: str | None = None,
-        ) -> str:
-            """Upload a workspace file to a Canvas assignment."""
-            _authorize(ctx, "canvas_upload_submission_file", {"file_path": file_path}, "external_write", True)
-            source = _workspace_path(ctx, file_path)
-            try:
-                uploaded = await asyncio.to_thread(
-                    _client(ctx).uploadSubmissionFile,
-                    int(course_id), int(assignment_id), str(source),
-                    upload_name=upload_name.strip() if upload_name else None,
-                )
-            except (CanvasError, TypeError, ValueError) as error:
-                raise ToolFailed(str(getattr(error, "message", error))) from error
-            return _json({
-                "course_id": int(course_id), "assignment_id": int(assignment_id),
-                "source_path": file_path, "uploaded_file": uploaded,
-            })
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
+    async def canvas_upload_submission_file(
+        ctx: RunContext[PydanticRunDeps],
+        course_id: int,
+        assignment_id: int,
+        file_path: str,
+        upload_name: str | None = None,
+    ) -> str:
+        """Upload a workspace file to a Canvas assignment."""
+        _authorize(ctx, "canvas_upload_submission_file", {"file_path": file_path}, "external_write", True)
+        source = _workspace_path(ctx, file_path)
+        try:
+            uploaded = await asyncio.to_thread(
+                _client(ctx).uploadSubmissionFile,
+                int(course_id), int(assignment_id), str(source),
+                upload_name=upload_name.strip() if upload_name else None,
+            )
+        except (CanvasError, TypeError, ValueError) as error:
+            raise ToolFailed(str(getattr(error, "message", error))) from error
+        return _json({
+            "course_id": int(course_id), "assignment_id": int(assignment_id),
+            "source_path": file_path, "uploaded_file": uploaded,
+        })
 
-        @toolset.tool(sequential=True)
-        async def canvas_submit_assignment(
-            ctx: RunContext[PydanticRunDeps],
-            course_id: int,
-            assignment_id: int,
-            submission_type: str,
-            body: str | None = None,
-            url: str | None = None,
-            file_ids: list[int] | None = None,
-            comment: str | None = None,
-        ) -> str:
-            """Submit a Canvas assignment after explicit approval."""
-            _authorize(ctx, "canvas_submit_assignment", {"submission_type": submission_type}, "external_write", True)
-            try:
-                submitted = await asyncio.to_thread(
-                    _client(ctx).submitAssignment,
-                    int(course_id), int(assignment_id), submission_type,
-                    body=body, url=url, file_ids=file_ids, comment=comment,
-                )
-            except (CanvasError, TypeError, ValueError) as error:
-                raise ToolFailed(str(getattr(error, "message", error))) from error
-            return _json(submitted)
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
+    async def canvas_submit_assignment(
+        ctx: RunContext[PydanticRunDeps],
+        course_id: int,
+        assignment_id: int,
+        submission_type: str,
+        body: str | None = None,
+        url: str | None = None,
+        file_ids: list[int] | None = None,
+        comment: str | None = None,
+    ) -> str:
+        """Submit a Canvas assignment after explicit approval."""
+        _authorize(ctx, "canvas_submit_assignment", {"submission_type": submission_type}, "external_write", True)
+        try:
+            submitted = await asyncio.to_thread(
+                _client(ctx).submitAssignment,
+                int(course_id), int(assignment_id), submission_type,
+                body=body, url=url, file_ids=file_ids, comment=comment,
+            )
+        except (CanvasError, TypeError, ValueError) as error:
+            raise ToolFailed(str(getattr(error, "message", error))) from error
+        return _json(submitted)
 
     return toolset

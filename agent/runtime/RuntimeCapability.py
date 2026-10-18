@@ -11,6 +11,7 @@ from pydantic_ai import ToolFailed, ModelRetry
 from pydantic_ai.messages import ModelRequest, SystemPromptPart
 from agent.runtime.ToolResultPolicy import normalizeResult
 from agent.context.TokenEstimator import TokenEstimator
+from agent.providers.ModelConfig import DEFAULT_MAX_OUTPUT_TOKENS
 
 
 class RuntimeCapability(AbstractCapability):
@@ -43,7 +44,9 @@ class RuntimeCapability(AbstractCapability):
 
     async def after_tool_execute(self, ctx: Any, *, call: Any, tool_def: Any, args: Any, result: Any) -> Any:
         # Tool-search/reveal returns are native protocol objects, not business data.
-        if tool_def.kind in {"tool-search", "output"} or type(result).__module__.startswith("pydantic_ai") and not type(result).__name__ == "ToolReturn":
+        native_protocol = getattr(tool_def, "tool_kind", None) in {"tool-search", "capability-load"}
+        native_result = type(result).__module__.startswith("pydantic_ai") and type(result).__name__ != "ToolReturn"
+        if tool_def.kind == "output" or native_protocol or native_result:
             return result
         return normalizeResult(result)
 
@@ -51,7 +54,7 @@ class RuntimeCapability(AbstractCapability):
         self.capture(ctx.messages)
         config = self.config
         size = config.context_size if config else 1_000_000
-        reserve = config.max_tokens if config else 8192
+        reserve = config.max_tokens if config else DEFAULT_MAX_OUTPUT_TOKENS
         limit = size - reserve - min(2048, max(1, size // 100))
         if limit < 1:
             raise RuntimeError("Context size cannot accommodate the model output budget")

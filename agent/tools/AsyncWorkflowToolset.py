@@ -15,7 +15,7 @@ from agent.workflows.WorkflowRunner import WorkflowRunner
 def buildAsyncWorkflowToolset() -> FunctionToolset:
     toolset = FunctionToolset(id="workflows-async")
 
-    @toolset.tool(sequential=True)
+    @toolset.tool(sequential=True, metadata={'modes': ['chat', 'session']})
     async def run_workflow(
         ctx: RunContext[PydanticRunDeps],
         workflow_id: str,

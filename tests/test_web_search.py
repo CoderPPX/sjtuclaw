@@ -7,7 +7,7 @@ Covers:
     timeout, 500 -> http_error, non-JSON, max_results clamp, 10-min cache
   - SearchParser: numbered citable observation; empty results; error headlines
   - toolset: success/error observations, unconfigured deps -> ToolFailed
-  - Chat exposure: web_search in the Gateway CHAT_TOOL_NAMES allow-list
+  - Chat exposure: web_search metadata allows the Chat profile
 
 Runs with: python -m unittest tests.test_web_search -v
 """
@@ -444,11 +444,12 @@ class WebSearchToolsetTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("config/search.json", str(raised.exception))
 
 
-class ChatAllowListTests(unittest.TestCase):
-    def test_web_search_in_gateway_chat_allow_list(self) -> None:
-        from gateway.GatewayServer import CHAT_TOOL_NAMES
+class ChatExposureTests(unittest.TestCase):
+    def test_web_search_in_chat_profile(self) -> None:
+        from agent.runtime.ToolProfiles import CHAT_PROFILE, exposedToolNames
+        from agent.tools.AsyncWebSearchToolset import buildAsyncWebSearchToolset
 
-        self.assertIn("web_search", CHAT_TOOL_NAMES)
+        self.assertIn("web_search", exposedToolNames(buildAsyncWebSearchToolset(), CHAT_PROFILE))
 
 
 if __name__ == "__main__":

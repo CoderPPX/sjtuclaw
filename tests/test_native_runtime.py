@@ -43,7 +43,12 @@ def scaffold(owner, include_skills=True):
 
 def modelCalling(name, arguments):
     async def stream(messages, info):
-        if any(isinstance(part, (ToolReturnPart,)) or part.part_kind == 'retry-prompt'
+        names = {tool.name for tool in info.function_tools}
+        if name not in names and "search_tools" in names:
+            yield {0: DeltaToolCall(name="search_tools", json_args=json.dumps({"queries":[name]}), tool_call_id="find-1")}
+            return
+        if any(getattr(part, "tool_name", None) == name and
+               (isinstance(part, ToolReturnPart) or part.part_kind == 'retry-prompt')
                for message in messages for part in message.parts):
             yield 'done'
         else:
@@ -111,10 +116,13 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_intermediate_text_and_tools_share_a_run_but_final_is_separate(self):
         tools = FunctionToolset()
-        @tools.tool_plain
+        @tools.tool_plain(metadata={"modes":["chat","session"]})
         def probe() -> str:
             return "checked"
         async def stream(messages, info):
+            if "probe" not in {tool.name for tool in info.function_tools}:
+                yield {0: DeltaToolCall(name="search_tools", json_args='{"queries":["probe"]}', tool_call_id="find-probe")}
+                return
             if any(isinstance(part, ToolReturnPart) and part.tool_name == "probe"
                    for message in messages for part in message.parts):
                 yield "Final result"
@@ -196,7 +204,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_generated_image_metadata_survives_reload(self):
         toolset=FunctionToolset()
-        @toolset.tool_plain
+        @toolset.tool_plain(metadata={"modes":["chat","session"]})
         def image():
             return ToolReturn(return_value='image saved',metadata={'images':[{'attachment_id':'img','filename':'x.png','mime_type':'image/png'}]})
         events=[]
@@ -245,6 +253,38 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((interactions[0]['owner_type'],interactions[0]['owner_id']),('chat','chat'))
         self.assertEqual(interactions[0]['status'],'answered')
 
+    async def test_text_question_with_null_or_missing_options_resumes_in_chat_and_session(self):
+        for owner_type in ("chat", "session"):
+            for variant in ("null", "missing"):
+                with self.subTest(owner_type=owner_type, options=variant):
+                    owner_id = f"ask-{owner_type}-{variant}"
+                    await self.repo.create(ConversationRecord(
+                        owner_type=owner_type, owner_id=owner_id, title="Synthetic question",
+                        workspace_path=str(self.root) if owner_type == "session" else None))
+                    seen = []
+                    def event(ev):
+                        if isinstance(ev, AskUserRequiredEvent):
+                            seen.append(ev)
+                            asyncio.create_task(self.broker.resolve(ev.ask_id, "synthetic answer"))
+                    args = {"question": "Synthetic question?"}
+                    if variant == "null":
+                        args["options"] = None
+                    await asyncio.wait_for(self.runner().runStream(
+                        owner_type, owner_id, "ask", event,
+                        model=modelCalling("ask_user", args)), 5)
+                    self.assertEqual(len(seen), 1)
+                    self.assertEqual(seen[0].options, [])
+                    self.assertTrue(seen[0].allow_chat)
+                    interactions = [item for item in await self.repo.listInteractions("ask_user")
+                                    if item["owner_id"] == owner_id]
+                    self.assertEqual(interactions[0]["status"], "answered")
+                    self.assertEqual(interactions[0]["payload"]["options"], [])
+                    saved = await self.repo.get(owner_type, owner_id)
+                    returned = next(part for message in saved.history for part in message.parts
+                                    if isinstance(part, ToolReturnPart) and part.tool_name == "ask_user")
+                    self.assertIn("synthetic answer", str(returned.content))
+                    self.assertEqual(await self.broker.pending(), [])
+
     async def test_abort_pending_approval_cleans_broker_and_run(self):
         workspace=WorkspaceManager();workspace.ensureBound('session',str(self.root))
         runner=self.runner(workspace_manager=workspace,permission_policy=PermissionPolicy())
@@ -286,7 +326,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_run_budget_snapshot_survives_settings_change_during_approval(self):
         config=SimpleNamespace(agentRunTimeoutSeconds=0,maxToolResultChars=8000,
-            maxModelRequestsPerRun=2,maxToolCallsPerRun=64,maxTotalTokensPerRun=0)
+            maxModelRequestsPerRun=3,maxToolCallsPerRun=64,maxTotalTokensPerRun=0)
         workspace=WorkspaceManager();workspace.ensureBound('session',str(self.root))
         runner=self.runner(workspace_manager=workspace,permission_policy=PermissionPolicy(),runtime_config=config)
         def event(ev):
@@ -300,7 +340,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_unified_result_reaches_model_events_and_saved_history(self):
         tools = FunctionToolset()
-        @tools.tool_plain
+        @tools.tool_plain(metadata={"modes":["chat","session"]})
         def evidence() -> dict:
             return {"topic_id": 42, "content": "界" * 30000}
         seen = []
@@ -333,7 +373,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
             return 'Evidence summary; source topic 42; partial reading.'
         manager=CompactionManager(SimpleNamespace(summarize=summarize),TokenEstimator(),SimpleNamespace(compactionTargetRatio=.8,keepRecentTurns=2))
         tools=FunctionToolset()
-        @tools.tool_plain
+        @tools.tool_plain(metadata={"modes":["chat","session"]})
         def evidence() -> str:
             return '界'*1800
         calls=0
@@ -354,7 +394,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_request_limit_preserves_tool_progress_for_continue(self):
         tools=FunctionToolset()
-        @tools.tool_plain
+        @tools.tool_plain(metadata={"modes":["chat","session"]})
         def evidence() -> str:
             return 'confirmed source 42/7'
         runtime=SimpleNamespace(agentRunTimeoutSeconds=0,maxModelRequestsPerRun=1,maxToolCallsPerRun=64,maxTotalTokensPerRun=0)
@@ -374,7 +414,7 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
             result=await runner.runStream('session','session','run',model=modelCalling('run_command',{'command':'printf completed','workdir':external,'timeout':3}))
             self.assertEqual(result,'done')
             record=await self.repo.get('session','session')
-            returned=next(p for m in record.history for p in m.parts if isinstance(p,ToolReturnPart))
+            returned=next(p for m in record.history for p in m.parts if isinstance(p,ToolReturnPart) and p.tool_name == "run_command")
             self.assertEqual(returned.content['content']['workdir'],external)
             self.assertEqual(returned.content['content']['stdout'],'completed')
             self.assertNotIn('new_shell',buildAsyncWorkspaceToolset().tools)
@@ -386,13 +426,13 @@ class NativeRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.session.approval_mode='full';await self.repo.update(self.session,0)
             await self.runner(workspace_manager=manager).runStream('session','session','read',model=modelCalling('read_file',{'path':str(file)}))
             saved=await self.repo.get('session','session')
-            returned=next(p for m in saved.history for p in m.parts if isinstance(p,ToolReturnPart))
+            returned=next(p for m in saved.history for p in m.parts if isinstance(p,ToolReturnPart) and p.tool_name == "read_file")
             self.assertIn('outside source',str(returned.content))
             self.session=ConversationRecord(owner_type='session',owner_id='limited',title='limited',workspace_path=str(self.root))
             await self.repo.create(self.session)
             await self.runner(workspace_manager=manager).runStream('session','limited','read',model=modelCalling('read_file',{'path':str(file)}))
             saved=await self.repo.get('session','limited')
-            returned=next(p for m in saved.history for p in m.parts if isinstance(p,ToolReturnPart))
+            returned=next(p for m in saved.history for p in m.parts if isinstance(p,ToolReturnPart) and p.tool_name == "read_file")
             self.assertEqual(returned.outcome,'failed')
             self.assertIn('escapes workspace',str(returned.content))
 

@@ -136,15 +136,25 @@ class AuthRouterTests(unittest.TestCase):
         data = client.post("/auth/sjtu/jwxt/begin").json()
         self.assertFalse(data.get("dialog"))
 
-    def test_begin_opener_failure_is_ignored(self) -> None:
+    def test_begin_opener_failure_is_reported(self) -> None:
         def boom(site: str) -> None:
             raise RuntimeError("no Qt here")
 
         app = FastAPI()
         app.include_router(AuthRouter(login_opener=lambda: boom).createRouter())
         client = TestClient(app)
-        data = client.post("/auth/sjtu/jwxt/begin").json()
-        self.assertFalse(data.get("dialog"))
+        response = client.post("/auth/sjtu/jwxt/begin")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("no Qt here", response.text)
+
+    def test_cancel_closes_only_the_requested_login_window(self) -> None:
+        closed: list[str] = []
+        app = FastAPI()
+        app.include_router(AuthRouter(login_closer=lambda: closed.append).createRouter())
+        client = TestClient(app)
+        self.assertTrue(client.post("/auth/sjtu/jwxt/cancel").json()["cancelled"])
+        self.assertEqual(closed, ["jwxt"])
+        self.assertEqual(client.post("/auth/sjtu/invalid/cancel").status_code, 404)
 
     def test_jcourse_save_validates_and_persists(self) -> None:
         with mock.patch("gateway.AuthRouter.JCourseClient") as fake_cls:
@@ -239,7 +249,8 @@ class AuthCaptureLogicTests(unittest.TestCase):
         from agent.integrations.sjtu.JwxtClient import probeJwxtSession
 
         self.assertIs(CAPTURE_RECIPES["jwxt"].probe, probeJwxtSession)
-        self.assertIsNone(CAPTURE_RECIPES["icourse"].probe)
+        from agent.integrations.sjtu.IcourseClient import probeIcourseSession
+        self.assertIs(CAPTURE_RECIPES["icourse"].probe, probeIcourseSession)
 
     def test_save_session_probe_gate(self) -> None:
         """A failing recipe probe must leave config/sjtu.json untouched."""

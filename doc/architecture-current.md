@@ -30,6 +30,12 @@ ToolResultPolicy 对业务结果统一交付 `{truncated, content}`；文本最�
 
 `InteractionBroker` 的 pending 项绑定 owner_type、owner_id、run_id、tool_call_id；Gateway 只回答相应类型、仍在 pending 的项目。问题答案校验 options/allow_chat，重复提交不再次执行。repository 记录问题、审批、决议和运行终态；run 结束清理未完成 interaction，不再使用 JSON polling/input() transport。
 
+GUI 的 Always allow 将工具签名逐字符编码为字面值 glob，复用现有规则字段、scope 与审批优先级；手写通配规则仍有效。审批 timeout_seconds<=0 无限等待；GUI 倒计时仅展示，卡片终态来自 Backend 事件或决议，不能由本地计时器伪造拒绝。
+
+SchedulerStore 通过既有 jsonFileLock 在锁内合并任务变更。运行完成保留期间写入的取消、禁用及编辑；任务状态和单次执行结果分别保存，owner 删除后不重建历史。取消只停止未来触发，已开始的运行按原有策略结束。新 GUI 周任务使用星期名称，旧数字 cron 保持 APScheduler 的周一=0 语义，由 next_run_at 展示实际执行日期。
+
+GUI 的校验/补全请求绑定输入快照和序号；创建会话的迟到响应只在导航票据仍有效时激活。输入框继续非受控并保留 IME 处理，异步清空需要核对草稿版本。上传按 owner/upload ID 跟踪，当前 owner 存在待完成上传时，按钮及发送入口共同阻止提交；仍由现有附件登记和 Runner 请求准备链路传递文件。
+
 旧 Tool、ToolRegistry、ToolExecutor、同步 provider adapters 与重复 ShellManager 已删除。原子能力由 async native toolsets 提供，集成客户端保留；Skill script 执行独立经过 shell 授权。
 
 ## 命令与路径
@@ -64,7 +70,7 @@ PC 浏览器验证使用本机 Chromium、模拟模型与临时 localhost fixtur
 
 后端测试使用临时配置/数据库、模拟模型与 HTTP fixture，新增覆盖统一结果限制、每模型上下文、循环内压缩、限额进展保存、精确楼号、幂等反应、Shell 独立环境和进程清理。PC Chrome fixture 验证 1024/1440/1920 的模型/Runtime 保存及 Runtime 加载失败与 Retry，没有 pageerror。真实论坛 include_raw/Retort 部署行为与 Windows/macOS 进程生命周期仍需相应环境验证，不使用真实账户进行写操作。
 
-Runtime 页面只保留常用执行次数与命令默认超时；高级提供请求次数、运行超时及 Shell。加载失败不可保存，保存采用服务器规范返回。旧上下文/截断字段退役，真实文件仅在用户正常保存配置时规范化。max_concurrent_runs 仍须重启生效。
+Runtime 页面直接展示工具调用次数、模型请求次数、命令超时、运行超时及 Shell，不使用高级折叠。模型的 Max output tokens 位于 Providers，各模型独立配置；默认 50K（50,000），接受整数及十进制 K/M，已有显式值保持不变。加载失败不可保存，保存采用服务器规范返回。旧上下文/截断字段退役，真实文件仅在用户正常保存配置时规范化。max_concurrent_runs 仍须重启生效。
 
 ## Attachment input and preview
 
@@ -109,6 +115,15 @@ Elapsed time includes waiting for interactions. Durations display at most two
 adjacent units (seconds; minutes/seconds; hours/minutes; days/hours). Legacy
 history without run metadata keeps its existing presentation; no timing is guessed.
 
+Bounded tool results retain a compact truncation status in the UI. Approval
+excerpts expose expand/collapse controls for the complete proposed operation;
+attachment copies identify their source file. Long assistant messages render an
+initial 600K characters and expose further chunks on demand; copying retains the
+full original text. Text attachment previews keep their 200K display budget and
+label partial copies as displayed content. No explanatory limit paragraphs are
+shown. Command results retain blocked compaction status, actionable record IDs,
+nonzero skill resource counts and skill invocation sources.
+
 ## Session file tools
 
 Core file operations are run_command, read_file, write_file and edit_file.
@@ -129,3 +144,74 @@ preserved. Same-path tool commits are serialized and compare the original bytes;
 approval is bound to the reviewed path/content fingerprint. External shell writes
 are detected on recheck, but this is not a cross-process filesystem transaction.
 Old tool names have no aliases; existing rules using those names are not migrated.
+
+
+## Desktop sign-in lifecycle
+
+Authentication retains site cards and status pills, with status, site identity
+and Sign in aligned in one row. API-key inputs expand on demand. Recheck probes
+stored credentials; mere configuration does not claim a verified sign-in.
+Desktop browser sign-in uses one shared-profile child window; Show window raises
+it, Cancel closes it, and finished windows release their references. The SPA
+never replaces itself with a third-party login page or iframe fallback.
+
+Finish requests validation, rather than declaring success. Page loads and cookie
+updates also schedule checks. Network probes run in daemon workers and report
+through a queued Qt signal; snapshot/generation checks discard superseded or
+cancelled results before persistence. Only a validated capture completes an
+explicit login, including unchanged credentials. Failures retain the window and
+allow retry. Background revalidation remains silent. The native window has no
+static instructional paragraph; its completion control is labeled Finish.
+
+
+## Harness tool exposure and loading
+
+Native function tools declare `metadata.modes` (`chat`/`session`) alongside
+implementation; `metadata.enabled=false` retains an implementation without
+exposing it. Missing/invalid exposure metadata and duplicate visible names fail
+assembly. `ToolProfiles.buildHarnessToolsets` is the shared path for Gateway and
+direct runner calls. Runtime wiring still owns dependencies and client enablement;
+PydanticAI still owns schemas, execution, ToolSearch and deferred interactions.
+
+Chat exposes its permitted business schemas directly. All Session business
+toolsets, including workspace, skills, attachments and ask_user, use native
+deferred loading. Visibility/restrictions are filtered before the deferred index
+is built. Caller restrictions can only narrow profile visibility; unsupported-tool
+models receive neither business tools nor a discovery surface. A ready attachment
+service keeps read_attachment discoverable even when its file list is empty.
+MCP is a trusted Session-only group, regardless of external metadata; filtering
+and policy use final prefixed names, while transport calls retain upstream names.
+
+The Gateway has no separate CHAT_TOOL_NAMES allow-list, factories no longer use
+include_writes/include_images exposure switches, and the runner has no disabled
+name pop-list. create_shuiyuan_topic and check_shuiyuan_replies are disabled by
+metadata in both modes. ToolSearch protocol returns bypass the business
+truncated/content envelope, retaining native ToolSearchReturnPart and schema
+availability semantics. Business results keep the normal character budget.
+
+
+## Desktop main-page navigation and zoom
+
+The main Qt view uses AppWebPage; the SSO login window continues to use a
+separate ordinary QWebEnginePage. User-clicked HTTP(S) links, including new-window,
+modified-click and context-menu paths, are handed to QDesktopServices.openUrl.
+The main document never navigates to external sites or same-origin API responses.
+Automatic external redirects/popups and custom protocols are not launched. App
+reloads, completion callbacks and same-document anchors remain usable.
+
+Controlled attachment/download links use the native save dialog. Inline preview
+frames retain their own navigation/rendering, and web links clicked within them
+use the same external-browser path. Failure to request an OS launch produces only
+a short error; successful requests add no notice. No platform shell command is
+used. Ordinary WebServer links open in a separate browser tab with noopener and
+noreferrer; controlled downloads and anchors retain their existing flows.
+
+A main-frame-only document script cancels zoom wheel/keyboard defaults and
+synthetic link clicks. The main page also restores zoomFactor to 1.0. Preview
+subframes and the independent login window do not receive this script. Browser
+zoom in a standalone WebServer remains a browser setting.
+
+Validation uses mock Qt navigation/download objects and intercepted Chromium
+pages. A local Xvfb WebEngine smoke attempt aborted during test-profile creation,
+before AppWebPage was constructed; full native-renderer and Windows/macOS default
+browser launch behavior were not verified in this environment.

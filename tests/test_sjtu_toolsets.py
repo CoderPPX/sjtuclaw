@@ -95,9 +95,9 @@ class SjtuToolsetsTests(unittest.TestCase):
 
     def test_jwxt_unconfigured_raises_with_hint(self) -> None:
         ts = buildAsyncSjtuToolsets(jwxt_client=object())[0]
-        fn = ts.tools["jwxt_get_timetable"].function
+        fn = ts.tools["get_class_schedule"].function
         with self.assertRaises(ToolFailed) as ctx:
-            asyncio.run(fn(_ctx(jwxt_client=None), 2025, 1))
+            asyncio.run(fn(_ctx(jwxt_client=None), 2025, "fall"))
         self.assertIn("设置→认证", str(ctx.exception))
 
     def test_icourse_unconfigured_raises_with_hint(self) -> None:
@@ -134,8 +134,8 @@ class SjtuToolExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         ctx = SimpleNamespace(deps=deps)
         ts = buildAsyncJwxtToolset()
-        fn = ts.tools["jwxt_get_timetable"].function
-        result = await fn(ctx, 2025, 1)
+        fn = ts.tools["get_class_schedule"].function
+        result = await fn(ctx, 2025, "fall")
         fake.getTimetable.assert_called_once_with(2025, 3)
         self.assertIn("高等数学I", result)
 
@@ -156,11 +156,11 @@ class SjtuHotReloadTests(unittest.TestCase):
         self.assertIsNone(runner._jcourse_client)
 
 
-class ChatAllowListTests(unittest.TestCase):
-    """Chat exposure is a double gate: runner toolset + Gateway allow-list."""
+class ChatExposureTests(unittest.TestCase):
+    """The same tool metadata drives Chat exposure in every entry point."""
 
-    def test_all_sjtu_tools_in_gateway_chat_allow_list(self) -> None:
-        from gateway.GatewayServer import CHAT_TOOL_NAMES
+    def test_all_sjtu_tools_allow_chat_profile(self) -> None:
+        from agent.runtime.ToolProfiles import CHAT_PROFILE, exposedToolNames
         from agent.tools.AsyncSjtuToolset import buildAsyncSjtuToolsets
         toolsets = buildAsyncSjtuToolsets(
             jcourse_client=object(),
@@ -168,8 +168,8 @@ class ChatAllowListTests(unittest.TestCase):
             icourse_client=object(),
             mysjtu_browser=object(),
         )
-        for name in _toolNames(toolsets):
-            self.assertIn(name, CHAT_TOOL_NAMES, f"{name} 不在 Chat 白名单")
+        for toolset in toolsets:
+            self.assertEqual(set(toolset.tools), set(exposedToolNames(toolset, CHAT_PROFILE)))
 
 
 class MysjtuBridgeTests(unittest.TestCase):

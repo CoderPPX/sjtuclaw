@@ -47,11 +47,12 @@ export function validateCatalogDraft(catalog) {
     if (!Object.keys(models).length) return `Provider ${providerId} needs at least one model.`;
     for (const [modelName, model] of Object.entries(models)) {
       if (!modelName.trim()) return `Models in ${providerId} need a name.`;
-      if (!Number.isInteger(model.max_tokens) || model.max_tokens < 1) return `${providerId}/${modelName} needs a positive max token count.`;
+      const outputTokens = parseContextSize(model.max_tokens ?? 50000);
+      if (!outputTokens) return `${providerId}/${modelName} needs a positive max output token count.`;
       const size = parseContextSize(model.context_size ?? 1000000);
       const threshold = parseContextSize(model.compaction_threshold ?? Math.floor(size * .9));
       if (!size || !threshold || threshold >= size) return `${providerId}/${modelName}: context size must be <=1M and compaction threshold smaller than context size.`;
-      if (model.max_tokens + Math.min(2048, Math.max(1, Math.floor(size/100))) >= size) return `${providerId}/${modelName}: max output tokens must leave space for input.`;
+      if (outputTokens + Math.min(2048, Math.max(1, Math.floor(size/100))) >= size) return `${providerId}/${modelName}: max output tokens must leave space for input.`;
       const reasoning = model.reasoning || {};
       if (reasoning.wire_format === "anthropic_thinking") {
         const missing = EFFORT_LEVELS.find(effort => !(Number(reasoning.budgets?.[effort]) > 0));

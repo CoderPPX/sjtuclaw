@@ -28,7 +28,7 @@ def buildAsyncMysjtuToolset() -> FunctionToolset:
     """my.sjtu portal tools (Phase 1 stub - desktop browser bridge pending)."""
     toolset = FunctionToolset(id="mysjtu-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def mysjtu_browse(ctx: RunContext[PydanticRunDeps], url: str) -> str:
         """Browse a my.sjtu.edu.cn portal page and return its main text.
 
@@ -40,7 +40,7 @@ def buildAsyncMysjtuToolset() -> FunctionToolset:
         except MysjtuBridgeError as error:
             raise ToolFailed(str(error)) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def mysjtu_status(ctx: RunContext[PydanticRunDeps]) -> str:
         """Explain the my.sjtu portal integration status (no API; bridge pending)."""
         bridge = _bridge(ctx)

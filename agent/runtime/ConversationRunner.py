@@ -1,5 +1,6 @@
 from __future__ import annotations
 from agent.runtime.RuntimeCapability import RuntimeCapability
+from agent.runtime.ToolProfiles import buildHarnessToolsets, harnessProfile
 from agent.providers.AuxiliaryUsage import auxiliaryUsage
 from dataclasses import asdict
 from agent.runtime.ToolResultPolicy import serialize
@@ -62,16 +63,6 @@ from agent.runtime.StreamEvents import (
 )
 from agent.runtime.RunDeps import PydanticRunDeps
 from agent.attachments.Attachment import imageRefsFromToolMetadata
-from agent.tools.AsyncWorkspaceToolset import buildAsyncWorkspaceToolset
-from agent.tools.AsyncSkillToolset import buildAsyncSkillToolset
-from agent.tools.AsyncAttachmentToolset import buildAsyncAttachmentToolset
-from agent.tools.AsyncInteractionToolset import buildAsyncInteractionToolset
-from agent.tools.AsyncWorkflowToolset import buildAsyncWorkflowToolset
-from agent.tools.AsyncCanvasToolset import buildAsyncCanvasToolset
-from agent.tools.AsyncShuiyuanToolset import buildAsyncShuiyuanToolset
-from agent.tools.AsyncSjtuToolset import buildAsyncSjtuToolsets
-from agent.tools.AsyncComfyUIToolset import buildAsyncComfyUIToolset
-from agent.tools.AsyncWebSearchToolset import buildAsyncWebSearchToolset
 
 
 class PydanticConversationRunner:
@@ -317,96 +308,12 @@ class PydanticConversationRunner:
                     user_message,
                     vision_supported,
                 )
-                # Register the attachment toolset whenever a service exists, even
-                # with zero stored attachments: gating on list() left a window
-                # where an attachment created mid-run (e.g. an extracted forum
-                # avatar) had no read_attachment exposed on the same turn.
-                attachments_ready = self._attachment_service is not None
-
-                def filter_toolset(toolset: Any) -> Any:
-                    if allowed_tool_names is None:
-                        return toolset
-                    return toolset.filtered(
-                        lambda _ctx, definition: definition.name in allowed_tool_names
-                    )
-
-                tool_schemas: list[dict[str, Any]] = []
-                def collect_schemas(toolset: Any) -> None:
-                    for name, tool in getattr(toolset, "tools", {}).items():
-                        if allowed_tool_names is None or name in allowed_tool_names:
-                            tool_schemas.append({"name": name, "description": tool.description, "parameters": tool.function_schema.json_schema})
-                for toolset in self._extra_toolsets:
-                    collect_schemas(toolset)
-                toolsets = [filter_toolset(toolset) for toolset in self._extra_toolsets]
-
-                def add_toolset(toolset: Any, *, deferred: bool = False) -> None:
-                    collect_schemas(toolset)
-                    if deferred:
-                        toolset = toolset.defer_loading()
-                    toolsets.insert(0, filter_toolset(toolset))
-
-                if owner_type == "session" and self._workspace_manager is not None:
-                    add_toolset(buildAsyncWorkspaceToolset())
-                if owner_type == "session" and self._skill_registry is not None:
-                    add_toolset(buildAsyncSkillToolset())
-                if attachments_ready:
-                    add_toolset(buildAsyncAttachmentToolset(
-                        include_workspace_writes=owner_type == "session"
-                    ))
-                if self._interaction_broker is not None:
-                    add_toolset(buildAsyncInteractionToolset())
-                if self._workflow_registry is not None:
-                    add_toolset(
-                        buildAsyncWorkflowToolset(),
-                        deferred=owner_type == "session",
-                    )
-                if self._canvas_client is not None:
-                    add_toolset(
-                        buildAsyncCanvasToolset(include_writes=owner_type == "session"),
-                        deferred=owner_type == "session",
-                    )
-                if self._shuiyuan_client is not None:
-                    shuiyuan_toolset = buildAsyncShuiyuanToolset(
-                        include_writes=(
-                            owner_type == "session"
-                            or allowed_tool_names is None
-                            or bool(allowed_tool_names & frozenset({
-                                "like_shuiyuan_post",
-                                "react_shuiyuan_post",
-                                "reply_shuiyuan",
-                            }))
-                        ),
-                        include_images=(
-                            owner_type == "session"
-                            or allowed_tool_names is None
-                            or "extract_shuiyuan_images" in allowed_tool_names
-                        ),
-                    )
-                    # Keep these implementations available, but exclude them
-                    # before schema collection and deferred ToolSearch loading.
-                    for name in ("create_shuiyuan_topic", "check_shuiyuan_replies"):
-                        shuiyuan_toolset.tools.pop(name, None)
-                    add_toolset(shuiyuan_toolset, deferred=owner_type == "session")
-                for _sjtu_toolset in buildAsyncSjtuToolsets(
-                    jcourse_client=self._jcourse_client,
-                    jwxt_client=self._jwxt_client,
-                    icourse_client=self._icourse_client,
-                    mysjtu_browser=self._mysjtu_browser,
-                ):
-                    add_toolset(_sjtu_toolset, deferred=owner_type == "session")
-                if self._web_search_client is not None:
-                    add_toolset(
-                        buildAsyncWebSearchToolset(),
-                        deferred=owner_type == "session",
-                    )
-                if self._comfyui_client is not None:
-                    add_toolset(
-                        buildAsyncComfyUIToolset(),
-                        deferred=owner_type == "session",
-                    )
-                if owner_type == "session":
-                    for toolset in self._mcp_toolsets:
-                        add_toolset(toolset, deferred=True)
+                toolsets = buildHarnessToolsets(
+                    harnessProfile(owner_type), deps,
+                    extra_toolsets=self._extra_toolsets,
+                    mcp_toolsets=self._mcp_toolsets,
+                    restrictions=allowed_tool_names,
+                )
                 if deps.command_options and owner_type == "session":
                     options = deps.command_options
                     instructions += (f"\n当前命令 Shell：{options.shell.executable}（{options.shell.family} 语法）。"
@@ -503,15 +410,20 @@ class PydanticConversationRunner:
                                 "ask_user is unavailable in unattended mode"
                             )
                             continue
+                        args = request.args_as_dict()
+                        # Explicit null is valid for ask_user's optional options.
+                        # Use one normalized payload for persistence and SSE.
+                        options = [str(value) for value in (args.get("options") or [])]
+                        payload = {
+                            "question": str(args.get("question", "")),
+                            "options": options,
+                            "allow_chat": bool(args.get("allow_chat", True)),
+                        }
                         interaction = await self._interaction_broker.create(
                             run_id,
                             "ask_user",
                             request.tool_call_id,
-                            {
-                                "question": str(request.args_as_dict().get("question", "")),
-                                "options": request.args_as_dict().get("options", []),
-                                "allow_chat": bool(request.args_as_dict().get("allow_chat", True)),
-                            },
+                            payload,
                             owner_type=owner_type, owner_id=owner_id,
                         )
                         if self._repository is not None and expected_version is not None:
@@ -522,13 +434,12 @@ class PydanticConversationRunner:
                                 request.tool_call_id,
                                 interaction.payload,
                             )
-                        args = request.args_as_dict()
                         emit(AskUserRequiredEvent(
                             ask_id=interaction.interaction_id,
                             tool_call_id=request.tool_call_id,
-                            question=str(args.get("question", "")),
-                            options=[str(value) for value in args.get("options", [])],
-                            allow_chat=bool(args.get("allow_chat", True)),
+                            question=payload["question"],
+                            options=options,
+                            allow_chat=payload["allow_chat"],
                         ))
                         answer = await self._interaction_broker.wait(
                             interaction.interaction_id

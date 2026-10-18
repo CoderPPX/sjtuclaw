@@ -42,6 +42,12 @@ def buildSkillCommands(skill_registry, repository) -> list[SlashCommand]:
         if skill.instructions:
             ins = skill.instructions if len(skill.instructions) <= 300 else skill.instructions[:300] + "..."
             lines.append(ins)
+        counts = [f"{label}: {len(getattr(skill, field))}" for field, label in (
+            ("resources", "Resources"), ("scripts", "Scripts"), ("references", "References"),
+            ("assets", "Assets"), ("checklists", "Checklists"),
+        ) if getattr(skill, field)]
+        if counts:
+            lines.append(" · ".join(counts))
         return CommandOutcome(kind="result", result={"title": f"Skill: {name}", "lines": lines})
 
     def _usage(parsed) -> CommandOutcome:
@@ -52,7 +58,7 @@ def buildSkillCommands(skill_registry, repository) -> list[SlashCommand]:
         recs = record.skill_usage if record else []
         if not recs:
             return CommandOutcome(kind="result", result={"title": "Skill usage (0)", "lines": ["(no skill usage recorded this session)"]})
-        lines = [f"{r.get('skill_name', '?')}  {r.get('user_task', '')}" for r in recs]
+        lines = [f"{r.get('skill_name', '?')}  [{r.get('source', '?')}]  {r.get('user_task', '')}" for r in recs]
         return CommandOutcome(kind="result", result={"title": f"Skill usage ({len(recs)})", "lines": lines})
 
     def _run(parsed) -> CommandOutcome:

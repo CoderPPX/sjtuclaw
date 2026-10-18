@@ -72,6 +72,7 @@ from PyQt6.QtGui import QCloseEvent, QColor, QPalette
 from collections.abc import Callable
 
 from app.webgui.SJTUAuthCapture import AUTH_COMPLETE_MARKER
+from app.webgui.BrowserPage import AppWebPage
 from app.desktop.Config import DesktopConfig, loadDesktopConfig, saveDesktopConfig
 from app.desktop.Text import t
 from app.desktop.Icons import applicationIcon
@@ -128,9 +129,9 @@ class SJTULoginDialog(QDialog):
     Hosts its own QWebEngineView on the SAME persistent profile as the main
     view: the login is first-party (cookies always hold, unlike the
     third-party iframe) and the main app UI is never navigated away. The
-    shared profile means the existing cookie capture (cookieAdded -> probe ->
-    save) works unchanged; ``on_captured`` fires on success so the shell can
-    close the window and refresh the app page.
+    shared profile feeds the credential capture. Finish requests validation;
+    only a validated capture lets the shell close this window and refresh the
+    app page. Network checks run outside the GUI thread.
     """
 
     def __init__(
@@ -138,12 +139,12 @@ class SJTULoginDialog(QDialog):
         site: str,
         login_url: str,
         profile: QWebEngineProfile,
-        on_captured: Callable[[str], None],
+        on_check: Callable[[str, bool], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._site = site
-        self._on_captured = on_captured
+        self._on_check = on_check
         self.setWindowTitle(t("login.title", site=site))
         self.resize(960, 680)
 
@@ -151,37 +152,47 @@ class SJTULoginDialog(QDialog):
         self._webview: QWebEngineView = QWebEngineView()
         self._webview.setPage(QWebEnginePage(profile, self._webview))
 
-        hint = QLabel(t("login.hint"))
-        hint.setWordWrap(True)
+        self._status = QLabel()
+        self._status.setWordWrap(True)
+        self._status.hide()
 
-        finish = QPushButton(t("login.finish"))
-        finish.clicked.connect(self._finishClicked)
+        self._finish = QPushButton(t("login.finish"))
+        self._finish.clicked.connect(self._finishClicked)
         cancel = QPushButton(t("common.cancel"))
         cancel.clicked.connect(self.reject)
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         buttons.addWidget(cancel)
-        buttons.addWidget(finish)
+        buttons.addWidget(self._finish)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(hint)
+        layout.addWidget(self._status)
         layout.addWidget(self._webview, 1)
         layout.addLayout(buttons)
 
+        self._webview.loadFinished.connect(lambda ok: self._on_check(self._site, False) if ok else None)
         self._webview.setUrl(QUrl(login_url))
 
     def _finishClicked(self) -> None:
-        try:
-            self._on_captured(self._site)
-        finally:
-            self.accept()
+        self._finish.setEnabled(False)
+        self._finish.setText(t("settings.auth.checking"))
+        self._status.hide()
+        self._on_check(self._site, True)
+
+    def checkFinished(self, valid: bool) -> None:
+        self._finish.setEnabled(True)
+        self._finish.setText(t("login.finish"))
+        if not valid:
+            self._status.setText(t("login.checkFailed"))
+            self._status.show()
 
 
 class DesktopApp(QMainWindow):
     #: Emitted from any thread (the gateway runs in a worker thread); the
     #: connected slot runs on the Qt main thread and opens the login window.
     loginRequested = pyqtSignal(str)
+    loginCancelled = pyqtSignal(str)
     #: Emitted when the persisted locale changes; rebuilds the native tray menu.
     localeChanged = pyqtSignal()
 
@@ -209,7 +220,9 @@ class DesktopApp(QMainWindow):
         self._profile.setPersistentCookiesPolicy(
             QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
         )
-        self._webview.setPage(QWebEnginePage(self._profile, self._webview))
+        page = AppWebPage(self._profile, QUrl(f"http://{HOST}:{PORT}/?entry=webgui"), self._webview)
+        page.externalOpenFailed.connect(lambda: QMessageBox.warning(self, "SJTUClaw", t("links.openFailed")))
+        self._webview.setPage(page)
         settings = self._webview.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PdfViewerEnabled, True)
@@ -234,6 +247,7 @@ class DesktopApp(QMainWindow):
         # browser performs the login; this listener snapshots session cookies
         # into config/sjtu.json on completion. No bridge, no Playwright - the
         # SJTU integration is optional and must never block desktop startup.
+        self._auth_capture = None
         try:
             from app.webgui.SJTUAuthCapture import SJTUAuthCapture
             # Hold a reference: PyQt signal connections to a plain Python
@@ -242,6 +256,7 @@ class DesktopApp(QMainWindow):
             self._auth_capture = SJTUAuthCapture(
                 self._webview, QUrl(f"http://{HOST}:{PORT}/?entry=webgui"))
             self._auth_capture.onSaved = self._onCaptureSaved
+            self._auth_capture.onChecked = self._onLoginChecked
         except Exception:
             import sys
             print("[webgui] SJTUAuthCapture init failed; auth capture disabled",
@@ -257,17 +272,12 @@ class DesktopApp(QMainWindow):
         container.setLayout(layout)
         self.setCentralWidget(container)
 
-        # Escape hatch + capture trigger removed: with the dedicated login
-        # window the main view is never navigated away, so no menubar is
-        # needed. Register the window opener for the Settings->认证 begin
-        # endpoint (called from the gateway worker thread; the signal marshals
-        # to the Qt main thread).
-        try:
-            from app.runtime import setSjtuLoginOpener
-            setSjtuLoginOpener(self.loginRequested.emit)
-        except Exception:
-            pass
         self.loginRequested.connect(self.openLoginDialog)
+        self.loginCancelled.connect(self.cancelLoginDialog)
+        if self._auth_capture is not None:
+            from app.runtime import setSjtuLoginOpener, setSjtuLoginCloser
+            setSjtuLoginOpener(self.loginRequested.emit)
+            setSjtuLoginCloser(self.loginCancelled.emit)
         try:
             from app.runtime import setLocaleListener
             setLocaleListener(self.localeChanged.emit)
@@ -350,22 +360,46 @@ class DesktopApp(QMainWindow):
         QApplication.instance().quit()
 
     def openLoginDialog(self, site: str) -> None:
-        """Open the embedded login window for one site (Qt main thread)."""
+        """Open or raise one embedded login window on the Qt main thread."""
         from agent.integrations.sjtu.CaptureRecipes import recipeForSite
         recipe = recipeForSite(site)
-        if recipe is None or self._login_dialog is not None:
+        if recipe is None or self._auth_capture is None:
             return
-        self._login_dialog = SJTULoginDialog(
+        if self._login_dialog is not None:
+            if self._login_dialog._site == site:
+                self._login_dialog.showNormal()
+                self._login_dialog.raise_()
+                self._login_dialog.activateWindow()
+                return
+            self._login_dialog.reject()
+        self._auth_capture.beginLogin(site)
+        dialog = SJTULoginDialog(
             recipe.site, recipe.login_url, self._profile,
-            on_captured=self._onCaptureSaved, parent=self)
-        self._login_dialog.show()
+            on_check=self._auth_capture.checkSession, parent=self)
+        self._login_dialog = dialog
+        dialog.finished.connect(lambda _result: self._loginClosed(dialog, site))
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _loginClosed(self, dialog: SJTULoginDialog, site: str) -> None:
+        if self._login_dialog is dialog:
+            self._login_dialog = None
+            self._auth_capture.cancelLogin(site)
+        dialog.deleteLater()
+
+    def cancelLoginDialog(self, site: str) -> None:
+        if self._login_dialog is not None and self._login_dialog._site == site:
+            self._login_dialog.reject()
+
+    def _onLoginChecked(self, site: str, valid: bool) -> None:
+        if self._login_dialog is not None and self._login_dialog._site == site:
+            self._login_dialog.checkFinished(valid)
 
     def _onCaptureSaved(self, site: str) -> None:
-        """Session validated + saved: close the login window, refresh the app
-        page via the auth=complete marker (toast + Settings reopen)."""
-        if self._login_dialog is not None:
-            self._login_dialog.deleteLater()
-            self._login_dialog = None
+        if self._login_dialog is None or self._login_dialog._site != site:
+            return
+        self._login_dialog.accept()
         url = QUrl(f"http://{HOST}:{PORT}/?entry=webgui")
         query = QUrlQuery(url)
         query.addQueryItem("auth", AUTH_COMPLETE_MARKER)

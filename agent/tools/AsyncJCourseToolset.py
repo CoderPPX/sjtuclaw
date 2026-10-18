@@ -28,7 +28,7 @@ def buildAsyncJCourseToolset() -> FunctionToolset:
     """Read-only course.sjtu.plus tools (course search/detail/reviews/teachers)."""
     toolset = FunctionToolset(id="jcourse-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def jcourse_whoami(ctx: RunContext[PydanticRunDeps]) -> str:
         """Verify which account the course.sjtu.plus (选课社区) API key belongs to."""
         try:
@@ -36,7 +36,7 @@ def buildAsyncJCourseToolset() -> FunctionToolset:
         except JCourseError as error:
             raise ToolFailed(error.message) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def jcourse_search_courses(
         ctx: RunContext[PydanticRunDeps],
         query: str,
@@ -52,7 +52,7 @@ def buildAsyncJCourseToolset() -> FunctionToolset:
         except (JCourseError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def jcourse_get_course_detail(
         ctx: RunContext[PydanticRunDeps], course_id: int
     ) -> str:
@@ -63,7 +63,7 @@ def buildAsyncJCourseToolset() -> FunctionToolset:
         except (JCourseError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def jcourse_list_reviews(
         ctx: RunContext[PydanticRunDeps],
         course_id: int,
@@ -81,7 +81,7 @@ def buildAsyncJCourseToolset() -> FunctionToolset:
         except (JCourseError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def jcourse_search_facets(ctx: RunContext[PydanticRunDeps], query: str) -> str:
         """Get course.sjtu.plus (选课社区) search facet aggregation (credits/departments)."""
         try:
@@ -90,7 +90,7 @@ def buildAsyncJCourseToolset() -> FunctionToolset:
         except (JCourseError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def jcourse_list_hot_courses(
         ctx: RunContext[PydanticRunDeps], page_size: int = 10
     ) -> str:
@@ -103,7 +103,7 @@ def buildAsyncJCourseToolset() -> FunctionToolset:
         except (JCourseError, TypeError, ValueError) as error:
             raise ToolFailed(str(getattr(error, "message", error))) from error
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def jcourse_search_teachers(ctx: RunContext[PydanticRunDeps], query: str) -> str:
         """Search teachers on course.sjtu.plus (选课社区) by name, e.g. what courses a teacher offers. 按教师名搜索(如查某老师开设的课程)."""
         try:

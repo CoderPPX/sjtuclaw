@@ -1441,6 +1441,16 @@ button:active:not(:disabled) {
   background: var(--surface-soft);
 }
 
+.dialog-confirm.dialog-danger,
+.dialog-confirm.dialog-danger:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.delete-dialog-name {
+  overflow-wrap: anywhere;
+}
+
 .chat-dialog {
   background: var(--canvas);
 }
@@ -1791,6 +1801,7 @@ button:active:not(:disabled) {
 
 .approval-banner .ab-text,
 .ask-banner .ab-text {
+  align-self: stretch;
   min-height: 0;
   overflow-y: auto;
 }
@@ -2592,3 +2603,39 @@ body,
   color: var(--text-soft);
   font: 13px/1.6 var(--font-ui);
 }
+
+/* Compact controls for content that is intentionally bounded at first render. */
+.inline-action {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.inline-action:hover { color: var(--text); }
+.result-status {
+  display: inline-block;
+  color: var(--text-soft);
+  font-size: 11px;
+}
+.approval-excerpt pre { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.settings-save-row { display: flex; justify-content: flex-end; gap: 8px; }
+
+.approval-banner .ad { max-height: none; overflow: visible; }
+
+.runtime-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+.runtime-shell { grid-column: 1 / -1; }
+.auth-head { justify-content: flex-end; margin-bottom: 10px; }
+.mc-card.auth-site { padding: 14px; gap: 12px; }
+.mc-card.auth-site:hover { background: var(--surface-soft); }
+.auth-site-head { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 12px; }
+.auth-site .auth-site-id { font-size: 12px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.auth-site .auth-pill { justify-self: start; }
+.auth-site-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.auth-site-actions button { padding: 0 12px; white-space: nowrap; }
+.auth-key-row { width: 100%; }
+.auth-key-row .mc-input { flex: 1; min-width: 0; }
+.auth-key-row button { flex-shrink: 0; }
+.auth-error { color: var(--danger); font-size: 12px; }

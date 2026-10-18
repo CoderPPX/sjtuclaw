@@ -57,8 +57,34 @@ const markdown = new MarkdownIt({
   highlight: highlightCode,
 });
 
+// Links are ordinary web navigation, never executable/custom protocols.
+// The desktop shell delegates user clicks to the OS browser. WebServer uses
+// a new tab; in-app downloads and same-document anchors retain their behavior.
+const renderLinkOpen = markdown.renderer.rules.link_open
+  || ((tokens, index, options, env, renderer) => renderer.renderToken(tokens, index, options));
+markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+  const token = tokens[index], href = token.attrGet("href") || "";
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^https?:/i.test(href)) {
+    token.tag = "span";
+    token.attrs = null;
+    let depth = 1;
+    for (let next = index + 1; next < tokens.length; next++) {
+      depth += tokens[next].nesting;
+      if (!depth) { tokens[next].tag = "span"; break; }
+    }
+    return renderer.renderToken(tokens, index, options);
+  }
+  const file = /^\/(?:downloads|attachments)\/[^/?#]+(?:[?#]|$)/.test(href)
+    && !/[?&]inline=true(?:&|#|$)/i.test(href);
+  if (!href.startsWith("#") && !file) {
+    token.attrSet("target", "_blank");
+    token.attrSet("rel", "noopener noreferrer");
+  }
+  return renderLinkOpen(tokens, index, options, env, renderer);
+};
+
 const ASSISTANT_CACHE_LIMIT = 160;
-const MAX_ASSISTANT_SOURCE = 600_000;
+export const MAX_ASSISTANT_SOURCE = 600_000;
 const assistantCache = new Map();
 
 function boundedSource(content, max) {
@@ -88,9 +114,9 @@ function resolveAttachmentImages(source, query) {
   );
 }
 
-export function renderAssistantMarkdown(content, { streaming = false, attachmentQuery = "" } = {}) {
+export function renderAssistantMarkdown(content, { streaming = false, attachmentQuery = "", maxChars = MAX_ASSISTANT_SOURCE } = {}) {
   const source = resolveAttachmentImages(
-    boundedSource(content, MAX_ASSISTANT_SOURCE), attachmentQuery,
+    boundedSource(content, maxChars), attachmentQuery,
   );
   const scan = scanMath(source);
   if (scan.incompleteBlock) {

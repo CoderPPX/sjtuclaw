@@ -55,9 +55,11 @@ def buildCompactCommands(conversation_runner, scheduler_manager) -> list[SlashCo
             lines = [
                 f"Estimated context: {res['before_tokens']} → {res['after_tokens']} tokens",
             ]
+        if res.get("blocked"):
+            lines.append("Still above context threshold.")
         return CommandOutcome(
             kind="result",
-            result={"title": f"{label} compacted", "lines": lines},
+            result={"title": f"{label} compacted" if res["compacted"] else f"{label} unchanged", "lines": lines},
         )
 
     return [

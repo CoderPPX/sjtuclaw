@@ -44,10 +44,10 @@ def _authorize(ctx: RunContext[PydanticRunDeps], name: str, args: dict[str, Any]
         raise ApprovalRequired(metadata={"reason": decision.reason})
 
 
-def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionToolset:
+def buildAsyncAttachmentToolset() -> FunctionToolset:
     toolset = FunctionToolset(id="attachments-async")
 
-    @toolset.tool
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
     async def read_attachment(
         ctx: RunContext[PydanticRunDeps],
         attachment_id: str,
@@ -92,55 +92,54 @@ def buildAsyncAttachmentToolset(*, include_workspace_writes: bool) -> FunctionTo
             "it into the workspace and process it with suitable shell commands. Otherwise download the original file.]"
         )
 
-    if include_workspace_writes:
-        @toolset.tool(sequential=True)
-        async def copy_attachment_to_workspace(
-            ctx: RunContext[PydanticRunDeps],
-            attachment_id: str,
-            target_path: str,
-        ) -> str:
-            """Copy an uploaded attachment into the current Session workspace."""
-            _authorize(ctx, "copy_attachment_to_workspace", {"target_path": target_path})
-            manager = ctx.deps.workspace_manager
-            service = ctx.deps.attachment_service
-            if manager is None or service is None:
-                raise ToolFailed("Workspace or attachments are not configured")
-            resolver = manager.getResolver(ctx.deps.owner_id)
-            if resolver is None:
-                raise ToolFailed("No workspace bound to this Session")
-            content = await asyncio.to_thread(
-                service.loadContent, ctx.deps.owner_id, attachment_id
-            )
-            if content is None:
-                raise ToolFailed(f"Attachment not found: {attachment_id}")
-            try:
-                target = resolver.resolve(target_path, allow_external=ctx.deps.owner.approval_mode == "full")
-            except PathResolverError as error:
-                raise ToolFailed(str(error)) from error
-            await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread(target.write_bytes, content)
-            return f"Copied: source_attachment={attachment_id}, target_path={target_path}"
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
+    async def copy_attachment_to_workspace(
+        ctx: RunContext[PydanticRunDeps],
+        attachment_id: str,
+        target_path: str,
+    ) -> str:
+        """Copy an uploaded attachment into the current Session workspace."""
+        _authorize(ctx, "copy_attachment_to_workspace", {"target_path": target_path})
+        manager = ctx.deps.workspace_manager
+        service = ctx.deps.attachment_service
+        if manager is None or service is None:
+            raise ToolFailed("Workspace or attachments are not configured")
+        resolver = manager.getResolver(ctx.deps.owner_id)
+        if resolver is None:
+            raise ToolFailed("No workspace bound to this Session")
+        content = await asyncio.to_thread(
+            service.loadContent, ctx.deps.owner_id, attachment_id
+        )
+        if content is None:
+            raise ToolFailed(f"Attachment not found: {attachment_id}")
+        try:
+            target = resolver.resolve(target_path, allow_external=ctx.deps.owner.approval_mode == "full")
+        except PathResolverError as error:
+            raise ToolFailed(str(error)) from error
+        await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(target.write_bytes, content)
+        return f"Copied: source_attachment={attachment_id}, target_path={target_path}"
 
-        @toolset.tool(sequential=True)
-        async def create_download(
-            ctx: RunContext[PydanticRunDeps],
-            path: str,
-        ) -> str:
-            """Register a workspace file for download through the Gateway."""
-            manager = ctx.deps.workspace_manager
-            registry = ctx.deps.download_registry
-            if manager is None or registry is None:
-                raise ToolFailed("Workspace or downloads are not configured")
-            resolver = manager.getResolver(ctx.deps.owner_id)
-            if resolver is None:
-                raise ToolFailed("No workspace bound to this Session")
-            try:
-                target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
-            except PathResolverError as error:
-                raise ToolFailed(str(error)) from error
-            if not target.exists():
-                raise ToolFailed(f"File not found: {path}")
-            download_id = await asyncio.to_thread(registry.register, target)
-            return f"Download ready: download_id={download_id}, filename={target.name}"
+    @toolset.tool(sequential=True, metadata={'modes': ['session']})
+    async def create_download(
+        ctx: RunContext[PydanticRunDeps],
+        path: str,
+    ) -> str:
+        """Register a workspace file for download through the Gateway."""
+        manager = ctx.deps.workspace_manager
+        registry = ctx.deps.download_registry
+        if manager is None or registry is None:
+            raise ToolFailed("Workspace or downloads are not configured")
+        resolver = manager.getResolver(ctx.deps.owner_id)
+        if resolver is None:
+            raise ToolFailed("No workspace bound to this Session")
+        try:
+            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
+        except PathResolverError as error:
+            raise ToolFailed(str(error)) from error
+        if not target.exists():
+            raise ToolFailed(f"File not found: {path}")
+        download_id = await asyncio.to_thread(registry.register, target)
+        return f"Download ready: download_id={download_id}, filename={target.name}"
 
     return toolset

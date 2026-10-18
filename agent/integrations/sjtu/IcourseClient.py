@@ -268,3 +268,16 @@ class IcourseClient:
                 status_code=response.status_code,
             )
         return payload
+
+
+def probeIcourseSession(cookies: dict[str, str]) -> bool:
+    """Validate stored/captured cookies using the normal warm-up contract."""
+    client: IcourseClient | None = None
+    try:
+        client = IcourseClient(cookies)
+        return client.warmUp()
+    except IcourseError:
+        return False
+    finally:
+        if client is not None:
+            client.close()

@@ -11,7 +11,7 @@ from agent.runtime.RunDeps import PydanticRunDeps
 def buildAsyncInteractionToolset() -> FunctionToolset:
     toolset = FunctionToolset(id="interaction-async")
 
-    @toolset.tool(sequential=True)
+    @toolset.tool(sequential=True, metadata={'modes': ['chat', 'session']})
     def ask_user(
         _ctx: RunContext[PydanticRunDeps],
         question: str,

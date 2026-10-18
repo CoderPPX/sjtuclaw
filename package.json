@@ -9,7 +9,9 @@
     "build:katex-chunk": "bash scripts/build-katex-chunk.sh",
     "watch:webgui": "bash scripts/build-webgui.sh --watch",
     "check:webgui": "bash scripts/check-webgui-bundle.sh",
-    "test:webgui": "node --test tests/webgui_lib.test.mjs"
+    "test:webgui": "node --test tests/webgui_lib.test.mjs",
+    "test:webgui:flows": "node --test tests/webgui_flows.test.mjs",
+    "test:webgui:navigation": "node --test tests/webgui_navigation.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.1",

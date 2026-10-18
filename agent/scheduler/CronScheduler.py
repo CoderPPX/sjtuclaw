@@ -72,7 +72,9 @@ class CronScheduler(Scheduler):
         )
 
     def updateTask(self, task: SchedulerTask) -> None:
-        self.deleteTask(task.taskId)
+        # Enabled replacements are validated before add_job replaces the old job.
+        if not task.enabled:
+            self.deleteTask(task.taskId)
         self.createTask(task)
 
     def deleteTask(self, task_id: str) -> None:
