@@ -35,6 +35,18 @@ class WorkflowRegistry:
             raise ValueError(f"Workflow already registered: {spec.workflow_id}")
         self._workflows[spec.workflow_id] = spec
 
+    def replace(self, spec: WorkflowSpec) -> None:
+        """Validate before publishing a newly configured implementation."""
+        candidate = WorkflowRegistry()
+        candidate.register(spec)
+        self._workflows[spec.workflow_id] = spec
+
+    def snapshot(self) -> WorkflowRegistry:
+        """Keep an executing conversation bound to its initial workflow clients."""
+        result = WorkflowRegistry()
+        result._workflows = self._workflows.copy()
+        return result
+
     def get(self, workflow_id: str) -> WorkflowSpec | None:
         return self._workflows.get(workflow_id)
 

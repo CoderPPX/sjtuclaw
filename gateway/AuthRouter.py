@@ -5,9 +5,9 @@ Drives the Settings->认证 UI entirely over plain HTTP (no Qt bridge):
   - POST /auth/sjtu/{site}/begin  login URL + capture domain for a browser site
   - POST /auth/sjtu/jcourse       validate + persist a pasted course.sjtu.plus key
 
-Credential capture itself happens in the desktop embedded browser (Qt cookie
-listener consumes the recipes); this router only serves data and persists
-results.
+Cookie capture uses the desktop browser. Shuiyuan uses a process-local RSA
+User API Key flow shared with the standalone app; credentials never enter
+HTTP responses.
 """
 
 from __future__ import annotations
@@ -16,13 +16,22 @@ import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent.integrations.sjtu.SjtuConfig import SjtuConfig, loadSjtuConfig, saveSjtuConfig
 from agent.integrations.sjtu.CaptureRecipes import recipeForSite
 from agent.integrations.sjtu.JCourseClient import JCourseClient, JCourseError
 from agent.integrations.sjtu.IcourseClient import IcourseClient
 from agent.integrations.sjtu.JwxtClient import probeJwxtSession
+from agent.integrations.shuiyuan.ShuiyuanAuth import ShuiyuanAuth, ShuiyuanAuthError
+
+
+class ShuiyuanCancelPayload(BaseModel):
+    request_id: str = Field(min_length=1, max_length=128)
+
+
+class ShuiyuanCompletePayload(ShuiyuanCancelPayload):
+    encrypted_payload: str = Field(min_length=1, max_length=16384)
 
 
 class JCourseKeyPayload(BaseModel):
@@ -30,9 +39,11 @@ class JCourseKeyPayload(BaseModel):
 
 
 class AuthRouter:
-    """Serves the SJTU authentication surface (stateless; reads config on demand)."""
+    """Serves authentication with isolated, expiring Shuiyuan authorization requests."""
 
-    def __init__(self, sjtu_reloader: Any = None, login_opener: Any = None, login_closer: Any = None) -> None:
+    def __init__(self, sjtu_reloader: Any = None, login_opener: Any = None, login_closer: Any = None,
+                 shuiyuan_reloader: Any = None) -> None:
+        self._shuiyuan_auth = ShuiyuanAuth(shuiyuan_reloader)
         self._sjtu_reloader = sjtu_reloader
         #: Optional zero-arg getter returning the desktop login-window opener
         #: (or None). Late-bound: the desktop shell registers after the router
@@ -52,6 +63,7 @@ class AuthRouter:
                 "jwxt": {"configured": config.hasJwxt},
                 "icourse": {"configured": config.hasIcourse},
                 "my_sjtu": {"enabled": config.hasMysjtu},
+                "shuiyuan": await asyncio.to_thread(self._shuiyuan_auth.status, probe),
             }
             if probe:
                 # Live liveness checks where feasible.
@@ -60,8 +72,20 @@ class AuthRouter:
                 result["icourse"]["valid"] = await self._probeIcourse(config)
             return result
 
+        @router.post("/shuiyuan/complete")
+        async def completeShuiyuan(payload: ShuiyuanCompletePayload) -> dict[str, bool]:
+            try:
+                return await asyncio.to_thread(self._shuiyuan_auth.complete, payload.request_id, payload.encrypted_payload)
+            except ShuiyuanAuthError as error:
+                raise HTTPException(status_code=error.status_code, detail=str(error)) from None
+
         @router.post("/{site}/begin")
         async def begin(site: str) -> dict[str, Any]:
+            if site == "shuiyuan":
+                try:
+                    return await asyncio.to_thread(self._shuiyuan_auth.begin)
+                except ShuiyuanAuthError as error:
+                    raise HTTPException(status_code=error.status_code, detail=str(error)) from None
             recipe = recipeForSite(site)
             if recipe is None:
                 raise HTTPException(status_code=404, detail=f"未知站点: {site}")
@@ -84,7 +108,11 @@ class AuthRouter:
             return payload
 
         @router.post("/{site}/cancel")
-        async def cancel(site: str) -> dict[str, bool]:
+        async def cancel(site: str, payload: ShuiyuanCancelPayload | None = None) -> dict[str, bool]:
+            if site == "shuiyuan":
+                if payload is None:
+                    raise HTTPException(status_code=422, detail="Missing sign-in request.")
+                return self._shuiyuan_auth.cancel(payload.request_id)
             if recipeForSite(site) is None:
                 raise HTTPException(status_code=404, detail=f"未知站点: {site}")
             closer = self._login_closer() if callable(self._login_closer) else None

@@ -85,6 +85,8 @@ _workflow_registry: WorkflowRegistry | None = None
 _workflow_run_store: RunStore | None = None
 _interaction_broker: InteractionBroker | None = None
 _pydantic_runner: PydanticConversationRunner | None = None
+_shuiyuan_client: ShuiyuanClient | None = None
+_auxiliary_client: PydanticCatalogClient | None = None
 _sjtu_config: SjtuConfig | None = None
 _jcourse_client: Any | None = None
 _jwxt_client: Any | None = None
@@ -118,6 +120,7 @@ def _buildRuntime() -> None:
     global _model_name, _model_catalog, _context_builder, _runtime_config, _command_registry
     global _integration_registry, _workflow_registry, _workflow_run_store
     global _sjtu_config, _jcourse_client, _jwxt_client, _icourse_client, _mysjtu_browser
+    global _shuiyuan_client, _auxiliary_client
 
     if _pydantic_runner is not None:
         return
@@ -127,6 +130,7 @@ def _buildRuntime() -> None:
     config = default_context.config
     _model_name = f"{default_context.selection.provider_id}:{config.model}"
     auxiliary_client = PydanticCatalogClient(_model_catalog)
+    _auxiliary_client = auxiliary_client
     rc = RuntimeConfig()
     cb = ContextBuilder(rc)
     _runtime_config = rc
@@ -271,7 +275,7 @@ def _buildRuntime() -> None:
 
     activation = _integration_registry.activateAll(None)
     if _shuiyuan_client is None:
-        print("[runtime] Shuiyuan API key not configured; run 'python -m app.shuiyuan' to set up.")
+        print("[runtime] Shuiyuan is not configured; sign in from Settings -> Authentication.")
     if _canvas_client is None:
         print(
             "[runtime] Canvas token not configured; set 'token' in config/canvas.json",
@@ -522,6 +526,27 @@ def notifyLocaleChanged() -> None:
     except Exception:
         pass
 
+def reloadShuiyuan() -> None:
+    """Prepare everything before publishing new clients; failures remain visible."""
+    global _shuiyuan_client
+    if _pydantic_runner is None or _workflow_registry is None or _auxiliary_client is None:
+        raise RuntimeError("Runtime is not initialized")
+    config = loadShuiyuanConfig()
+    if not config.hasApiKey:
+        raise ValueError("Shuiyuan authorization is missing")
+    client = ShuiyuanClient(config)
+    spec = ShuiyuanDeepSearchWorkflow(client, _auxiliary_client, loadWorkflowConfig()).spec()
+    # Validation and any configuration I/O happen before the live state changes.
+    candidate = WorkflowRegistry()
+    candidate.register(spec)
+    if _integration_registry is not None and _integration_registry.get("shuiyuan") is None:
+        raise RuntimeError("Shuiyuan integration is not registered")
+    _pydantic_runner.updateShuiyuanClient(client, spec)
+    _shuiyuan_client = client
+    if _integration_registry is not None:
+        _integration_registry.setActive("shuiyuan", True)
+
+
 def reloadSjtu() -> str:
     """Re-read config/sjtu.json and swap the SJTU integration clients live.
 
@@ -606,6 +631,7 @@ def buildGatewayApp(session_manager: ConversationService):
         model_reloader=reloadModels,
         model_catalog=getModelCatalog(),
         sjtu_reloader=reloadSjtu,
+        shuiyuan_reloader=reloadShuiyuan,
         sjtu_login_opener=getSjtuLoginOpener,
         sjtu_login_closer=getSjtuLoginCloser,
         workspace_manager=getWorkspaceManager(),

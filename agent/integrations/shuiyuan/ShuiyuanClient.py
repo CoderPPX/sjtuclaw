@@ -30,8 +30,8 @@ class ShuiyuanClient:
         self._config: ShuiyuanConfig = config
         self._site: str = config.site_url.rstrip("/")
         self._headers: dict[str, str] = {"User-Api-Key": config.api_key}
-        if config.api_username:
-            self._headers["User-Api-Client"] = config.api_username
+        if config.client_id:
+            self._headers["User-Api-Client-Id"] = config.client_id
         self._timeout: float = timeout
         self._cached_username: str = ""
         self._post_locks: dict[int, threading.RLock] = defaultdict(threading.RLock)
@@ -45,8 +45,9 @@ class ShuiyuanClient:
         """Get the authenticated user's username (lazy-cached after first call)."""
         if not self._cached_username:
             data = self._get("/session/current.json")
-            user = data.get("current_user") or {}
-            self._cached_username = str(user.get("username", ""))
+            user = data.get("current_user") if isinstance(data, dict) else None
+            username = user.get("username") if isinstance(user, dict) else None
+            self._cached_username = username.strip() if isinstance(username, str) else ""
         return self._cached_username
 
     def search(self, query: str, page: int = 1) -> dict:
@@ -106,7 +107,7 @@ class ShuiyuanClient:
                 resp = httpx.get(url, params=params, headers=self._headers,
                                  timeout=self._timeout)
             if resp.status_code == 401:
-                raise ShuiyuanApiError("API key invalid or expired (401)")
+                raise ShuiyuanApiError("API key invalid or expired (401)", 401)
             if resp.status_code == 429:
                 raise ShuiyuanApiError("Rate limited (429) - try later")
             resp.raise_for_status()
@@ -229,7 +230,7 @@ class ShuiyuanClient:
                     timeout=self._timeout,
                 )
             if resp.status_code == 401:
-                raise ShuiyuanApiError("API key invalid or expired (401)")
+                raise ShuiyuanApiError("API key invalid or expired (401)", 401)
             if resp.status_code == 429:
                 raise ShuiyuanApiError("Rate limited (429) - try later")
             resp.raise_for_status()
@@ -247,7 +248,7 @@ class ShuiyuanClient:
                 resp = httpx.get(url, params=params, headers=self._headers,
                                  timeout=self._timeout)
             if resp.status_code == 401:
-                raise ShuiyuanApiError("API key invalid or expired (401)")
+                raise ShuiyuanApiError("API key invalid or expired (401)", 401)
             if resp.status_code == 429:
                 raise ShuiyuanApiError("Rate limited (429) - try later")
             resp.raise_for_status()
@@ -262,7 +263,7 @@ class ShuiyuanClient:
                 resp = httpx.post(url, data=data, headers=self._headers,
                                   timeout=self._timeout)
             if resp.status_code == 401:
-                raise ShuiyuanApiError("API key invalid or expired (401)")
+                raise ShuiyuanApiError("API key invalid or expired (401)", 401)
             if resp.status_code == 429:
                 raise ShuiyuanApiError("Rate limited (429) - try later")
             resp.raise_for_status()
@@ -281,7 +282,7 @@ class ShuiyuanClient:
                     timeout=self._timeout,
                 )
             if resp.status_code == 401:
-                raise ShuiyuanApiError("API key invalid or expired (401)")
+                raise ShuiyuanApiError("API key invalid or expired (401)", 401)
             if resp.status_code == 429:
                 raise ShuiyuanApiError("Rate limited (429) - try later")
             resp.raise_for_status()
@@ -324,7 +325,7 @@ class ShuiyuanClient:
                 else:
                     raise ShuiyuanApiError("Too many download redirects")
             if resp.status_code == 401:
-                raise ShuiyuanApiError("API key invalid or expired (401)")
+                raise ShuiyuanApiError("API key invalid or expired (401)", 401)
             if resp.status_code == 429:
                 raise ShuiyuanApiError("Rate limited (429) - try later")
             resp.raise_for_status()

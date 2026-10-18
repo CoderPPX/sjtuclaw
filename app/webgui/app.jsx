@@ -1102,6 +1102,7 @@ function useDialogLifecycle(onClose, initialFocusRef) {
 
 /* ── Settings: Auth tab (SJTU credentials) ───────────────────────── */
 const SJTU_SITES = [
+  {key: "shuiyuan", host: "shuiyuan.sjtu.edu.cn", method: "discourse"},
   {key: "jcourse", host: "course.sjtu.plus", method: "key"},
   {key: "jwxt", host: "i.sjtu.edu.cn", method: "browser"},
   {key: "icourse", host: "icourse163.org", method: "browser"},
@@ -1122,6 +1123,95 @@ function authState(site, status) {
     : entry.valid === true
       ? {tone: "on", label: tr("settings.auth.signedIn")}
       : {tone: "idle", label: tr("settings.auth.configured")};
+}
+
+function ShuiyuanAuthCard({site, status, onSaved}) {
+  const state = authState(site, status);
+  const [pending, setPending] = useState(null);
+  const [payload, setPayload] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const mounted = useRef(false), pendingRef = useRef(null), busyRef = useRef(false);
+  const cancelRequest = request => requestJson("/auth/sjtu/shuiyuan/cancel", {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({request_id:request.request_id}),
+  });
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (pendingRef.current) cancelRequest(pendingRef.current).catch(()=>{});
+      pendingRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(() => {
+      cancelRequest(pending).catch(()=>{});
+      pendingRef.current = null; setPending(null); setPayload("");
+      setError(tr("settings.auth.authorizationExpired"));
+    }, pending.expires_in * 1000);
+    return () => clearTimeout(timer);
+  }, [pending]);
+  const begin = async () => {
+    if (busyRef.current) return;
+    busyRef.current=true; setBusy("begin"); setError("");
+    try {
+      const data=await requestJson("/auth/sjtu/shuiyuan/begin", {method:"POST"});
+      if (!mounted.current) { cancelRequest(data).catch(()=>{}); return; }
+      // Use a real link so desktop and browser popup policies both allow it.
+      const url=new URL(data.auth_url);
+      if (url.protocol!=="https:" || url.username || url.password || !data.request_id) throw new Error(tr("settings.authStartFailed"));
+      pendingRef.current=data; setPending(data); setPayload("");
+    } catch(e) { if(mounted.current) setError(errorMessage(e,tr("settings.authStartFailed"))); }
+    finally {busyRef.current=false; if(mounted.current) setBusy("");}
+  };
+  const cancel = async () => {
+    if (busyRef.current || !pendingRef.current) return;
+    busyRef.current=true; setBusy("cancel"); setError("");
+    try {
+      await cancelRequest(pendingRef.current);
+      pendingRef.current=null;
+      if(mounted.current) {setPending(null);setPayload("");}
+    } catch(e) {if(mounted.current) setError(errorMessage(e,tr("settings.auth.cancelFailed")));}
+    finally {busyRef.current=false;if(mounted.current) setBusy("");}
+  };
+  const save = async () => {
+    if (busyRef.current || !pendingRef.current || !payload.trim()) return;
+    busyRef.current=true;setBusy("save");setError("");
+    try {
+      await requestJson("/auth/sjtu/shuiyuan/complete", {
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({request_id:pendingRef.current.request_id,encrypted_payload:payload.trim()}),
+      });
+      pendingRef.current=null;
+      if(mounted.current) {setPending(null);setPayload("");onSaved();}
+    } catch(e) {if(mounted.current) setError(errorMessage(e,tr("settings.saveFailed")));}
+    finally {busyRef.current=false;if(mounted.current) setBusy("");}
+  };
+  return <section className="mc-card auth-site" data-auth-site="shuiyuan">
+    <div className="auth-site-head">
+      <span className={"auth-pill "+state.tone}><i className="dot"/>{state.label}</span>
+      <strong className="auth-site-id">{site.host} · {tr("settings.site.shuiyuan")}</strong>
+      <div className="auth-site-actions">{pending
+        ? <a className="auth-action" href={pending.auth_url} target="_blank" rel="noopener noreferrer">{tr("settings.auth.openAuthorization")}</a>
+        : <button className="dialog-cancel" type="button" disabled={!!busy} onClick={begin}>
+          {busy?tr("settings.auth.checking"):tr("settings.auth.signIn")}
+        </button>}</div>
+    </div>
+    {pending && <div className="auth-authorization">
+      <textarea className="mc-input auth-response" rows={3} maxLength={16384} value={payload} disabled={!!busy}
+        autoComplete="off" spellCheck={false} aria-label={tr("settings.auth.encryptedResponse")}
+        placeholder={tr("settings.auth.encryptedResponse")} onChange={e=>setPayload(e.target.value)}/>
+      <div className="auth-authorization-actions">
+        <button className="dialog-cancel" type="button" disabled={!!busy} onClick={cancel}>{tr("common.cancel")}</button>
+        <button className="dialog-confirm" type="button" disabled={!!busy||!payload.trim()} onClick={save}>
+          {busy==="save"?tr("settings.auth.verifying"):tr("common.save")}
+        </button>
+      </div>
+    </div>}
+    {(error || status?.shuiyuan?.error) && <div className="auth-error" role="alert">{error || status.shuiyuan.error}</div>}
+  </section>;
 }
 
 function AuthTab({ flash, notice }) {
@@ -1188,6 +1278,8 @@ function AuthTab({ flash, notice }) {
       </button>
     </div>
     <div className="mc-list auth-list">{SJTU_SITES.map(site=>{
+      if (site.method==="discourse") return <ShuiyuanAuthCard key={site.key} site={site} status={status}
+        onSaved={()=>{setStatus(previous=>({...previous,shuiyuan:{configured:true,valid:true}}));refresh(false);}}/>;
       const state=authState(site,status), signingIn=active?.site===site.key;
       const showKey=site.method==="key" && (editingKey || status?.jcourse?.configured===false);
       return <section className="mc-card auth-site" key={site.key}>

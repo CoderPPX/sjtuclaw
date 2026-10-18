@@ -89,7 +89,9 @@ Gateway 检查 Host 并拒绝跨来源的浏览器 API 请求；默认接受 loc
 
 `app/pet`、`app/feishu` 为保留的旧入口源码，不属于当前运行兼容性与测试范围。
 
-首次使用水源时运行：
+水源认证可以在 Settings → Authentication 中完成：点击 Sign in，打开授权页面，授权后粘贴加密响应并保存。验证成功后，工具和 DeepSearch 工作流立即更新，无需重启。桌面版和 PC 浏览器均支持该流程。
+
+也可以使用独立授权窗口：
 
 ```bash
 python -m app.shuiyuan

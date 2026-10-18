@@ -64,5 +64,14 @@ class IntegrationRegistry:
             result[manifest.name] = self.activate(manifest.name, tool_registry)
         return result
 
+    def setActive(self, name: str, active: bool) -> None:
+        """Update activation after an integration has been reconfigured live."""
+        if name not in self._manifests:
+            raise KeyError(f"Integration not registered: {name}")
+        if active:
+            self._activated.add(name)
+        else:
+            self._activated.discard(name)
+
     def activeNames(self) -> frozenset[str]:
         return frozenset(self._activated)

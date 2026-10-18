@@ -596,6 +596,22 @@ button:active:not(:disabled) {
   margin: .72em 0;
 }
 
+/* Keep markers inside the answer column after the shared margin reset. */
+.paper-body ul,
+.paper-body ol {
+  padding-inline-start: 1.5em;
+  list-style-position: outside;
+}
+
+.paper-body ol {
+  padding-inline-start: 2.25em;
+}
+
+.paper-body li > ul,
+.paper-body li > ol {
+  margin-block: .25em;
+}
+
 /* The first/last block of an answer must not add outer spacing, otherwise the
  * gap between a tool widget and the answer text would differ by direction
  * (answer above tool vs tool above answer). */

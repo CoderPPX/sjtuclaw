@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import json
 
+from agent.persistence import atomicWriteJson
+
 SHUIYUAN_CONFIG_PATH = Path("config/shuiyuan.json")
 
 
@@ -51,13 +53,10 @@ def loadShuiyuanConfig() -> ShuiyuanConfig:
 
 def saveShuiyuanConfig(config: ShuiyuanConfig) -> None:
     """Save config/shuiyuan.json."""
-    SHUIYUAN_CONFIG_PATH.write_text(
-        json.dumps({
-            "site_url": config.site_url,
-            "api_key": config.api_key,
-            "api_username": config.api_username,
-            "client_id": config.client_id,
-            "avatar_size": config.avatar_size,
-        }, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    atomicWriteJson(SHUIYUAN_CONFIG_PATH, {
+        "site_url": config.site_url,
+        "api_key": config.api_key,
+        "api_username": config.api_username,
+        "client_id": config.client_id,
+        "avatar_size": config.avatar_size,
+    })

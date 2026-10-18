@@ -10,7 +10,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const source=await fs.readFile(root+'app/webgui/BrowserPage.py','utf8');
 const guard=source.match(/MAIN_PAGE_GUARD_SCRIPT = r"""([\s\S]*?)"""/)[1];
 const executablePath=process.env.SJTUCLAW_TEST_BROWSER || '/opt/google/chrome/chrome';
-const bundle=await build({stdin:{contents:`import {renderAssistantMarkdown} from './lib/markdown.js';document.getElementById('content').innerHTML=renderAssistantMarkdown('[external](https://external.example/link) [relative](/other) [anchor](#part) [download](/downloads/synthetic) [mail](mailto:synthetic@example.invalid)');`,resolveDir:root+'app/webgui',loader:'js'},bundle:true,write:false,format:'iife'});
+const bundle=await build({stdin:{contents:`import {renderAssistantMarkdown} from './lib/markdown.js';window.renderMarkdown=renderAssistantMarkdown;document.getElementById('content').innerHTML=renderAssistantMarkdown('[external](https://external.example/link) [relative](/other) [anchor](#part) [download](/downloads/synthetic) [mail](mailto:synthetic@example.invalid)');`,resolveDir:root+'app/webgui',loader:'js'},bundle:true,write:false,format:'iife'});
 let browser;
 test.before(async()=>{browser=await chromium.launch({headless:true,executablePath});});
 test.after(async()=>{await browser?.close();});
@@ -78,5 +78,43 @@ test('desktop document script blocks zoom and synthetic links without affecting 
     await page.getByRole('link',{name:'external',exact:true}).click();
     const popup=await pending;await popup.waitForLoadState();
     assert.equal(popup.url(),'https://external.example/link');await popup.close();
+  }finally{await context.close();}
+});
+
+
+test('Markdown list markers stay within the answer column and wrapped lines align',async()=>{
+  const {context,page}=await fixture(false);
+  try {
+    const index=await fs.readFile(root+'app/webgui/index.html','utf8');
+    const inline=index.match(/<style>([\s\S]*?)<\/style>/)[1];
+    await page.addStyleTag({content:inline});
+    for(const path of ['app.css','chatgpt.css'])await page.addStyleTag({content:await fs.readFile(root+'app/webgui/'+path,'utf8')});
+    await page.addStyleTag({content:'body{display:block;overflow:auto}#content{width:420px;margin:32px}.paper-body{font-family:Arial,sans-serif}'});
+    const source='可能的原因：\n\n- 用户名拼写不完全准确，这段示例内容足够长，需要换行来检查列表正文的对齐方式。\n- 账号状态发生变化\n  - 嵌套原因\n\n后续说明。\n\n98. 第一项\n99. 第二项\n100. 第三项\n\n- 松散列表第一段\n\n  同一项的第二段\n\n- 松散列表第二项';
+    await page.evaluate(source=>{document.getElementById('content').className='paper-body';document.getElementById('content').innerHTML=window.renderMarkdown(source);},source);
+    for(const theme of ['dark','light']) {
+      await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+      const geometry=await page.evaluate(()=>{
+        const body=document.querySelector('.paper-body'),list=body.querySelector('ul'),item=list.firstElementChild;
+        const range=document.createRange();range.selectNodeContents(item.firstChild);
+        const lines=[...range.getClientRects()].filter(rect=>rect.width>0);
+        const nested=list.querySelector('ul'),ordered=body.querySelector('ol');
+        return {left:body.getBoundingClientRect().left,itemLeft:item.getBoundingClientRect().left,
+          lineLefts:lines.map(rect=>rect.left),marker:getComputedStyle(item).listStylePosition,
+          indent:parseFloat(getComputedStyle(list).paddingInlineStart),
+          nestedLeft:nested.firstElementChild.getBoundingClientRect().left,
+          nestedMargin:parseFloat(getComputedStyle(nested).marginTop),
+          orderedLeft:ordered.firstElementChild.getBoundingClientRect().left};
+      });
+      assert.equal(geometry.marker,'outside');
+      assert.ok(geometry.indent>=20 && geometry.indent<=28);
+      assert.ok(geometry.itemLeft>geometry.left);
+      assert.ok(geometry.lineLefts.length>=2);
+      assert.ok(geometry.lineLefts.every(left=>Math.abs(left-geometry.itemLeft)<1));
+      assert.ok(geometry.nestedLeft>geometry.itemLeft);
+      assert.ok(geometry.nestedMargin<=4);
+      assert.ok(geometry.orderedLeft>geometry.itemLeft);
+      await page.screenshot({path:`/tmp/markdown-lists-${theme}.png`});
+    }
   }finally{await context.close();}
 });

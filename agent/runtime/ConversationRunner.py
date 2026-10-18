@@ -5,8 +5,10 @@ from agent.providers.AuxiliaryUsage import auxiliaryUsage
 from dataclasses import asdict
 from agent.runtime.ToolResultPolicy import serialize
 from agent.shell.CommandExecutor import CommandExecutor
+from agent.workflows.Workflow import WorkflowSpec
 
 import asyncio
+import threading
 from contextlib import nullcontext
 import anyio
 from pathlib import Path
@@ -117,6 +119,7 @@ class PydanticConversationRunner:
         self._workflow_run_store = workflow_run_store
         self._canvas_client = canvas_client
         self._auxiliary_llm = auxiliary_llm
+        self._integration_lock = threading.RLock()
         self._shuiyuan_client = shuiyuan_client
         self._jcourse_client = jcourse_client
         self._jwxt_client = jwxt_client
@@ -138,6 +141,12 @@ class PydanticConversationRunner:
             # `search_tools` definition.
             capabilities=[ToolSearch(strategy="keywords")],
         )
+
+    def updateShuiyuanClient(self, client: Any, workflow_spec: WorkflowSpec) -> None:
+        """Publish the client and workflow together, retaining per-run snapshots."""
+        with self._integration_lock:
+            self._workflow_registry.replace(workflow_spec)
+            self._shuiyuan_client = client
 
     def updateSjtuClients(
         self,
@@ -274,6 +283,9 @@ class PydanticConversationRunner:
                 scaffold = await asyncio.to_thread(prepareScaffold)
                 instructions = self._instructions(owner, scaffold)
                 history = owner.history[owner.compacted_up_to:]
+                with self._integration_lock:
+                    shuiyuan_client = self._shuiyuan_client
+                    workflows = self._workflow_registry.snapshot() if self._workflow_registry is not None else None
                 deps = PydanticRunDeps(
                     owner_id=owner_id,
                     owner_type=owner_type,
@@ -288,11 +300,11 @@ class PydanticConversationRunner:
                     attachment_service=self._attachment_service,
                     download_registry=self._download_registry,
                     skill_registry=self._skill_registry,
-                    workflow_registry=self._workflow_registry,
+                    workflow_registry=workflows,
                     workflow_run_store=self._workflow_run_store,
                     canvas_client=self._canvas_client,
                     auxiliary_llm=self._auxiliary_llm,
-                    shuiyuan_client=self._shuiyuan_client,
+                    shuiyuan_client=shuiyuan_client,
                     jcourse_client=self._jcourse_client,
                     jwxt_client=self._jwxt_client,
                     icourse_client=self._icourse_client,

@@ -138,6 +138,7 @@ def createGatewayApp(
     model_reloader: Any = None,
     shell_reloader: Any = None,
     sjtu_reloader: Any = None,
+    shuiyuan_reloader: Any = None,
     sjtu_login_opener: Any = None,
     sjtu_login_closer: Any = None,
     workspace_manager: Any = None,
@@ -335,6 +336,7 @@ def createGatewayApp(
     from gateway.AuthRouter import AuthRouter
     app.include_router(AuthRouter(
         sjtu_reloader=sjtu_reloader,
+        shuiyuan_reloader=shuiyuan_reloader,
         login_opener=sjtu_login_opener,
         login_closer=sjtu_login_closer,
     ).createRouter())

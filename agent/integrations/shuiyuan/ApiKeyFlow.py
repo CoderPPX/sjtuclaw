@@ -105,17 +105,20 @@ def completeRequest(request: ApiKeyRequest, encrypted_payload: str) -> ApiKeyRes
     """
     try:
         decrypted = request.private_key.decrypt(
-            base64.b64decode(encrypted_payload.strip()),
+            base64.b64decode("".join(encrypted_payload.split()), validate=True),
             padding.PKCS1v15(),
         )
         payload = json.loads(decrypted)
     except Exception as e:
         raise ApiKeyFlowError(f"Failed to decrypt payload: {e}") from e
 
+    if not isinstance(payload, dict):
+        raise ApiKeyFlowError("Invalid response object")
+
     if payload.get("nonce") != request.nonce:
         raise ApiKeyFlowError("Nonce mismatch - possible replay attack")
 
     key = payload.get("key")
-    if not key:
+    if not isinstance(key, str) or not key.strip():
         raise ApiKeyFlowError("No 'key' in decrypted payload")
     return ApiKeyResult(key=key, client_id=request.client_id)

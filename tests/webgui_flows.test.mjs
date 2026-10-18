@@ -20,7 +20,7 @@ async function fixture(options={}) {
   page.on('pageerror',e=>errors.push(e.message));
   const uploadRoutes=[];
   let validationRoute, createChatRoute;
-  const state={uploadDone:false,createdSessions:[],createdTasks:[],rules:[]};
+  const state={uploadDone:false,createdSessions:[],createdTasks:[],rules:[],auth:{configured:false},authCalls:[],authFailure:true};
   await page.addInitScript(({approval})=>{
     const original=window.fetch;
     window.fetch=async function(input,init){
@@ -49,6 +49,21 @@ async function fixture(options={}) {
       const target=root+'/app/webgui/'+path.slice(8);
       const mime=path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.svg')?'image/svg+xml':'application/octet-stream';
       try{await route.fulfill({contentType:mime,body:await fs.readFile(target)});}catch{await route.fulfill({status:404,body:''});}return;
+    }
+    if(options.auth && path==='/auth/sjtu/status'){
+      await json({shuiyuan:state.auth,jcourse:{configured:false},jwxt:{configured:false},icourse:{configured:false},my_sjtu:{enabled:false}});return;
+    }
+    if(options.auth && path==='/auth/sjtu/shuiyuan/begin'){
+      state.authCalls.push({type:'begin'});
+      await json({site:'shuiyuan',request_id:'synthetic-request-'+state.authCalls.length,auth_url:'https://forum.example/user-api-key/new?nonce=synthetic',expires_in:600});return;
+    }
+    if(options.auth && path==='/auth/sjtu/shuiyuan/complete'){
+      state.authCalls.push({type:'complete',body:request.postDataJSON()});
+      if(state.authFailure){await json({detail:'Synthetic verification failure'},503);return;}
+      state.auth={configured:true,valid:true};await json({saved:true,valid:true});return;
+    }
+    if(options.auth && path==='/auth/sjtu/shuiyuan/cancel'){
+      state.authCalls.push({type:'cancel',body:request.postDataJSON()});await json({cancelled:true});return;
     }
     if(path==='/models/catalog'||path==='/config/models'){await json(catalog);return;}
     if(path==='/permissions'){await json({timeout_seconds:options.timeout??300});return;}
@@ -81,7 +96,7 @@ async function fixture(options={}) {
     if(path==='/commands/complete'){await json({kind:'none',items:[]});return;}
     await json({});
   });
-  await page.goto('http://sjtuclaw.test/');
+  await page.goto('http://sjtuclaw.test/'+(options.desktop?'?entry=webgui':''));
   if(!options.startUnselected){
     await page.locator('.session-title').filter({hasText:'chat-a'}).click();
     await page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
@@ -266,6 +281,56 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
     await f.page.waitForFunction(()=>document.querySelector('.task-toggle button[aria-selected=true]')?.textContent==='One-shot');
     assert.equal(f.state.createdTasks[1].cron_expression,'0 9 * * mon-fri');
     assert.deepEqual(f.errors,[]); await f.context.close();
+  }
+  for(const [width,locale,desktop] of [[1024,'zh_CN',false],[1440,'en',true],[1920,'zh_TW',false]]){
+    const f=await fixture({width,locale,desktop,auth:true});
+    await f.page.locator('.side-btn.settings').click();
+    await f.page.locator('#settings-tab-auth').click();
+    const card=f.page.locator('[data-auth-site="shuiyuan"]');
+    await card.locator('.auth-site-actions button').click();
+    const link=card.locator('a.auth-action');
+    await link.waitFor();
+    const header=card.locator('.auth-site-head');
+    assert.equal(await header.locator('a.auth-action').count(),1);
+    const headerBounds=await header.boundingBox(), linkBounds=await link.boundingBox();
+    assert.ok(Math.abs(linkBounds.x+linkBounds.width-headerBounds.x-headerBounds.width)<2);
+    assert.ok(Math.abs(linkBounds.y+linkBounds.height/2-headerBounds.y-headerBounds.height/2)<2);
+    const placeholder=locale==='en'?'Paste API key':locale==='zh_CN'?'粘贴 API Key':'貼上 API Key';
+    assert.equal(await card.locator('textarea').getAttribute('placeholder'),placeholder);
+    assert.equal(await card.locator('textarea').getAttribute('aria-label'),placeholder);
+    assert.equal(await link.getAttribute('target'),'_blank');
+    assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+    assert.equal(await card.locator('.dialog-confirm').isEnabled(),false);
+    const popupPromise=f.page.waitForEvent('popup');
+    await link.click();
+    const popup=await popupPromise;await popup.close();
+    assert.equal(new URL(f.page.url()).hostname,'sjtuclaw.test');
+    await card.locator('textarea').fill('synthetic encrypted response');
+    await card.locator('.dialog-confirm').click();
+    await card.getByRole('alert').filter({hasText:'Synthetic verification failure'}).waitFor();
+    assert.equal(await card.locator('textarea').inputValue(),'synthetic encrypted response');
+    f.state.authFailure=false;
+    await card.locator('.dialog-confirm').click();
+    await card.locator('textarea').waitFor({state:'detached'});
+    assert.equal(await card.locator('.auth-pill.on').count(),1);
+    assert.equal(f.state.authCalls.filter(call=>call.type==='complete').length,2);
+    assert.equal(f.state.authCalls.find(call=>call.type==='complete').body.encrypted_payload,'synthetic encrypted response');
+    assert.equal(await card.locator('.auth-error').count(),0);
+    const bounds=await card.boundingBox();
+    assert.ok(bounds.width>0 && bounds.x+bounds.width<=width);
+    await f.page.screenshot({path:`/tmp/shuiyuan-auth-${width}.png`});
+    await card.locator('.auth-site-actions button').click();
+    await card.locator('textarea').waitFor();
+    await card.locator('.auth-authorization-actions .dialog-cancel').click();
+    await card.locator('textarea').waitFor({state:'detached'});
+    assert.equal(await card.locator('.auth-pill.on').count(),1);
+    await card.locator('.auth-site-actions button').click();
+    await card.locator('textarea').waitFor();
+    await f.page.screenshot({path:`/tmp/shuiyuan-auth-expanded-${width}.png`});
+    await f.page.locator('#settings-tab-ui').click();
+    await f.page.waitForTimeout(100);
+    assert.equal(f.state.authCalls.filter(call=>call.type==='cancel').length,2);
+    assert.deepEqual(f.errors,[]);await f.context.close();
   }
 }finally{
   await browser.close();

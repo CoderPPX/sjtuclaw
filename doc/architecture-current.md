@@ -164,6 +164,25 @@ allow retry. Background revalidation remains silent. The native window has no
 static instructional paragraph; its completion control is labeled Finish.
 
 
+Shuiyuan uses the same Authentication cards, with a real external authorization
+link and an inline encrypted-response form. The Gateway and `app.shuiyuan`
+share `ShuiyuanAuth`: RSA private keys and nonce remain in process memory;
+independent request ids expire and are removed after ten minutes. Cancelled,
+expired and successfully consumed requests cannot save credentials. Verification
+uses a fresh `/session/current.json` request with `User-Api-Key` and, when
+available, `User-Api-Client-Id`. Only a nonempty current username permits saving;
+responses never return keys or account details. Transient Recheck failures retain
+the last verified state and expose a short error instead of claiming expiry.
+
+Settings saves atomically, preserving unrelated Shuiyuan settings and the old
+credentials on validation or activation failure. `reloadShuiyuan` prepares the
+client/workflow before publishing both together; subsequent Chat and Session
+runs pick them up through their existing eager/deferred policies. Each run takes
+a workflow-registry snapshot, so reauthorization retains the old client for
+already assembled runs. The independent app shares verification and persistence;
+it does not hot-reload a different running process.
+
+
 ## Harness tool exposure and loading
 
 Native function tools declare `metadata.modes` (`chat`/`session`) alongside

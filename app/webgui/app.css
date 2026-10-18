@@ -6524,3 +6524,28 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.auth-authorization {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.auth-response {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  font-family: var(--font-mono, monospace);
+  overflow-wrap: anywhere;
+}
+a.auth-action {
+  align-self: center;
+  white-space: nowrap;
+  color: var(--accent);
+  font-size: 13px;
+  text-underline-offset: 3px;
+}
+.auth-authorization-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
