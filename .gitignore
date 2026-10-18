@@ -10,6 +10,7 @@ __pycache__/
 .idea/
 
 node_modules/
+.venv/
 dist/
 build/
 

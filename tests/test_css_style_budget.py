@@ -25,7 +25,7 @@ STYLESHEETS = (WEBGUI / "app.css", WEBGUI / "chatgpt.css")
 
 #: Ceiling on selectors redefined within the same at-rule path. Lower it when
 #: the cascade is consolidated; never raise it to make this test pass.
-REDEFINED_CEILING = 477
+REDEFINED_CEILING = 300
 
 #: Whole blocks repeated verbatim inside an at-rule. Removing them needs an
 #: offset-safe rewrite of nested spans, which is not yet done; this only stops

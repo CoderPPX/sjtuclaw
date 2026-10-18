@@ -85,9 +85,6 @@ test('desktop document script blocks zoom and synthetic links without affecting 
 test('Markdown list markers stay within the answer column and wrapped lines align',async()=>{
   const {context,page}=await fixture(false);
   try {
-    const index=await fs.readFile(root+'app/webgui/index.html','utf8');
-    const inline=index.match(/<style>([\s\S]*?)<\/style>/)[1];
-    await page.addStyleTag({content:inline});
     for(const path of ['app.css','chatgpt.css'])await page.addStyleTag({content:await fs.readFile(root+'app/webgui/'+path,'utf8')});
     await page.addStyleTag({content:'body{display:block;overflow:auto}#content{width:420px;margin:32px}.paper-body{font-family:Arial,sans-serif}'});
     const source='可能的原因：\n\n- 用户名拼写不完全准确，这段示例内容足够长，需要换行来检查列表正文的对齐方式。\n- 账号状态发生变化\n  - 嵌套原因\n\n后续说明。\n\n98. 第一项\n99. 第二项\n100. 第三项\n\n- 松散列表第一段\n\n  同一项的第二段\n\n- 松散列表第二项';

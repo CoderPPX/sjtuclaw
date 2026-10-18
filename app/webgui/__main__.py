@@ -77,7 +77,9 @@ from app.desktop.Config import DesktopConfig, loadDesktopConfig, saveDesktopConf
 from app.desktop.Text import t, desktopLocale
 from app.i18n.Catalog import renderMessage
 from agent.UserMessages import errorDescriptor
-from app.desktop.Icons import applicationIcon
+from app.desktop.Identity import (
+    APP_NAME, configureDesktopApplication, desktopArguments, prepareDesktopIdentity,
+)
 from app.desktop.tray.Tray import Tray
 from app.desktop.tray.TrayBackend import TrayEntry, TrayItem, TraySeparator
 
@@ -211,8 +213,8 @@ class DesktopApp(QMainWindow):
         self._config: DesktopConfig = config
         self._tray: Tray | None = None
         self._quitting = False
-        self.setWindowTitle(t("desktop.title"))
-        self.setWindowIcon(applicationIcon())
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QApplication.windowIcon())
         self.setMinimumSize(1024, 640)
         self.resize(1200, 800)
         self._login_dialog: SJTULoginDialog | None = None
@@ -302,7 +304,7 @@ class DesktopApp(QMainWindow):
     # ── Tray ───────────────────────────────────────────────────────
     def _installTray(self) -> None:
         self._tray = Tray(
-            icon=applicationIcon(),
+            icon=self.windowIcon(),
             tooltip=t("tray.tooltipDesktop"),
             menu=self._trayMenu(),
             on_activate=self.toggleFromTray,
@@ -326,7 +328,6 @@ class DesktopApp(QMainWindow):
 
     def _onLocaleChanged(self) -> None:
         """Re-render app-owned native labels in the newly persisted language."""
-        self.setWindowTitle(t("desktop.title"))
         if self._login_dialog is not None:
             self._login_dialog.retranslate()
         if self._tray is None:
@@ -430,10 +431,10 @@ class DesktopApp(QMainWindow):
 
 
 def main() -> None:
-    qt_app: QApplication = QApplication(sys.argv)
-    # Name the app so QtWebEngine storage lands in ~/.local/share/SJTUClaw
-    # instead of a path derived from the script filename.
-    qt_app.setApplicationName("SJTUClaw")
+    prepareDesktopIdentity()
+    qt_arguments = desktopArguments(sys.argv)
+    qt_app: QApplication = QApplication(qt_arguments)
+    configureDesktopApplication(qt_app)
     desktop_config = loadDesktopConfig()
     # Closing the window hides it instead, so Qt must not treat the last
     # window going away as the end of the process.

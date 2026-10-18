@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { API, errorMessage, parseSSE, requestJson, responseError } from "./lib/api.js";
 import {
@@ -42,6 +43,13 @@ function Icon({ name, size=18 }) {
   if (name === "stop") return <svg {...common} fill="currentColor" stroke="none"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>;
   if (name === "close") return <svg {...common}><path d="m7 7 10 10M17 7 7 17"/></svg>;
   if (name === "check") return <svg {...common}><path d="m5 12 4.2 4.2L19 6.5"/></svg>;
+  if (name === "download") return <svg {...common}><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>;
+  if (name === "refresh") return <svg {...common}><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17"/></svg>;
+  if (name === "folder") return <svg {...common}><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z"/></svg>;
+  if (name === "tool") return <svg {...common}><path d="m14 6 4 4M14 6l1-3a6 6 0 0 1 6 6l-3 1-9 10a3 3 0 0 1-4-4Z"/></svg>;
+  if (name === "help") return <svg {...common}><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-1 .5-1 1-1 2M12 17h.01"/></svg>;
+  if (name === "warning") return <svg {...common}><path d="m12 3 10 18H2Z"/><path d="M12 9v5m0 3h.01"/></svg>;
+  if (name === "more") return <svg {...common}><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>;
   if (name === "copy") return <svg {...common}><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6.8A1.8 1.8 0 0 0 14.2 5H6.8A1.8 1.8 0 0 0 5 6.8v7.4A1.8 1.8 0 0 0 6.8 16H8"/></svg>;
   return null;
 }
@@ -134,12 +142,12 @@ function ConversationAttachment({ att, meta, ownerId, ownerType, onPreview }) {
     <div className={"attach-record"+(canPreview?" previewable":"")}>
       <button type="button" className="attach-record-main" disabled={!canPreview}
         onClick={()=>canPreview && onPreview && onPreview(att)}>
-        <span className="attach-record-name">📎 {att.filename}</span>
+        <span className="attach-record-name"><Icon name="paperclip" size={16}/><span>{att.filename}</span></span>
         {meta && <span className="attach-record-meta">{meta}</span>}
       </button>
       <div className="attach-record-actions">
         {canPreview && <button type="button" className="attach-record-open" onClick={()=>onPreview && onPreview(att)}>{tr("preview.open")} ↗</button>}
-        {downloadUrl && <a className="attach-download" href={downloadUrl} download={att.filename} title={tr("common.download", {filename: att.filename})} aria-label={tr("common.download", {filename: att.filename})}>↓</a>}
+        {downloadUrl && <a className="attach-download" href={downloadUrl} download={att.filename} title={tr("common.download", {filename: att.filename})} aria-label={tr("common.download", {filename: att.filename})}><Icon name="download" size={16}/></a>}
       </div>
     </div>
   );
@@ -161,7 +169,7 @@ function ImageTile({ att, ownerId, ownerType, onPreviewImage }) {
       <button type="button" className="conversation-image-preview" onClick={()=>onPreviewImage && onPreviewImage(att)} title={tr("preview.image")}>
         <img src={url + "&inline=true"} alt={att.filename}/>
       </button>
-      <a className="conversation-image-download" href={url} download={att.filename} title={tr("common.download", {filename: att.filename})}>↓</a>
+      <a className="conversation-image-download" href={url} download={att.filename} title={tr("common.download", {filename: att.filename})}><Icon name="download" size={16}/></a>
     </div>
   );
 }
@@ -408,14 +416,14 @@ function ApprovalDetails({ tool_name, arguments: args, riskHint: hint, ownerType
     return (<div className="ad">
       <div className="ad-cmd">{a.command || ""}</div>
       <div className="ad-meta">{[a.workdir || ".", a.shell, a.timeout != null ? formatRunDuration(a.timeout*1000,currentLocale()) : ""].filter(Boolean).join(" · ")}</div>
-      {hint && <div className="ad-risk">⚠ {messageText(hint.ui,typeof hint==="string"?hint:"")}</div>}
+      {hint && <div className="ad-risk"><Icon name="warning" size={15}/> {messageText(hint.ui,typeof hint==="string"?hint:"")}</div>}
     </div>);
   }
   if (tool_name === "write_file") {
     return (<div className="ad">
       <div className="ad-path">{a.operation || tool_name} → {a.resolved_path || a.path || "?"}</div>
       <ApprovalExcerpt text={a.content} maxLines={15}/>
-      {hint && <div className="ad-risk">⚠ {messageText(hint.ui,typeof hint==="string"?hint:"")}</div>}
+      {hint && <div className="ad-risk"><Icon name="warning" size={15}/> {messageText(hint.ui,typeof hint==="string"?hint:"")}</div>}
     </div>);
   }
   if (tool_name === "edit_file") {
@@ -568,7 +576,7 @@ function ProvidersTab({ flash, notice }) {
   useEffect(() => { load(); }, [load]);
 
   const save = async () => {
-    if (!draft && loadError) return <div role="alert">{loadError}<button onClick={load}>{tr("common.retry")}</button></div>;
+    if (!draft && loadError) return <div role="alert">{loadError}<button className="ui-button ui-compact" onClick={load}>{tr("common.retry")}</button></div>;
   if (!draft) return;
     // Belt and braces: the button is disabled and the reason is shown inline,
     // so this must not also raise a toast for the same problem.
@@ -704,7 +712,7 @@ function ProvidersTab({ flash, notice }) {
     return {...current, default:nextDefault, providers:{...current.providers,[providerId]:{...provider,models}}};
   });
 
-  if (!draft && loadError) return <div role="alert">{loadError}<button onClick={load}>{tr("common.retry")}</button></div>;
+  if (!draft && loadError) return <div role="alert">{loadError}<button className="ui-button ui-compact" onClick={load}>{tr("common.retry")}</button></div>;
   if (!draft) return <div className="settings-note">{tr("providers.loading")}</div>;
   const dirty = JSON.stringify(cfg) !== JSON.stringify(draft);
   const validationError = validateCatalogDraft(draft);
@@ -715,19 +723,19 @@ function ProvidersTab({ flash, notice }) {
         <section className="provider-card" key={providerId}>
           <div className="provider-card-head">
             <div><strong>{provider.name || tr("providers.unnamed")}</strong></div>
-            <button className="mc-icon-btn danger" type="button" onClick={()=>deleteProvider(providerId)} disabled={Object.keys(draft.providers).length<=1}>{tr("common.delete")}</button>
+            <button className="mc-icon-btn danger ui-button ui-compact" type="button" onClick={()=>deleteProvider(providerId)} disabled={Object.keys(draft.providers).length<=1}>{tr("common.delete")}</button>
           </div>
           <div className="provider-fields">
             <div className="mc-field"><label>{tr("providers.name")}</label><input className="mc-input" value={provider.name} onChange={e=>updateProvider(providerId,"name",e.target.value)}/></div>
             <div className="mc-field"><label>{tr("providers.protocol")}</label><select className="mc-input" value={provider.protocol} onChange={e=>updateProvider(providerId,"protocol",e.target.value)}><option value="openai_chat">OpenAI Chat</option><option value="anthropic_messages">Anthropic Messages</option></select></div>
             <div className="mc-field wide"><label>{tr("providers.baseUrl")}</label><input className="mc-input mono" value={provider.base_url} onChange={e=>updateProvider(providerId,"base_url",e.target.value)}/></div>
-            <div className="mc-field wide"><label>{tr("providers.apiKey")}</label><div className="mc-key-row"><input className="mc-input mono" type={reveal[providerId]?"text":"password"} value={provider.api_key} onChange={e=>updateProvider(providerId,"api_key",e.target.value)}/><button className="mc-eye" type="button" onClick={()=>setReveal(current=>({...current,[providerId]:!current[providerId]}))}>{reveal[providerId]?tr("common.hide"):tr("common.show")}</button></div></div>
+            <div className="mc-field wide"><label>{tr("providers.apiKey")}</label><div className="mc-key-row"><input className="mc-input mono" type={reveal[providerId]?"text":"password"} value={provider.api_key} onChange={e=>updateProvider(providerId,"api_key",e.target.value)}/><button className="mc-eye ui-button ui-compact" type="button" onClick={()=>setReveal(current=>({...current,[providerId]:!current[providerId]}))}>{reveal[providerId]?tr("common.hide"):tr("common.show")}</button></div></div>
           </div>
           <div className="provider-models">
             {Object.entries(provider.models).map(([modelId, model]) => {
               const isDefault = draft.default?.provider_id===providerId && draft.default.model_name===modelId;
               return <div className={"provider-model"+(isDefault?" default":"")} key={modelId}>
-                <div className="provider-model-head"><div><strong>{modelId}</strong></div><div>{isDefault?<span className="mc-pill">{tr("providers.default")}</span>:<button className="mc-icon-btn" type="button" onClick={()=>setDefault(providerId,modelId)}>{tr("providers.setDefault")}</button>}<button className="mc-icon-btn danger" type="button" onClick={()=>deleteModel(providerId,modelId)} disabled={Object.keys(provider.models).length<=1}>{tr("common.delete")}</button></div></div>
+                <div className="provider-model-head"><div><strong>{modelId}</strong></div><div>{isDefault?<span className="mc-pill">{tr("providers.default")}</span>:<button className="mc-icon-btn ui-button ui-compact" type="button" onClick={()=>setDefault(providerId,modelId)}>{tr("providers.setDefault")}</button>}<button className="mc-icon-btn danger ui-button ui-compact" type="button" onClick={()=>deleteModel(providerId,modelId)} disabled={Object.keys(provider.models).length<=1}>{tr("common.delete")}</button></div></div>
                 <div className="provider-model-grid">
                   <div className="mc-field"><label>{tr("providers.modelName")}</label><ModelNameInput value={modelId} onCommit={value=>{
                     if (value !== modelId && provider.models[value]) return false;
@@ -743,13 +751,13 @@ function ProvidersTab({ flash, notice }) {
                 <div className="provider-capabilities"><label><input type="checkbox" checked={!!model.capabilities.tools} onChange={e=>updateCapability(providerId,modelId,"tools",e.target.checked)}/> {tr("providers.tools")}</label><label><input type="checkbox" checked={!!model.capabilities.vision} onChange={e=>updateCapability(providerId,modelId,"vision",e.target.checked)}/> {tr("providers.vision")}</label></div>
               </div>;
             })}
-            <button className="mc-add-btn compact" type="button" onClick={()=>addModel(providerId)}>{tr("providers.addModel")}</button>
+            <button className="mc-add-btn compact ui-button ui-compact" type="button" onClick={()=>addModel(providerId)}>{tr("providers.addModel")}</button>
           </div>
         </section>
       ))}
-      <button className="mc-add-btn" type="button" onClick={addProvider}>{tr("providers.addProvider")}</button>
+      <button className="mc-add-btn ui-button ui-compact" type="button" onClick={addProvider}>{tr("providers.addProvider")}</button>
       {validationError && <div className="mc-flash error">{validationError}</div>}
-      <div className="mc-footer provider-save"><button className="mc-icon-btn" type="button" disabled={!dirty||saving} onClick={()=>setDraft(JSON.parse(JSON.stringify(cfg)))}>{tr("common.revert")}</button><button className="dialog-confirm" type="button" disabled={!dirty||saving||!!validationError} onClick={save}>{saving?tr("common.saving"):tr("providers.save")}</button></div>
+      <SettingsSaveRow><button className="dialog-cancel ui-button" type="button" disabled={!dirty||saving} onClick={()=>setDraft(JSON.parse(JSON.stringify(cfg)))}>{tr("common.revert")}</button><button className="dialog-confirm ui-button" type="button" disabled={!dirty||saving||!!validationError} onClick={save}>{saving?tr("common.saving"):tr("providers.save")}</button></SettingsSaveRow>
     </div>
   );
 }
@@ -831,7 +839,7 @@ function RuntimeTab({ flash, notice }) {
     } catch(e) { flash(errorMessage(e,tr("settings.saveFailed"))); }
     finally { setSaving(false); }
   };
-  if (error) return <div role="alert">{error}<button onClick={load}>{tr("common.retry")}</button></div>;
+  if (error) return <div role="alert">{error}<button className="ui-button ui-compact" onClick={load}>{tr("common.retry")}</button></div>;
   if (!vals) return <div className="settings-note">{tr("common.loading")}</div>;
   const dirty = JSON.stringify(vals)!==JSON.stringify(saved);
   const field = key => <RuntimeNumberField key={key} label={tr(RUNTIME_NUMERIC_RULES[key].labelKey)} value={vals[key]} min="1" onValueChange={value=>setVals(current=>({...current,[key]:value}))}/>;
@@ -845,7 +853,7 @@ function RuntimeTab({ flash, notice }) {
         {shellError && <div role="alert">{shellError}</div>}
       </div>
     </div>
-    <div className="settings-save-row"><button className="dialog-cancel" type="button" disabled={!dirty||saving} onClick={()=>setVals({...saved})}>{tr("common.revert")}</button><button className="dialog-confirm" onClick={save} disabled={!dirty||saving||!!parseRuntimeDraft(vals).error}>{saving?tr("common.saving"):tr("common.save")}</button></div>
+    <SettingsSaveRow><button className="dialog-cancel ui-button" type="button" disabled={!dirty||saving} onClick={()=>setVals({...saved})}>{tr("common.revert")}</button><button className="dialog-confirm ui-button" onClick={save} disabled={!dirty||saving||!!parseRuntimeDraft(vals).error}>{saving?tr("common.saving"):tr("common.save")}</button></SettingsSaveRow>
   </div>;
 }
 
@@ -879,7 +887,7 @@ function PersonaField({ flash, notice }) {
     <div>
       <div className="settings-section-label persona-label">{tr("settings.persona")}</div>
       <div className="settings-field"><textarea value={soul ?? ""} onChange={e=>setSoul(e.target.value)}/></div>
-      <div className="settings-save-row"><button className="dialog-confirm" onClick={save} disabled={saving || soul === null}>{tr("common.save")}</button></div>
+      <SettingsSaveRow><button className="dialog-confirm ui-button" onClick={save} disabled={saving || soul === null}>{tr("common.save")}</button></SettingsSaveRow>
     </div>
   );
 }
@@ -988,7 +996,7 @@ function UITab({theme, setTheme, accent, setAccent, onLocaleChange, flash, notic
         ))}
       </div>
       <div className="settings-section-label locale-label">{tr("settings.language")}</div>
-      <select className="locale-select" value={currentLocale()}
+      <select className="mc-input locale-select" value={currentLocale()}
         onChange={(e)=>onLocaleChange(e.target.value)}>
         {LOCALES.map(id => <option key={id} value={id}>{LOCALE_LABELS[id]}</option>)}
       </select>
@@ -1054,13 +1062,13 @@ function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect
           {isText && <button className="preview-text-action" onClick={() => setWrap(v=>!v)}>{tr(wrap?"preview.noWrap":"preview.wrap")}</button>}
           {isText && !current.loading && !current.error && <span className="preview-copy"><CopyButton text={current.text} label={tr(current.truncated?"preview.copyVisible":"common.copy")}/></span>}
           {isImg && <button className="preview-text-action" onClick={() => setZoomed(v=>!v)}>{tr(zoomed?"preview.fit":"preview.actual")}</button>}
-          <a className="preview-action" href={downloadUrl} download={att.filename} title={tr("common.download", {filename:att.filename})} aria-label={tr("common.download", {filename:att.filename})}>↓</a>
-          <button className="preview-action" onClick={onClose} title={tr("composer.closePreview")} aria-label={tr("composer.closePreview")}>×</button>
+          <a className="preview-action ui-icon-button" href={downloadUrl} download={att.filename} title={tr("common.download", {filename:att.filename})} aria-label={tr("common.download", {filename:att.filename})}><Icon name="download" size={16}/></a>
+          <button className="preview-action ui-icon-button" onClick={onClose} title={tr("composer.closePreview")} aria-label={tr("composer.closePreview")}><Icon name="close" size={16}/></button>
         </div>
       </div>
       <div className={"preview-body"+(isImg?" image":"")+(isText?" text":"")}>
         {(isText || isImg) && current.loading && <div className="preview-loading" role="status">{tr("preview.loading")}</div>}
-        {current.error && <div className="preview-error" role="alert">{tr("preview.failed")} <button onClick={()=>setRetry(v=>v+1)}>{tr("preview.retry")}</button></div>}
+        {current.error && <div className="preview-error" role="alert">{tr("preview.failed")} <button className="ui-button ui-compact" onClick={()=>setRetry(v=>v+1)}>{tr("preview.retry")}</button></div>}
         {isImg && !current.error && <img key={rawUrl+retry} src={rawUrl} alt={att.filename} className={zoomed?"zoomed":""}
           onLoad={()=>setState({key:rawUrl, loading:false, error:"", text:"", truncated:false})}
           onError={()=>setState({key:rawUrl, loading:false, error:tr("preview.imageFailed"), text:"", truncated:false})}
@@ -1203,7 +1211,7 @@ function ShuiyuanAuthCard({site, status, onSaved}) {
       <strong className="auth-site-id">{site.host} · {tr("settings.site.shuiyuan")}</strong>
       <div className="auth-site-actions">{pending
         ? <a className="auth-action" href={pending.auth_url} target="_blank" rel="noopener noreferrer">{tr("settings.auth.openAuthorization")}</a>
-        : <button className="dialog-confirm" type="button" disabled={!!busy} onClick={begin}>
+        : <button className="dialog-confirm ui-button" type="button" disabled={!!busy} onClick={begin}>
           {busy?tr("settings.auth.checking"):tr("settings.auth.signIn")}
         </button>}</div>
     </div>
@@ -1212,8 +1220,8 @@ function ShuiyuanAuthCard({site, status, onSaved}) {
         autoComplete="off" spellCheck={false} aria-label={tr("settings.auth.encryptedResponse")}
         placeholder={tr("settings.auth.encryptedResponse")} onChange={e=>setPayload(e.target.value)}/>
       <div className="auth-authorization-actions">
-        <button className="dialog-cancel" type="button" disabled={!!busy} onClick={cancel}>{tr("common.cancel")}</button>
-        <button className="dialog-confirm" type="button" disabled={!!busy||!payload.trim()} onClick={save}>
+        <button className="dialog-cancel ui-button" type="button" disabled={!!busy} onClick={cancel}>{tr("common.cancel")}</button>
+        <button className="dialog-confirm ui-button" type="button" disabled={!!busy||!payload.trim()} onClick={save}>
           {busy==="save"?tr("settings.auth.verifying"):tr("common.save")}
         </button>
       </div>
@@ -1281,7 +1289,7 @@ function AuthTab({ flash, notice }) {
   };
   return <div className="auth-settings">
     <div className="auth-head">
-      <button className="dialog-cancel" type="button" onClick={()=>refresh(true)} disabled={loading}>
+      <button className="dialog-cancel ui-button" type="button" onClick={()=>refresh(true)} disabled={loading}>
         {loading?tr("settings.auth.checking"):tr("settings.auth.recheck")}
       </button>
     </div>
@@ -1295,12 +1303,12 @@ function AuthTab({ flash, notice }) {
           <span className={"auth-pill "+state.tone}><i className="dot"/>{state.label}</span>
           <strong className="auth-site-id">{site.host} · {tr(`settings.site.${site.key}`)}</strong>
           <div className="auth-site-actions">
-            {site.method==="key" && !showKey && <button className="dialog-confirm" type="button" disabled={!status}
+            {site.method==="key" && !showKey && <button className="dialog-confirm ui-button" type="button" disabled={!status}
               onClick={()=>{setEditingKey(true);setError(null);}}>{tr("settings.auth.signIn")}</button>}
             {site.method==="browser" && (signingIn ? <>
-              <button className="dialog-cancel" type="button" disabled={!!starting} onClick={()=>startLogin(site.key)}>{tr("settings.auth.showWindow")}</button>
-              <button className="dialog-cancel" type="button" disabled={!!starting} onClick={()=>cancelLogin(site.key)}>{tr("common.cancel")}</button>
-            </> : <button className="dialog-confirm" type="button" disabled={!isDesktop || !!starting} onClick={()=>startLogin(site.key)}
+              <button className="dialog-cancel ui-button" type="button" disabled={!!starting} onClick={()=>startLogin(site.key)}>{tr("settings.auth.showWindow")}</button>
+              <button className="dialog-cancel ui-button" type="button" disabled={!!starting} onClick={()=>cancelLogin(site.key)}>{tr("common.cancel")}</button>
+            </> : <button className="dialog-confirm ui-button" type="button" disabled={!isDesktop || !!starting} onClick={()=>startLogin(site.key)}
               title={!isDesktop?tr("settings.auth.desktopOnly"):undefined}>{starting===site.key?tr("settings.auth.checking"):tr("settings.auth.signIn")}</button>)}
           </div>
         </div>
@@ -1308,8 +1316,8 @@ function AuthTab({ flash, notice }) {
           <input type="password" autoComplete="off" className="mc-input" placeholder={tr("settings.auth.keyPlaceholder")} value={jkey}
             aria-label={tr("settings.auth.keyLabel")} onChange={e=>setJkey(e.target.value)}
             onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();saveJCourse();}}}/>
-          <button className="dialog-confirm" type="button" disabled={savingKey||!jkey.trim()} onClick={saveJCourse}>{savingKey?tr("settings.auth.verifying"):tr("common.save")}</button>
-          {editingKey && <button className="dialog-cancel" type="button" disabled={savingKey} onClick={()=>{setEditingKey(false);setJkey("");setError(null);}}>{tr("common.cancel")}</button>}
+          <button className="dialog-confirm ui-button" type="button" disabled={savingKey||!jkey.trim()} onClick={saveJCourse}>{savingKey?tr("settings.auth.verifying"):tr("common.save")}</button>
+          {editingKey && <button className="dialog-cancel ui-button" type="button" disabled={savingKey} onClick={()=>{setEditingKey(false);setJkey("");setError(null);}}>{tr("common.cancel")}</button>}
         </div>}
         {error?.site===site.key && <div className="auth-error" role="alert">{error.message}</div>}
       </section>;
@@ -1317,8 +1325,16 @@ function AuthTab({ flash, notice }) {
   </div>;
 }
 
+const SettingsFooterContext = createContext(null);
+
+function SettingsSaveRow({children}) {
+  const target = useContext(SettingsFooterContext);
+  return target ? createPortal(<div className="settings-save-row">{children}</div>, target) : null;
+}
+
 function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, onLocaleChange, flash, notice, initialTab }) {
   const [tab, setTab] = useState(initialTab || "ui");
+  const [footerNode, setFooterNode] = useState(null);
   const closeRef = useRef(null);
   useDialogLifecycle(onClose, closeRef);
   const tabs = [
@@ -1333,7 +1349,7 @@ function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, onLocaleC
       <div className="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="settings-head">
           <div className="title" id="settings-title">{tr("settings.title")}</div>
-          <button ref={closeRef} className="close" onClick={onClose} aria-label={tr("settings.close")}><Icon name="close"/></button>
+          <button ref={closeRef} className="close ui-icon-button" onClick={onClose} aria-label={tr("settings.close")}><Icon name="close"/></button>
         </div>
         <div className="settings-body">
           <nav className="settings-tabs" role="tablist" aria-label={tr("settings.sections")}>
@@ -1345,10 +1361,12 @@ function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, onLocaleC
               </button>
             ))}
           </nav>
+          <SettingsFooterContext.Provider value={footerNode}>
           <div className="settings-content" role="tabpanel" id={`settings-panel-${tab}`} aria-labelledby={`settings-tab-${tab}`}>
             <header className="settings-pane-head">
               <h2>{activeTab.label}</h2>
             </header>
+            <div className="settings-pane-body">
             {tab==="providers" && <ProvidersTab flash={flash} notice={notice}/>}
             {tab==="runtime" && <RuntimeTab flash={flash} notice={notice}/>}
             {tab==="auth" && <AuthTab flash={flash} notice={notice}/>}
@@ -1356,7 +1374,10 @@ function SettingsDialog({ onClose, theme, setTheme, accent, setAccent, onLocaleC
               <UITab theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent}
                 onLocaleChange={onLocaleChange} flash={flash} notice={notice}/>
             )}
+            </div>
+            <div className="settings-footer" ref={setFooterNode}/>
           </div>
+          </SettingsFooterContext.Provider>
         </div>
       </div>
     </div>
@@ -1375,8 +1396,8 @@ function RenameDialog({ item, mode, onRename, onClose }) {
         <input ref={ref} value={name} onChange={e => setName(e.target.value)}
                onKeyDown={e => { if (e.key==="Enter" && name.trim()) { onRename(ownerId, name.trim()); onClose(); } }} />
         <div className="dialog-row">
-          <button className="dialog-cancel" onClick={onClose}>{tr("common.cancel")}</button>
-          <button className="dialog-confirm" onClick={() => { onRename(ownerId, name.trim()); onClose(); }}
+          <button className="dialog-cancel ui-button" onClick={onClose}>{tr("common.cancel")}</button>
+          <button className="dialog-confirm ui-button" onClick={() => { onRename(ownerId, name.trim()); onClose(); }}
                   disabled={!name.trim() || name.trim() === item?.title}>{tr("common.confirm")}</button>
         </div>
       </div>
@@ -1402,8 +1423,8 @@ function DeleteContextDialog({ target, onDelete, onClose }) {
       <div className="dialog-title" id="delete-dialog-title">{tr(target.mode === "chat" ? "conversation.deleteChat" : "conversation.deleteSession")}</div>
       <p id="delete-dialog-name" className="delete-dialog-name">{target.title}</p>
       <div className="dialog-row">
-        <button ref={cancelRef} className="dialog-cancel" disabled={deleting} onClick={close}>{tr("common.cancel")}</button>
-        <button className="dialog-confirm dialog-danger" disabled={deleting} onClick={remove}>{tr("common.delete")}</button>
+        <button ref={cancelRef} className="dialog-cancel ui-button" disabled={deleting} onClick={close}>{tr("common.cancel")}</button>
+        <button className="dialog-confirm dialog-danger ui-button" disabled={deleting} onClick={remove}>{tr("common.delete")}</button>
       </div>
     </div>
   </div>;
@@ -1433,8 +1454,8 @@ function NewChatDialog({ onCreate, onClose }) {
           onKeyDown={e => { if (e.key==="Enter") create(); }} />
         {error && <div className="ws-validation" role="alert">{error}</div>}
         <div className="dialog-row">
-          <button className="dialog-cancel" onClick={onClose}>{tr("common.cancel")}</button>
-          <button className="dialog-confirm" onClick={create} disabled={!name.trim() || creating}>
+          <button className="dialog-cancel ui-button" onClick={onClose}>{tr("common.cancel")}</button>
+          <button className="dialog-confirm ui-button" onClick={create} disabled={!name.trim() || creating}>
             {creating ? tr("common.creating") : tr("conversation.createChat")}
           </button>
         </div>
@@ -1566,7 +1587,7 @@ function WorkspaceDialog({ onClose, createSession }) {
               {completions.map((c, i) => (
                 <div key={i} className={"ws-comp-item"+(i===compIdx?" active":"")}
                      onMouseDown={e=>{e.preventDefault(); pickCompletion(c);}}>
-                  <span className="ws-comp-icon">📁</span>
+                  <span className="ws-comp-icon"><Icon name="folder" size={16}/></span>
                   <span className="ws-comp-name">{c.name}</span>
                   <span className="ws-comp-path">{c.path}</span>
                 </div>
@@ -1586,8 +1607,8 @@ function WorkspaceDialog({ onClose, createSession }) {
         </div>
         {err && <div className="ws-validation"><span className="ws-err">{err}</span></div>}
         <div className="dialog-row">
-          <button className="dialog-cancel" onClick={onClose}>{tr("common.cancel")}</button>
-          <button className="dialog-confirm" onClick={create} disabled={creating || checking || !(val && val.valid && val.input === path)}>{creating?tr("common.creating"):tr("conversation.createSession")}</button>
+          <button className="dialog-cancel ui-button" onClick={onClose}>{tr("common.cancel")}</button>
+          <button className="dialog-confirm ui-button" onClick={create} disabled={creating || checking || !(val && val.valid && val.input === path)}>{creating?tr("common.creating"):tr("conversation.createSession")}</button>
         </div>
       </div>
     </div>
@@ -3138,10 +3159,6 @@ function App() {
             <span aria-hidden="true"><Icon name="plus"/></span>
             <span>{mode === "chat" ? tr("nav.newChat") : tr("nav.newSession")}</span>
           </button>
-          <button className="side-btn settings" onClick={() => setShowSettings(true)}>
-            <span aria-hidden="true"><Icon name="settings"/></span>
-            <span>{tr("nav.settings")}</span>
-          </button>
           <button className="side-btn tasks" onClick={openTasks} title={tr("nav.tasks")}>
             <span aria-hidden="true"><Icon name="tasks"/></span>
             <span>{tr("nav.tasks")}</span>
@@ -3167,14 +3184,20 @@ function App() {
               }} title={item.workspace||item.title}>
               <div className="session-meta">
                 <span className="session-title">{item.title}</span>
-                {mode !== "chat" && wsName && <span className="session-ws">📁 {wsName}</span>}
+                {mode !== "chat" && wsName && <span className="session-ws"><Icon name="folder" size={13}/><span>{wsName}</span></span>}
               </div>
               {ownerRun && <span className={"run-badge "+runKind}>{runKind === "approval" ? tr("session.approval") : tr("session.running")}</span>}
               <button className="more-btn" onClick={(e)=>showCtx(ownerId,mode,e)}
-                aria-label={tr("session.moreOptions", { title: item.title })} title={tr("common.moreOptions")}>⋯</button>
+                aria-label={tr("session.moreOptions", { title: item.title })} title={tr("common.moreOptions")}><Icon name="more" size={18}/></button>
             </div>
             );
           })}
+        </div>
+        <div className="side-footer">
+          <button className="side-btn settings" onClick={() => setShowSettings(true)}>
+            <span aria-hidden="true"><Icon name="settings"/></span>
+            <span>{tr("nav.settings")}</span>
+          </button>
         </div>
       </aside>
 
@@ -3242,11 +3265,11 @@ function App() {
           <div className="approval-banner" role="dialog" aria-label={tr("approval.dialog")}>
             <div className="ab-text">
               <div className="ab-head">
-                <span className="ab-tool">🔧 {pendingApproval.tool_name === "select_skill"
+                <span className="ab-tool"><Icon name="tool" size={16}/> {pendingApproval.tool_name === "select_skill"
                   ? tr("approval.skill",{name:(pendingApproval.arguments||{}).skill_name || "?"})
                   : pendingApproval.tool_name}</span>
                 {approvalCountdown > 0 &&
-                  <span className="ab-countdown">⏱ {formatRunDuration(approvalCountdown*1000,currentLocale())}</span>}
+                  <span className="ab-countdown"><Icon name="tasks" size={13}/> {formatRunDuration(approvalCountdown*1000,currentLocale())}</span>}
               </div>
               <ApprovalDetails tool_name={pendingApproval.tool_name}
                 arguments={pendingApproval.arguments} riskHint={pendingApproval.risk_hint_ui ? {ui:pendingApproval.risk_hint_ui} : pendingApproval.risk_hint}
@@ -3258,16 +3281,16 @@ function App() {
                   onChange={(e)=>setRejectDraft(e.target.value)}
                   onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); resolveApproval("reject", rejectDraft);} if(e.key==="Escape"){setRejecting(false); setRejectDraft("");} }}
                   autoFocus />
-                <button className="ab-confirm-reject" onClick={()=>resolveApproval("reject", rejectDraft)}>{tr("common.confirm")}</button>
-                <button className="ab-cancel" onClick={()=>{setRejecting(false); setRejectDraft("");}}>{tr("common.cancel")}</button>
+                <button className="ab-confirm-reject ui-button" onClick={()=>resolveApproval("reject", rejectDraft)}>{tr("common.confirm")}</button>
+                <button className="ab-cancel ui-button" onClick={()=>{setRejecting(false); setRejectDraft("");}}>{tr("common.cancel")}</button>
               </div>
             ) : (
               <div className="ab-actions">
                 {signatureFor(pendingApproval.tool_name, pendingApproval.arguments) &&
-                  <button className="ab-always" onClick={alwaysAllow}
+                  <button className="ab-always ui-button" onClick={alwaysAllow}
                           title={tr("approval.alwaysTitle",{tool:pendingApproval.tool_name})}>{tr("approval.always")}</button>}
-                <button className="ab-approve" onClick={()=>resolveApproval("approve")}>{tr("approval.approve")}</button>
-                <button className="ab-reject" onClick={()=>setRejecting(true)}>{tr("approval.reject")}</button>
+                <button className="ab-approve ui-button" onClick={()=>resolveApproval("approve")}>{tr("approval.approve")}</button>
+                <button className="ab-reject ui-button" onClick={()=>setRejecting(true)}>{tr("approval.reject")}</button>
               </div>
             )}
           </div>
@@ -3276,13 +3299,13 @@ function App() {
           <div className="ask-banner" role="dialog" aria-label={tr("interaction.dialog")}>
             <div className="ab-text">
               <div className="ab-head">
-                <span className="ab-tool">❓ {tr("interaction.needsInput")}</span>
+                <span className="ab-tool"><Icon name="help" size={16}/> {tr("interaction.needsInput")}</span>
               </div>
               <div className="ask-question">{pendingAsk.question}</div>
             </div>
             <div className="ask-actions">
               {(pendingAsk.options || []).map((opt, i) => (
-                <button key={i} className="ask-option" onClick={()=>resolveAsk(opt)}>{opt}</button>
+                <button key={i} className="ask-option ui-button" onClick={()=>resolveAsk(opt)}>{opt}</button>
               ))}
               {pendingAsk.allow_chat && (
                 <div className="ask-chat">
@@ -3290,7 +3313,7 @@ function App() {
                     onChange={(e)=>setAskDraft(e.target.value)}
                     onKeyDown={(e)=>{ if(e.key==="Enter"){e.preventDefault(); if(askDraft.trim()) resolveAsk(askDraft.trim());} }}
                     autoFocus />
-                  <button className="ask-send" disabled={!askDraft.trim()}
+                  <button className="ask-send ui-button" disabled={!askDraft.trim()}
                     onClick={()=>resolveAsk(askDraft.trim())}>{tr("common.send")}</button>
                 </div>
               )}
@@ -3298,7 +3321,7 @@ function App() {
           </div>
           )}
           {uploadPercent>0 && <div className="upload-progress"><div className="upload-progress-fill" style={{transform:`scaleX(${uploadPercent/100})`}}></div></div>}
-          <div className={"composer-row"+(mode === "session" ? " is-expanded" : "")}>
+          <div className="composer-row">
             {stagedAttachments.length > 0 && (
               <div className="composer-attachments" aria-label={tr("composer.attachments")}>
                 {stagedAttachments.map(attachment => (
@@ -3350,7 +3373,7 @@ function App() {
                         requestAnimationFrame(() => textarea.classList.remove("is-composing"));
                       }}
                       placeholder={mode === "chat" ? tr("composer.placeholder") : ""}
-                      rows={mode === "session" ? 3 : 1}/>
+                      rows={1}/>
             <div className="composer-actions">
               <div className="composer-leading">
               <label className="attach-btn" title={tr("composer.attach")}>
@@ -3392,8 +3415,8 @@ function App() {
             aria-labelledby="tasks-dialog-title" onClick={e=>e.stopPropagation()}>
             <div className="hist-head">
               <span id="tasks-dialog-title">{tr("tasks.dialogTitle")}</span>
-              <button className="hist-refresh" onClick={openTasks} title={tr("common.refresh")} aria-label={tr("tasks.refresh")}>↻</button>
-              <button className="hist-close" onClick={()=>setShowTasks(false)} aria-label={tr("tasks.close")}>✕</button>
+              <button className="hist-refresh ui-icon-button" onClick={openTasks} title={tr("common.refresh")} aria-label={tr("tasks.refresh")}><Icon name="refresh" size={18}/></button>
+              <button className="hist-close ui-icon-button" onClick={()=>setShowTasks(false)} aria-label={tr("tasks.close")}><Icon name="close" size={18}/></button>
             </div>
             <div className="hist-list">
               {/* Create form */}
@@ -3528,10 +3551,10 @@ function App() {
                     <span className="task-preview-dot"></span>
                     <span>{schedulePreview.text}</span>
                   </div>}
-                  <button className="task-create-btn" onClick={createTask}
+                  <button className="task-create-btn ui-button" onClick={createTask}
                           disabled={!currentId}>
                     <span>{tr("tasks.add")}</span>
-                    <i aria-hidden="true">+</i>
+                    <Icon name="plus" size={16}/>
                   </button>
                 </div>
               </div>
@@ -3549,9 +3572,9 @@ function App() {
                   </div>
                   <div className="hist-meta">{t.prompt}</div>
                   <div className="task-actions">
-                    <button className="task-mini" onClick={()=>triggerTaskNow(t.task_id)}>{tr("tasks.runNow")}</button>
-                    <button className="task-mini" onClick={()=>toggleTaskRuns(t.task_id)}>{taskRuns[t.task_id] ? tr("tasks.hideRuns") : tr("tasks.runs")}</button>
-                    <button className="task-mini danger" onClick={()=>cancelTask(t.task_id)}>{tr("common.cancel")}</button>
+                    <button className="task-mini ui-button ui-compact" onClick={()=>triggerTaskNow(t.task_id)}>{tr("tasks.runNow")}</button>
+                    <button className="task-mini ui-button ui-compact" onClick={()=>toggleTaskRuns(t.task_id)}>{taskRuns[t.task_id] ? tr("tasks.hideRuns") : tr("tasks.runs")}</button>
+                    <button className="task-mini danger ui-button ui-compact" onClick={()=>cancelTask(t.task_id)}>{tr("common.cancel")}</button>
                   </div>
                   {taskRuns[t.task_id] && (
                     <div className="task-runs">

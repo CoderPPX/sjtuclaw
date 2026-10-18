@@ -234,6 +234,25 @@ pages. A local Xvfb WebEngine smoke attempt aborted during test-profile creation
 before AppWebPage was constructed; full native-renderer and Windows/macOS default
 browser launch behavior were not verified in this environment.
 
+## PC interface styles
+
+`index.html` only loads the frontend assets. Foundation/detail rules live in
+`app.css`; `chatgpt.css` owns the shared tokens, controls and active layouts.
+Superseded declarations and unsupported small-screen layouts are removed rather
+than appended as another override. The CSS redefinition budget is capped at 300.
+
+The main pane is an inline-size container. Conversation and composer both use
+the same maximum 768px column relative to it, including when the scroll pane
+reserves scrollbar gutters. Chat and Session share textarea growth limits and
+compact-width measurement, keeping IME drafts uncontrolled.
+
+Settings separate the scrollable pane from a fixed footer. Each form retains
+its own state and saves through `SettingsSaveRow`, which portals its actions
+into that footer. Account credentials remain per-card operations. Ordinary,
+compact and icon controls share dimensions and states; monospace fields change
+only their font. Task, approval and ask-user surfaces use the same neutral
+palette and preserve their existing lifecycle behavior.
+
 ## UI language and display descriptors
 
 The shared en/zh_CN/zh_TW catalogs cover product controls, accessible names,

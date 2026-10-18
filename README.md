@@ -1,220 +1,146 @@
+<p align="center">
+  <img src="app/webgui/openclaw.svg" width="88" height="88" alt="SJTUClaw">
+</p>
+
 # SJTUClaw
 
-SJTUClaw 是一个本地运行的中文 AI Agent。它把多轮会话、长期记忆、上下文压缩、工具调用、工作区权限、附件、定时任务和 Skills 组织在 PydanticAI backend 中，面向 PC 浏览器与 Qt WebGUI 提供统一 Web Gateway。CLI 已移除；pet 和 feishu 源码保留，但不检查或适配新版接口兼容性。
+面向 PC 的 AI 助手，支持日常对话、文件处理和校园服务。连接自己的模型服务后，即可通过桌面应用或浏览器使用。
 
-## 功能概览
+- **对话与阅读**：上传图片、PDF，结合资料提问。
+- **处理项目文件**：选择工作目录，让助手阅读、编辑文件或运行命令。
+- **校园服务**：连接水源社区、选课社区、教务系统和中国大学 MOOC。
+- **长期任务**：保存常用记忆、创建定时任务，用 Skills 扩展工作方式。
 
-- Session：绑定一个工作区，可读写文件、运行 shell，并通过 approval 控制高风险操作。
-- Chat：不绑定工作区，支持对话、附件、允许的校园/搜索/生图能力和定时任务；外部写操作仍受审批策略约束。
-- Memory：跨 Session 的长期记忆，支持 `/memory add/list/delete`。
-- Compaction：Session/Chat 按完整 turn 和实际 token 预算自动压缩，也可使用 `/compact` 手动压缩；完整历史仍保留在本地。
-- Scheduler：支持 cron 周期任务和 ISO-8601 一次性任务，任务结果写回所属 Session 或 Chat。
-- GUI 周任务使用 `mon`–`sun` 名称，工作日为 `mon-fri`。高级 cron 与旧数字表达式沿用 APScheduler 语义（周一=0），实际下次时间由后端计算；已有任务不会自动平移星期。
-- Skills：扫描 `skills/`，支持显式 `/skill <name> <task>` 和模型自主选择；`shuiyuan-deepsearch` 提供水源社区多来源只读调研流程。
-- Workflows：在普通 Agent loop 之外提供有预算、阶段、并发和 abort 边界的长任务；当前 `shuiyuan_deepsearch` 通过通用 `run_workflow` 工具暴露。
-- Gateway/Web：提供 Session、Chat、附件、审批、任务和 Skill 管理接口及网页界面。
-- Shuiyuan：可选的 SJTU 水源论坛搜索、阅读、回复、点赞、reaction 和回复监听。
+## 快速开始
 
-## 环境要求
+准备 **Python 3.11+** 和 **Git**。普通使用不需要安装 Node.js 或构建前端。
 
-- Python 3.11+
-- Node.js 24+（仅在修改 Web UI、重新打包前端时需要）
-- Git
-
-## 快速部署
-
-以下步骤将依赖安装到当前 Python 的全局环境；本项目不创建或使用 virtualenv/venv。
+### 1. 下载项目
 
 ```bash
-git clone <repo-url> sjtuclaw
+git clone https://github.com/CoderPPX/sjtuclaw.git
 cd sjtuclaw
-python3 -m pip install --break-system-packages -r requirements.txt
 ```
 
-首次启动会自动从示例创建缺失的 `config/runtime.json` 和 `config/soul.md`，不会覆盖已有文件。无需复制模型配置；未配置模型时也可以先打开界面。
+### 2. 安装并启动
 
-在 Settings → Providers 添加模型服务，填写 `base_url`、`api_key` 和模型名称并保存，随后即可发送消息。`config/models.json` 只在保存配置时创建。也可以参考 `config/models.example.json` 手动编写；配置只保存在本机，不要提交到 Git。
+在项目目录运行对应系统的命令。依赖安装在项目内的 `.venv` 环境中。
 
-启动 Web UI（适合常驻部署）：
+**Windows（PowerShell）**
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m app.webgui
+```
+
+**macOS / Linux**
 
 ```bash
-python -m app.webserver --host 127.0.0.1 --port 8000
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m app.webgui
 ```
 
-然后访问 <http://127.0.0.1:8000>。Qt 桌面入口使用 `python -m app.webgui`；Session 通过侧栏创建并选择真实工作区。修改 Web UI 源码后再执行 `npm install` 和 `./scripts/build-webgui.sh`。
+再次启动时，只需在项目目录运行最后一条命令。Linux 首次启动还会注册 SJTUClaw 应用菜单入口，可以从该入口启动或固定到 Dock。
 
-## 配置
+### 3. 添加模型
 
-本地配置均被 `.gitignore` 忽略。启动时只初始化缺失的运行时和人格文件；模型及其他集成配置按需保存，不会把所有 example 自动复制成实际配置。已有配置无效时应修正原文件，程序不会用示例覆盖。
+打开 **设置 → 模型服务**（Settings → Providers）：
 
-其他配置：
+1. 点击“添加服务”，填写名称、协议、服务地址和 API Key。地址与密钥由你的模型服务商提供。
+2. 填写模型名称，并根据所选模型的实际能力设置上下文长度、最大输出长度、工具与多模态选项。
+3. 点击“保存模型服务”，返回聊天界面发送消息。输入框右侧可以切换模型。
 
-- `config/permissions.json`：审批模式、规则和超时。
-- `config/soul.md`：首次启动从示例创建的本地人格设定。系统提示词不是配置项，它随代码放在 `agent/context/system_prompt.md`。
-- `config/shuiyuan.json`：水源 API 配置。
-- `config/feishu.json`：保留的飞书源码配置，不属于当前兼容性验收范围。
-- `config/workflows/shuiyuan-deepsearch.json`：DeepSearch 的查询、主题、并发和总调用上限；即使被调大，代码仍保留安全上限。
+首次启动会自动创建运行设置和人格文件，无需手动复制配置。模型配置在界面保存后才会创建。
 
-## 启动
+### 通过浏览器使用
 
-Backend 使用单进程 FastAPI + asyncio Agent runs；不要使用多个 Uvicorn worker。不同 Session/Chat 可以并发，同一 owner 串行，同一 Workspace 的 Session run 串行。
+在没有桌面环境的服务器上，或希望使用自己的 PC 浏览器时，可以启动 Web 服务。
 
-Qt WebGUI：
+Windows：
+
+```powershell
+.\.venv\Scripts\python.exe -m app.webserver
+```
+
+macOS / Linux：
 
 ```bash
-python -m app.webgui
+.venv/bin/python -m app.webserver
 ```
 
-WebServer（默认监听 `127.0.0.1:8000`）：
+打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)。桌面应用也使用这个端口，两种方式选择一种运行即可。远程访问见[部署指南](doc/deployment.md)。
 
-```bash
-python -m app.webserver
-```
+## 开始使用
 
-浏览器打开 <http://127.0.0.1:8000>。Gateway 会统一调用已有 Session/Chat Runtime，不会在前端单独调用 LLM。
+### 选择对话或会话
 
-远程个人访问使用 SSH 转发，例如 `ssh -N -L 127.0.0.1:18000:127.0.0.1:8000 user@server`，然后打开本机 `http://127.0.0.1:18000`。页面与 API 保持同源，不需要开放 CORS。
+| 模式 | 适合做什么 | 使用方式 |
+| --- | --- | --- |
+| 对话（Chat） | 日常提问、阅读附件、使用已连接的校园服务 | 直接输入问题 |
+| 会话（Session） | 阅读和修改项目文件、运行命令、使用 Skills | 切换到“会话”，新建会话并选择工作目录 |
 
-Gateway 检查 Host 并拒绝跨来源的浏览器 API 请求；默认接受 localhost、127.0.0.1 和 ::1。反向代理部署使用 `SJTUCLAW_ALLOWED_HOSTS=agent.example.com` 显式添加域名（逗号分隔，不含协议、端口或通配符），保留请求 Host 并正确传递 HTTPS scheme。该选项不是认证；公网访问必须由入口代理提供 HTTPS 与访问认证，后端端口保持不可从公网直接访问。Qt 的 icourse 登录窗口、Cookie 捕获及 Python 客户端请求不受这些入站检查影响。
+例如：
 
-附件 URL 只服务已存在的 Chat/Session。新文件以随机 ID 存储，原始文件名只作元数据；旧附件无需迁移。仅 PDF 和验证后的 PNG/JPEG/GIF/WebP 支持内联显示，HTML/SVG 等通过源码预览或下载查看。
+- 上传 PDF 后提问：“概括这份资料的重点，并列出需要复习的概念。”
+- 在会话中提问：“检查这个项目的 TODO，先给出修改建议。”
+- 连接水源后，粘贴话题链接：“总结这个话题中的不同观点。”
 
-`app/pet`、`app/feishu` 为保留的旧入口源码，不属于当前运行兼容性与测试范围。
+输入框左侧可以选择权限模式。初次使用可保留“每次确认”，在操作卡片中查看并允许或拒绝操作。“允许编辑”会自动批准工作区文件修改，命令执行仍需确认；具体规则见[配置说明](doc/configuration.md#权限与命令执行)。
 
-水源认证可以在 Settings → Accounts 中完成：点击 Sign in，打开授权页面，授权后粘贴加密响应并保存。验证成功后，工具和 DeepSearch 工作流立即更新，无需重启。桌面版和 PC 浏览器均支持该流程。
+### 附件
 
-## 数据目录
+点击附件按钮，或将文件拖入聊天区域。图片、PDF 和文本支持预览；图片和 PDF 的理解能力取决于所选模型及服务商。Office 文档可以保存和下载，目前不解析其中内容。
 
-运行数据默认位于 `data/`，包括 `sjtuclaw.db`（原生 Session/Chat history、run、interaction）、attachments、tasks、memory 和日志。它们均不应提交到 Git。旧的 `data/sessions/*.json` 与 `data/chats/*.json` 会作为只读来源迁移，不会被启动迁移删除。删除 Session 会清理其附件、审批、Skill 记录和关联定时任务；删除 Chat 会清理其附件、审批和关联定时任务；取消任务则保留任务和执行历史，仅停止未来触发。
+### 定时任务与记忆
 
-## Web UI 使用
+- 点击侧栏“任务”，创建单次或重复任务，查看执行结果。程序需要保持运行才能触发任务。
+- 用 `/memory add 名称 内容` 保存长期记忆，`/memory list` 查看，`/memory delete 名称` 删除。
+- 长对话会自动压缩上下文，也可以输入 `/compact` 手动压缩。完整历史仍保留在本地；任务达到运行限制后，可发送“继续”。
 
-Web 界面支持：
+### Skills
 
-1. 创建、切换、重命名和删除 Session/Chat。
-2. 上传附件并按 owner 隔离 metadata。
-3. 查看和处理 approval。
-4. 创建 cron/一次性任务，查看状态、下一次触发时间和运行历史，取消未来触发。
-5. 查看当前仓库实际扫描到的 Skills，并在 Session 中选择 Skill。
+在会话中使用 `/skill 名称 任务`。例如，连接水源后可以使用 `shuiyuan-deepsearch` 调研一个问题并整理来源。现有扩展见 [Skills 目录](skills/)。
 
-Chat 模式不提供工作区文件读写、shell 或 Session Skill；定时任务使用同一 runner，并关闭交互等待。Session 模式才提供完整工作区工具。
+## 连接校园账号
 
-### DeepSearch
+打开 **设置 → 账号**（Settings → Accounts）。
 
-选择 `shuiyuan-deepsearch` Skill 后，模型会优先调用：
+| 服务 | 登录方式 | 可用入口 |
+| --- | --- | --- |
+| 水源社区 | 点击“登录”，再打开授权页面；将页面返回的授权内容粘贴到“粘贴 API Key”，保存验证 | 桌面、浏览器 |
+| 选课社区 `course.sjtu.plus` | 填写该站点的 API Key 并保存 | 桌面、浏览器 |
+| 教务系统 `i.sjtu.edu.cn` | 在弹出的登录窗口登录，点击“完成”，等待账号状态更新 | 桌面 |
+| 中国大学 MOOC `icourse163.org` | 在弹出的登录窗口登录，点击“完成”，等待账号状态更新 | 桌面 |
 
-```json
-{
-  "workflow_id": "shuiyuan_deepsearch",
-  "input": {"question": "你要研究的水源问题"}
-}
-```
+以账号卡片中的状态为准；需要重新确认时点击“重新检查”。未连接校园账号时仍可使用普通聊天。
 
-工作流只使用已有 Shuiyuan 只读客户端，最多 2 轮检索、5 个初始查询、8 个主题和 3 路并发；搜索与读取会在工作流内部并发，普通同一轮 LLM 工具调用仍按顺序执行。报告中的证据包含主题 ID、帖子信息和真实 URL，失败或材料不足会显式返回。
+## 数据与设置
 
-### 架构演进
+对话、附件、记忆和任务保存在项目的 `data/` 中，模型与账号等设置保存在 `config/` 中。备份前退出程序，再备份这两个目录；其中包含私人内容和凭据。
 
-详细设计、迁移边界和未来 Integration 接入协议见 [`prompts/architecture.md`](prompts/architecture.md)。PydanticAI backend 的完整迁移执行规范见 [`prompts/pydantic-backend.md`](prompts/pydantic-backend.md)。核心边界是：PydanticAI 管理 Agent loop/provider/tool calling/stream/cancellation，Integration 管理外部 API，Tool 声明 capability，Skill 描述方法和依赖，Workflow 管理多阶段任务，PC WebGUI/Gateway 只消费统一 Runtime 结果。
+模型请求会发送到你配置的服务地址，校园操作会访问相应站点。本地保存历史并不意味着模型在本机运行。
 
-DeepSearch 的代码硬约束和验证规则见 [`prompts/shuiyuan-deepsearch-hardening.md`](prompts/shuiyuan-deepsearch-hardening.md)。
+主题、语言和人格可在 **设置 → 通用** 中修改。手动配置、搜索、Canvas、MCP 等扩展见[配置说明](doc/configuration.md)。
 
-## 开发和测试
+## 常见问题
 
-运行支持范围内的完整测试（需要 pytest；测试在临时目录中隔离用户数据，只复制版本化示例和 Skill 资源）：
+| 遇到的问题 | 可以怎么做 |
+| --- | --- |
+| 无法发送消息 | 在“设置 → 模型服务”保存至少一个模型，并检查输入框右侧的模型选择 |
+| 模型调用失败 | 核对服务地址、API Key、模型名称，以及上下文和输出长度是否符合该模型限制 |
+| 浏览器里的教务系统或 MOOC 登录按钮不可用 | 使用桌面应用完成内置窗口登录 |
+| 提示 8000 端口已占用 | 检查是否已有桌面应用或 Web 服务在运行；Web 服务也可通过 `--port 9000` 换端口 |
+| 关闭窗口后程序仍在运行 | 默认最小化到托盘；通过托盘菜单退出，也可关闭“关闭时最小化到托盘”选项 |
+| 无法理解 PDF | 确认模型服务支持 PDF 输入；程序不会将 PDF 自动转成图片或进行本地 OCR |
+| Linux 提示缺少 `venv`、Qt 或图形库 | 根据终端提示安装系统组件；无桌面环境时使用 Web 服务入口 |
 
-```bash
-python -m pip install --break-system-packages -r requirements-dev.txt
-python scripts/test-backend.py -q
-python -m compileall -q agent app/runtime app/webgui app/webserver gateway tests
-```
+## 开发与部署
 
-GUI 行为回归使用临时浏览器 profile 和模拟接口，不连接真实账号：
+- [部署指南](doc/deployment.md)：浏览器服务、SSH 转发和反向代理。
+- [配置说明](doc/configuration.md)：可选集成、权限、模型和数据目录。
+- [开发指南](doc/development.md)：前端构建、测试和贡献流程。
+- [当前架构](doc/architecture-current.md)：运行时、工具和持久化设计。
 
-```bash
-npm run test:webgui
-npm run test:webgui:flows
-```
-
-浏览器测试默认使用本机 Chrome（可通过 `SJTUCLAW_TEST_BROWSER` 指定路径），其余环境使用 Playwright 的 Chromium。
-
-旧版 GUI 创建的 glob 规则和数字星期任务缺少来源标记，可运行只读检查：
-
-```bash
-python scripts/audit_legacy_settings.py
-```
-
-输出仅包含待核对项的位置，不输出命令正文、任务提示词或凭据，也不修改配置。含 glob 字符的规则不一定有误：确认原意后在现有 permissions 配置中重建精确规则；确认日期有误的旧任务通过创建正确任务、取消旧任务修正，历史保留。
-
-修改 Web UI 后重新构建：
-
-```bash
-./scripts/build-webgui.sh
-```
-
-提交前建议执行：
-
-```bash
-git diff --check
-git status --short
-```
-
-## 项目结构
-
-```text
-agent/       Runtime、Session/Chat、Context、Memory、Tools、Skills、Scheduler
-app/         WebServer、PC WebGUI、保留的 pet/feishu、辅助授权入口
-gateway/     HTTP API、附件、审批、任务和 Skill 路由
-config/      示例配置和本地运行配置
-skills/      可扫描的 SKILL.md 扩展
-tests/       Python unittest 测试
-```
-
-## 贡献流程
-
-1. 从最新分支创建功能分支：`git switch -c feat/<name>`。
-2. 修改代码和对应测试；保持 Runtime、Gateway 和各入口复用同一套底层逻辑。
-3. 运行完整测试、编译检查和 `git diff --check`。
-4. 提交清晰的 commit，说明行为变化和验证结果。
-5. 推送分支并创建 Pull Request，描述兼容性、配置变化和已知限制。
-
-不要提交 API Key、`config/*.json` 实例、`data/`、日志、构建缓存或个人工作区文件。
-
-## 相关文档
-
-- [Skill 目录](skills/)
-- [水源交接说明](prompts/shuiyuan/)
-
-## 当前核心架构
-
-生产只保留 `PydanticConversationRunner`；会话服务直接使用 SQLite repository，无 JSON 写入 fallback 或全局 current owner。模型原生 history 直接存储，UI 投影仅用于展示。权限规则由 `PermissionRules` 管理，审批/提问通过 `InteractionBroker` 与 repository 记录。旧 JSON 与 schema v1 数据由独立的只读导入/升级逻辑迁移，原数据文件保留。
-
-详见 [当前架构](doc/architecture-current.md)。历史 Step 文档与旧 API 参考属于演进记录，不代表当前内部接口。WebGUI 验证范围为 PC 浏览器，不要求移动端兼容。
-
-### 模型上下文、工具结果与命令
-
-每个模型可配置 `context_size`（默认/上限 `1M`）和 `compaction_threshold`（默认 `900K`）。K/M 为十进制；小窗口未设阈值时按 90% 推导，模型实际部署容量应匹配配置。每次模型请求前检查预算，压缩不删除原始历史；工具循环也可压缩已完成的安全工具组。
-
-业务工具结果统一为 `{truncated, content}`，最多 20,000 Unicode 字符，超限省略尾部并保留合法 JSON。达到任务请求/工具限制会保存进展，用户可发送“继续”。辅助摘要用量单独记录，未合并到主任务 token 硬上限。
-
-Session 命令使用 `run_command(command, workdir=".", timeout=None)`，无需 new_shell。每次执行独立，cd/export/venv 激活不跨调用保留；可用显式 venv 解释器或同一命令内激活。默认超时 60 秒，可覆盖为 1..3600 秒。Settings 中 Shell/超时修改对新 run 生效。
-
-相对路径基于绑定 workspace，绝对路径可用；非 Full 要求最终路径在 workspace 内，Full 允许外部路径。当前未启用 OS sandbox，Shell 进程仍可访问 OS 允许的资源。保留旧 data/shells 文件但不恢复其状态。平台验证范围见 [当前架构](doc/architecture-current.md)。
-
-水源工具统一以 `topic_id + post_number` 定位，正文名 `content`；回复整个话题默认楼号 1。批量读取使用 `post_numbers`，点赞/表情重复调用确保添加。创建话题和检查回复通知暂不加载。
-
-### Attachments
-
-Images and PDF files are sent directly to the selected model. PDF support is
-determined by the provider response; unsupported inputs fail explicitly without
-dropping the document. PDF inputs are limited to 32 MiB per file. Office files
-are stored and downloadable but are not parsed by the application.
-
-Preview uses native browser/Qt WebEngine PDF viewing, image display, and a
-read-only source viewer. Text previews show at most 200K characters; syntax
-highlighting is selected by extension and disabled above 50K characters.
-Preview limits do not change the original attachment or model input.
-
-Session file tools follow a compact read/write/edit/shell interface: read_file
-accepts a 1-based offset and optional line limit; write_file creates or completely
-overwrites; edit_file applies unique, non-overlapping replacements in an edits
-array against the original file. Directory listing and search use run_command.
+当前维护 PC 桌面应用、PC 浏览器界面和 Agent 核心。CLI 已移除；`pet` 和 `feishu` 保留为旧入口源码，不保证与当前核心兼容。

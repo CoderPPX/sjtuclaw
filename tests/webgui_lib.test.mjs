@@ -232,7 +232,7 @@ test("composer sizing grows, caps, and reports scrollbar state", () => {
 
   textarea.scrollHeight = 20;
   const session = resizeComposerTextarea(textarea, "session");
-  assert.deepEqual(session, {height: COMPOSER_LIMITS.session.min, expanded: true, scrollable: false});
+  assert.deepEqual(session, {height: COMPOSER_LIMITS.session.min, expanded: false, scrollable: false});
   assert.ok(!classes.has("is-scrollable"));
 });
 
@@ -306,8 +306,8 @@ test("composer policy keeps IME composition visible and uses the PC size contrac
   assert.match(source, /classList\.add\("is-composing"\)/);
   assert.match(source, /classList\.remove\("is-composing"\)/);
   assert.equal(COMPOSER_LIMITS.chat.max, 176);
-  assert.equal(COMPOSER_LIMITS.session.min, 112);
-  assert.match(css, /\.chat-composer textarea\.is-composing\s*\{\s*overflow-y:\s*auto;/);
+  assert.equal(COMPOSER_LIMITS.session.min, COMPOSER_LIMITS.chat.min);
+  assert.match(css, /\.composer textarea\.is-composing\s*\{\s*overflow-y:\s*auto;/);
   assert.match(css, /--sidebar-width:\s*260px/);
   assert.match(css, /--content-width:\s*768px/);
   assert.match(css, /grid-template-columns:\s*var\(--sidebar-width\) minmax\(0, 1fr\)/);

@@ -42,7 +42,7 @@ async function fixture(options={}) {
     if(url.hostname!=='sjtuclaw.test'){await route.abort();return;}
     const json=async(value,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
     if(path==='/'){
-      const ui={default_theme:'dark',default_accent:'petrol',default_locale:options.locale||'en',revision:0};
+      const ui={default_theme:options.theme||'dark',default_accent:'petrol',default_locale:options.locale||'en',revision:0};
       const html=(await fs.readFile(root+'/app/webgui/index.html','utf8')).replace('</head>',`<script>window.__UI_CONFIG__=${JSON.stringify(ui)};</script></head>`);
       await route.fulfill({contentType:'text/html',body:html});return;
     }
@@ -441,4 +441,80 @@ test('first-run Providers starts empty and the first saved model enables sending
     await f.context.close();
   }
  }finally{await browser.close();}
+});
+
+
+test('desktop surfaces keep one content column and usable forms in both themes', {timeout:120000}, async()=>{
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try {
+  const dimensions=[[1024,640],[1280,800],[1440,1000],[1920,1080]];
+  for(const [index,[width,height]] of dimensions.entries()) for(const theme of ['dark','light']) {
+    const locale=['en','zh_CN','zh_TW'][index%3];
+    const f=await fixture({width,locale,theme,tasks:true,auth:true,messages:[
+      {type:'user',content:'Synthetic layout check'},
+      {type:'assistant',content:'A long synthetic answer. '.repeat(100)+'\n\n- first item\n- second item'}
+    ]});
+    try {
+      await f.page.setViewportSize({width,height});
+      await f.page.locator('.paper-body').waitFor();
+      const geometry=await f.page.evaluate(()=>{
+        const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,width:r.width};};
+        return {answer:rect('.paper-body'),composer:rect('.composer'),overflow:document.documentElement.scrollWidth>innerWidth};
+      });
+      assert.equal(geometry.overflow,false);
+      assert.ok(Math.abs(geometry.answer.width-geometry.composer.width)<1,JSON.stringify(geometry));
+      assert.ok(Math.abs(geometry.answer.x-geometry.composer.x)<1,JSON.stringify(geometry));
+      assert.ok(geometry.answer.width<=768);
+      await f.page.locator('.side-btn.settings').click();
+      for(const tab of ['ui','providers','runtime','auth']) {
+        await f.page.locator('#settings-tab-'+tab).click();
+        await f.page.locator('.settings-pane-body').waitFor();
+        if(tab==='providers')await f.page.locator('.provider-card').waitFor();
+        if(tab==='runtime')await f.page.locator('.runtime-fields').waitFor();
+        if(tab==='auth')await f.page.locator('[data-auth-site="shuiyuan"]').waitFor();
+        const size=await f.page.evaluate(()=>{
+          const panel=document.querySelector('.settings-content').getBoundingClientRect();
+          const body=document.querySelector('.settings-pane-body');
+          const footer=document.querySelector('.settings-footer');
+          const r=footer.getBoundingClientRect();
+          const save=footer.querySelector('button:last-child')?.getBoundingClientRect();
+          return {panelWidth:panel.width,bodyOverflow:body.scrollWidth>body.clientWidth,footerY:r.y,footerBottom:r.bottom,saveBottom:save?.bottom,saveTop:save?.top,panelBottom:panel.bottom};
+        });
+        assert.ok(size.panelWidth>=650,JSON.stringify({width,tab,size}));
+        assert.equal(size.bodyOverflow,false,JSON.stringify({width,tab,size}));
+        if(tab!=='auth') {
+          assert.ok(size.saveTop>=size.footerY && size.saveBottom<=size.panelBottom,JSON.stringify(size));
+        }
+        if(tab==='providers') {
+          const styles=await f.page.locator('.provider-fields .mc-input').evaluateAll(els=>els.map(e=>{const s=getComputedStyle(e);return {height:e.getBoundingClientRect().height,background:s.backgroundColor,border:s.border,radius:s.borderRadius,font:s.fontSize};}));
+          assert.ok(styles.every(s=>JSON.stringify(s)===JSON.stringify(styles[0])),JSON.stringify(styles));
+          const modelName=f.page.locator('.provider-model-grid .mc-field').first().locator('input');
+          await modelName.fill('synthetic-model-'+('long-name-'.repeat(20)));await modelName.press('Tab');
+          assert.equal(await f.page.locator('.settings-pane-body').evaluate(e=>e.scrollWidth>e.clientWidth),false);
+          await f.page.locator('.settings-pane-body').evaluate(el=>{el.scrollTop=el.scrollHeight;});
+          await f.page.getByRole('button',{name:locales[locale]['providers.addProvider'],exact:true}).click();
+          assert.equal(await f.page.locator('.provider-card').count(),2);
+        }
+      }
+      await f.page.locator('.settings-head .close').click();
+      await f.page.locator('.side-btn.tasks').click();
+      const task=await f.page.locator('.tasks-panel').boundingBox();
+      assert.ok(task.width>=700 && task.height<=700 && task.y>=0 && task.y+task.height<=height,JSON.stringify(task));
+      const background=await f.page.locator('.task-create-inner').evaluate(e=>getComputedStyle(e).backgroundImage);
+      assert.equal(background,'none');
+      await f.page.locator('.hist-close').click();
+      await f.page.getByRole('tab',{name:locales[locale]['mode.session'],exact:true}).click();
+      await f.page.locator('.session-title').filter({hasText:'session-a'}).click();
+      const input=f.page.locator('.composer textarea');
+      await input.fill('');
+      await f.page.waitForFunction(()=>document.querySelector('.composer textarea').getBoundingClientRect().height<=44);
+      await input.fill('A multiline draft\n'.repeat(20));
+      await f.page.waitForFunction(()=>document.querySelector('.composer textarea').classList.contains('is-scrollable'));
+      assert.equal(await input.inputValue(),'A multiline draft\n'.repeat(20));
+      await input.fill('short');
+      await f.page.waitForFunction(()=>document.querySelector('.composer textarea').getBoundingClientRect().height<=44);
+      assert.deepEqual(f.errors,[]);
+    } finally {await f.context.close();}
+  }
+ } finally {await browser.close();}
 });
