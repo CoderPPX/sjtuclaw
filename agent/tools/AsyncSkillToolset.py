@@ -10,7 +10,7 @@ import sys
 from pydantic_ai import ApprovalRequired, RunContext, ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
 
-from agent.runtime.RunDeps import PydanticRunDeps
+from agent.runtime.RunDeps import PydanticRunDeps, approvalMode
 from agent.skills.SkillLoader import SkillLoadError
 
 
@@ -50,7 +50,7 @@ def buildAsyncSkillToolset() -> FunctionToolset:
                 "select_skill",
                 {"skill_name": skill_name, "reason": reason},
                 "shell",
-                mode=ctx.deps.owner.approval_mode,
+                mode=approvalMode(ctx.deps),
             )
             if decision.action == "deny":
                 raise ToolFailed(decision.reason)
@@ -130,7 +130,7 @@ def buildAsyncSkillToolset() -> FunctionToolset:
         policy = ctx.deps.permission_policy
         if policy is not None:
             arguments = {"skill_name": skill_name, "script_path": script_path, "args": args}
-            decision = policy.decide("run_skill_script", arguments, "shell", mode=ctx.deps.owner.approval_mode)
+            decision = policy.decide("run_skill_script", arguments, "shell", mode=approvalMode(ctx.deps))
             if decision.action == "deny":
                 raise ToolFailed(decision.reason)
             if decision.action == "approval" and not ctx.tool_call_approved:

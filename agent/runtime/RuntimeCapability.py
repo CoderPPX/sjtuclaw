@@ -8,35 +8,106 @@ from typing import Any
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai._agent_graph import _clean_message_history
 from pydantic_ai import ToolFailed, ModelRetry
-from pydantic_ai.messages import ModelRequest, SystemPromptPart
+from pydantic_ai.messages import ModelRequest, SystemPromptPart, TextPart, ThinkingPart, ToolCallPart, RetryPromptPart
+from pydantic_ai.exceptions import UnexpectedModelBehavior, ContentFilterError
+from datetime import datetime, timezone
+from agent.runtime.StreamEvents import RunRetryEvent
+from agent.UserMessages import errorDescriptor
+from agent.runtime.RunDeps import toolPermission
 from agent.runtime.ToolResultPolicy import normalizeResult
 from agent.context.TokenEstimator import TokenEstimator
 from agent.providers.ModelConfig import DEFAULT_MAX_OUTPUT_TOKENS
 
 
 class RuntimeCapability(AbstractCapability):
-    def __init__(self, owner: Any, manager: Any, config: Any, emit: Any, repository: Any = None) -> None:
+    def __init__(self, owner: Any, manager: Any, config: Any, emit: Any, repository: Any = None,
+                 *, run_id: str = "", max_retries: int = 3) -> None:
         self.repository = repository
         self.owner, self.manager, self.config, self.emit = owner, manager, config, emit
         self.prefix = list(owner.history[:owner.compacted_up_to])
         self.messages: list[Any] = []
+        self.run_id, self.max_retries = run_id, max_retries
+        self.started_at = datetime.now(timezone.utc)
+        self.request_seq = 0
+        self.responses: list[dict[str, Any]] = []
+        self._seen_retries: set[tuple[str, str]] = set()
+        self._stage = "preparing"
+
+    async def before_model_request(self, ctx: Any, request_context: Any) -> Any:
+        self.request_seq += 1
+        self._stage = "model"
+        if ctx.messages and isinstance(ctx.messages[-1], ModelRequest):
+            for part in ctx.messages[-1].parts:
+                if isinstance(part, RetryPromptPart) and not part.tool_name and part.timestamp >= self.started_at:
+                    key = (part.tool_call_id, part.timestamp.isoformat())
+                    if key not in self._seen_retries:
+                        self._seen_retries.add(key)
+                        self.emit(RunRetryEvent(self.run_id, self.request_seq, len(self._seen_retries), self.max_retries))
+        return request_context
+
+    async def after_model_request(self, ctx: Any, *, request_context: Any, response: Any) -> Any:
+        self._stage = "response"
+        text = sum(len(p.content) for p in response.parts if isinstance(p, TextPart))
+        thinking = sum(len(p.content) for p in response.parts if isinstance(p, ThinkingPart))
+        calls = sum(isinstance(p, ToolCallPart) for p in response.parts)
+        has_text = any(isinstance(p, TextPart) and p.content.strip() for p in response.parts)
+        self.responses.append({"request_seq": self.request_seq, "finish_reason": response.finish_reason,
+            "text_chars": text, "thinking_chars": thinking, "tool_calls": calls,
+            "has_text": has_text, "native_run_id": ctx.run_id, "model":response.model_name,
+            "part_types": [p.part_kind for p in response.parts]})
+        if (response.parts and all(isinstance(p, TextPart) for p in response.parts)
+            and text and not has_text and response.finish_reason not in {"length", "content_filter"}):
+            raise ModelRetry("Please return non-empty text or call a tool.")
+        return response
+
+    def diagnostics(self) -> dict[str, Any]:
+        return {"source":"native_response", "max_retries":self.max_retries,
+                "output_retries":len(self._seen_retries), "responses":self.responses}
+
+    async def on_model_request_error(self, ctx: Any, *, request_context: Any, error: Exception) -> Any:
+        self._stage = "model_error"
+        status = getattr(error, "status_code", None)
+        if status in (401, 403):
+            error.ui_descriptor = {"code":"errors.modelAuth", "params":{}}
+        elif status in (400, 422):
+            error.ui_descriptor = {"code":"errors.modelRejected", "params":{}}
+        raise error
+
+    async def on_tool_validate_error(self, ctx: Any, *, call: Any, tool_def: Any, args: Any, error: Exception) -> Any:
+        self._stage = "tool_validation"
+        raise error
+
+    def failureDescriptor(self, error: BaseException) -> dict[str, Any]:
+        if isinstance(error, ContentFilterError):
+            return {"code": "errors.modelFiltered", "params": {}}
+        if isinstance(error, UnexpectedModelBehavior):
+            last = self.responses[-1] if self.responses else {}
+            if self._stage == "tool_validation":
+                return {"code": "errors.toolRetryLimit", "params": {}}
+            if self._stage == "response":
+                if last.get("finish_reason") == "length":
+                    return {"code": "errors.outputLength", "params": {}}
+                if not last.get("has_text") and not last.get("tool_calls"):
+                    return {"code": "errors.modelNoOutput", "params": {}}
+        return errorDescriptor(error, "errors.agentFailed")
 
     def capture(self, messages: list[Any]) -> None:
         self.messages = list(messages)
         self.owner.history = [*self.prefix, *messages]
 
-    async def before_tool_execute(self, ctx: Any, *, call: Any, tool_def: Any, args: Any) -> Any:
+    async def wrap_tool_execute(self, ctx: Any, *, call: Any, tool_def: Any, args: Any, handler: Any) -> Any:
+        mode = self.owner.approval_mode
         if self.repository is not None:
             current = await self.repository.get(self.owner.owner_type, self.owner.owner_id)
             if current is None:
                 raise RuntimeError("Conversation was removed while execution was pending")
-            self.owner.approval_mode = current.approval_mode
-        return args
-
-    async def wrap_tool_execute(self, ctx: Any, *, call: Any, tool_def: Any, args: Any, handler: Any) -> Any:
+            mode = current.approval_mode
         try:
-            return await handler(args)
+            with toolPermission(ctx.deps, mode):
+                return await handler(args)
         except (ToolFailed, ModelRetry) as error:
+            if isinstance(error, ModelRetry):
+                self._stage = "tool_validation"
             text = str(error)
             if len(text) > 20000:
                 raise type(error)(text[:20000] + "\ntruncated=true") from error

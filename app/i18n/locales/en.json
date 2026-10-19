@@ -346,7 +346,7 @@
   "errors.requestFailed": "Request failed.",
   "errors.network": "Network request failed.",
   "errors.validation": "Please check the input.",
-  "errors.agentFailed": "The run failed. Try again.",
+  "errors.agentFailed": "Run failed.",
   "errors.runLimit": "Run limit reached. Send another message to continue.",
   "errors.timeout": "Request timed out. Try again.",
   "errors.rateLimit": "Too many requests. Try again later.",
@@ -496,5 +496,17 @@
   "runtime.concurrency": "Max concurrent runs",
   "runtime.modelTimeout": "Model request timeout",
   "common.title": "Title",
-  "errors.modelRequired": "Configure a model in Settings → Providers first."
+  "errors.modelRequired": "Configure a model in Settings → Providers first.",
+  "runtime.maxRetries": "Max retries",
+  "run.retrying": "Retrying…",
+  "errors.modelNoOutput": "The model returned no usable content.",
+  "errors.toolRetryLimit": "Tool call failed.",
+  "errors.outputLength": "Output length limit reached.",
+  "errors.modelFiltered": "The model service did not provide a response.",
+  "errors.historyConflict": "This run’s results were not saved.",
+  "errors.historySave": "This run’s results were not saved.",
+  "errors.connectionUnavailable": "Service connection unavailable.",
+  "errors.modelBalance": "Model service balance is insufficient.",
+  "errors.modelAuth": "Model service authentication failed.",
+  "errors.modelRejected": "The model service rejected the request."
 }

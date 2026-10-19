@@ -837,6 +837,14 @@ button:active:not(:disabled) {
   box-shadow: none;
 }
 
+.error-card,
+.toast,
+.auth-error,
+.preview-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tool-chain {
   width: 100%;
   padding: 0;

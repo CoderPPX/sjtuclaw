@@ -178,10 +178,7 @@ def test_hot_reload_first_configuration_and_workflow_snapshot(config_path: Path,
     registry = WorkflowRegistry()
     integrations = IntegrationRegistry()
     integrations.register(IntegrationManifest("shuiyuan"))
-    runner = object.__new__(PydanticConversationRunner)
-    runner._integration_lock = threading.RLock()
-    runner._workflow_registry = registry
-    runner._shuiyuan_client = None
+    runner = PydanticConversationRunner(repository=object(), context_builder=None, workflow_registry=registry)
     monkeypatch.setattr(runtime, "_pydantic_runner", runner)
     monkeypatch.setattr(runtime, "_workflow_registry", registry)
     monkeypatch.setattr(runtime, "_integration_registry", integrations)

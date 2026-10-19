@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pydantic_ai import ModelMessage
 
@@ -35,7 +35,6 @@ class ConversationRecord(BaseModel):
     workspace_path: str | None = None
     approval_mode: str = "ask"
     model_selection: dict[str, Any] | None = None
-    _history_snapshot: str = PrivateAttr(default="")
     selected_skill: str | None = Field(default=None, exclude=True)
     history: list[ModelMessage] = Field(default_factory=list)
     summary: str = ""
@@ -45,6 +44,7 @@ class ConversationRecord(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     version: int = Field(default=0, ge=0)
+    history_revision: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def validateWorkspaceBoundary(self) -> "ConversationRecord":

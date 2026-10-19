@@ -6,9 +6,15 @@ import { msgReducer } from "../lib/messages.js";
 // switch from recreating the message reducer or abort controller.
 export function useConversationState(currentKey) {
   const [messagesByOwner, setMessagesByOwner] = useState({});
-  const [runsByOwner, setRunsByOwner] = useState({});
+  const [runsByOwner, setRunsState] = useState({});
   const currentKeyRef = useRef(currentKey);
   const runsByOwnerRef = useRef(runsByOwner);
+  const messageRevisionsRef = useRef({});
+  const setRunsByOwner = useCallback(update => {
+    const next = typeof update === "function" ? update(runsByOwnerRef.current) : update;
+    runsByOwnerRef.current = next;
+    setRunsState(next);
+  }, []);
   const messages = messagesByOwner[currentKey] || [];
   const currentRun = runsByOwner[currentKey] || null;
   // A browser can keep multiple owner streams alive while the user switches
@@ -20,12 +26,9 @@ export function useConversationState(currentKey) {
     currentKeyRef.current = currentKey;
   }, [currentKey]);
 
-  useEffect(() => {
-    runsByOwnerRef.current = runsByOwner;
-  }, [runsByOwner]);
-
   const dispatchOwnerMsg = useCallback((key, action) => {
     if (!key) return;
+    messageRevisionsRef.current[key] = (messageRevisionsRef.current[key] || 0) + 1;
     setMessagesByOwner(previous => {
       const before = previous[key] || [];
       const after = msgReducer(before, action);
@@ -63,6 +66,7 @@ export function useConversationState(currentKey) {
   return {
     messages,
     messagesByOwner,
+    messageRevisionsRef,
     dispatchMsg,
     dispatchOwnerMsg,
     runsByOwner,

@@ -12,6 +12,7 @@ from agent.UserMessages import LocalizedText
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import inspect
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -24,7 +25,7 @@ from agent.runtime.StreamEvents import (
     ApprovalAutoApprovedEvent, ApprovalExpiredEvent, ApprovalRequiredEvent,
     AskUserRequiredEvent,
     AssistantDeltaEvent, AssistantDoneEvent, ImageEvent, StatusEvent,
-    ToolCallEvent, ToolResultEvent, RunActivityEvent,
+    ToolCallEvent, ToolResultEvent, RunActivityEvent, RunRetryEvent,
 )
 from agent.conversations.ConversationService import ConversationService
 from gateway.ApprovalRouter import createApprovalRouter, createPermissionsRouter
@@ -47,21 +48,15 @@ from agent.workflows.RunStore import RunStore
 def _stopAbandonedRun(
     pydantic_runner: Any,
     task: "asyncio.Task",
-    context_type: str,
-    owner_id: str,
+    handle: Any = None,
 ) -> bool:
-    """Stop a run whose stream went away; say whether a stop was requested.
-
-    Aborting by owner is the clean path - it trips the cancellation token the
-    runner polls, so the turn persists as cancelled. But a run that has not
-    registered yet, still loading its owner, cannot be found that way and would
-    otherwise finish into a queue nobody reads while holding the owner busy.
-    """
+    """Cancel only the exact submission associated with a disconnected stream."""
     if task.done():
         return False
-    if pydantic_runner.abort(context_type, owner_id):
-        return True
-    task.cancel()
+    if handle is not None:
+        pydantic_runner.cancelHandle(handle)
+    else:
+        task.cancel()
     return True
 
 
@@ -70,6 +65,9 @@ def _serializeEvent(ev: Any) -> dict[str, Any]:
     if isinstance(ev, RunActivityEvent):
         return {"type": "run_activity", "run_id": ev.run_id, "phase": ev.phase,
                 "started_at": ev.started_at, "status": ev.status, "duration_ms": ev.duration_ms}
+    if isinstance(ev, RunRetryEvent):
+        return {"type":"run_retry", "run_id":ev.run_id, "request_seq":ev.request_seq,
+                "attempt":ev.attempt, "max_retries":ev.max_retries}
     if isinstance(ev, AssistantDeltaEvent):
         return {"type": "text", "text": ev.text}
     if isinstance(ev, AssistantDoneEvent):
@@ -182,6 +180,9 @@ def createGatewayApp(
             if callable(unbinder):
                 unbinder(asyncio.get_running_loop())
                 scheduler_manager.stop()
+            closer = getattr(pydantic_runner, "aclose", None)
+            if inspect.iscoroutinefunction(closer):
+                await closer()
 
     app = FastAPI(title="SJTUClaw Gateway", version="0.1.0", lifespan=lifespan)
     installErrorHandlers(app)
@@ -204,7 +205,7 @@ def createGatewayApp(
         """Cancel the active owner run through its PydanticAI token."""
         if pydantic_runner is None:
             raise HTTPException(status_code=503, detail=LocalizedText('errors.unavailable', "PydanticAI runner is not configured"))
-        ok = await pydantic_runner.abortAndWait(req.context_type, req.ownerId)
+        ok = await pydantic_runner.abortAndWait(req.context_type, req.ownerId, run_id=req.run_id)
         return {"ok": bool(ok)}
 
     # Complete HTTP response
@@ -226,11 +227,13 @@ def createGatewayApp(
                 context_type=req.context_type,
             )
         except Exception as e:
+            descriptor = errorDescriptor(e, "errors.agentFailed")
             return ChatResponse(
                 session_id=req.ownerId if req.context_type == "session" else "",
                 chat_id=req.ownerId if req.context_type == "chat" else "",
                 context_type=req.context_type,
-                error=str(e),
+                error=descriptor["message"],
+                error_ui=descriptor,
             )
 
     # Streaming chat — SSE (Server-Sent Events) token-by-token
@@ -241,6 +244,7 @@ def createGatewayApp(
 
         async def generatePydantic():
                 queue: asyncio.Queue = asyncio.Queue()
+                handle = pydantic_runner.createRun(req.context_type, req.ownerId)
                 task = asyncio.create_task(
                     pydantic_runner.runStream(
                         req.context_type,
@@ -248,14 +252,17 @@ def createGatewayApp(
                         req.message,
                         queue.put_nowait,
                         skill_name=req.skill,
+                        run_handle=handle,
                     )
                 )
+                handle.task = task
 
                 def finish(done_task: asyncio.Task) -> None:
                     if not done_task.cancelled():
                         error = done_task.exception()
                         if error is not None:
-                            queue.put_nowait({"error": str(error), **errorDescriptor(error,"errors.agentFailed")})
+                            queue.put_nowait({"error": True, "persisted":bool(getattr(error, "history_persisted", False)),
+                                              **errorDescriptor(error,"errors.agentFailed")})
                     queue.put_nowait(None)
 
                 task.add_done_callback(finish)
@@ -265,21 +272,24 @@ def createGatewayApp(
                         if event is None:
                             break
                         if isinstance(event, dict) and "error" in event:
-                            payload = {"type": "error", "detail": event["error"], "code":event["code"], "params":event["params"]}
+                            payload = {"type": "error", "message":event["message"], "detail": event["detail"], "code":event["code"],
+                                       "params":event["params"], "persisted":event["persisted"]}
                         else:
                             payload = _serializeEvent(event)
                         yield (
                             f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                         ).encode("utf-8")
-                    await task
+                    # finish() already serialized the exception once. Re-raising
+                    # it here would tear down an otherwise valid SSE response.
+                    await asyncio.gather(task, return_exceptions=True)
                 except asyncio.CancelledError:
                     _stopAbandonedRun(
-                        pydantic_runner, task, req.context_type, req.ownerId
+                        pydantic_runner, task, handle
                     )
                     raise
                 finally:
                     _stopAbandonedRun(
-                        pydantic_runner, task, req.context_type, req.ownerId
+                        pydantic_runner, task, handle
                     )
 
         return StreamingResponse(

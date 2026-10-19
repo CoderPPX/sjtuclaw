@@ -5,10 +5,10 @@ from agent.UserMessages import LocalizedText
 import asyncio
 import json
 import threading
+import anyio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
@@ -28,6 +28,18 @@ class WorkflowRunRequest(BaseModel):
 def createWorkflowRouter(registry: WorkflowRegistry, run_store: RunStore) -> APIRouter:
     router = APIRouter(prefix="/workflows", tags=["workflows"])
     runner = WorkflowRunner(registry, run_store, read_only_only=True)
+
+    async def waitWork(work: asyncio.Task, abort: threading.Event) -> Any:
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            abort.set()
+            with anyio.move_on_after(10, shield=True):
+                try:
+                    await asyncio.shield(work)
+                except Exception:
+                    pass
+            raise
 
     @router.get("")
     async def listWorkflows() -> list[dict[str, Any]]:
@@ -50,15 +62,18 @@ def createWorkflowRouter(registry: WorkflowRegistry, run_store: RunStore) -> API
             status = 404 if registry.get(req.workflow_id) is None else 403
             raise HTTPException(status_code=status, detail=str(exc)) from exc
         events: list[dict[str, Any]] = []
+        abort = threading.Event()
         try:
-            result = await run_in_threadpool(
+            work = asyncio.create_task(asyncio.to_thread(
                 runner.run,
                 req.workflow_id,
                 req.input,
                 owner_id=req.owner_id,
                 owner_type=req.owner_type,
                 event_sink=events.append,
-            )
+                abort_event=abort,
+            ))
+            result = await waitWork(work, abort)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         run_id = events[0].get("run_id") if events else ""
@@ -75,6 +90,7 @@ def createWorkflowRouter(registry: WorkflowRegistry, run_store: RunStore) -> API
         async def generate():
             queue: asyncio.Queue = asyncio.Queue()
             loop = asyncio.get_running_loop()
+            abort = threading.Event()
 
             def on_event(event: dict[str, Any]) -> None:
                 loop.call_soon_threadsafe(queue.put_nowait, event)
@@ -85,6 +101,7 @@ def createWorkflowRouter(registry: WorkflowRegistry, run_store: RunStore) -> API
                         req.workflow_id, req.input,
                         owner_id=req.owner_id, owner_type=req.owner_type,
                         event_sink=on_event,
+                        abort_event=abort,
                     )
                 except Exception as exc:
                     loop.call_soon_threadsafe(queue.put_nowait, {
@@ -93,12 +110,17 @@ def createWorkflowRouter(registry: WorkflowRegistry, run_store: RunStore) -> API
                 finally:
                     loop.call_soon_threadsafe(queue.put_nowait, None)
 
-            threading.Thread(target=run_in_thread, daemon=True).start()
-            while True:
-                event = await queue.get()
-                if event is None:
-                    break
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
+            work = asyncio.create_task(asyncio.to_thread(run_in_thread))
+            try:
+                while True:
+                    event = await queue.get()
+                    if event is None:
+                        break
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
+            finally:
+                abort.set()
+                with anyio.move_on_after(10, shield=True):
+                    await waitWork(work, abort)
 
         return StreamingResponse(
             generate(), media_type="text/event-stream",

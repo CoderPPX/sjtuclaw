@@ -1,63 +1,42 @@
-"""Compatibility helpers for proxy environment variables used by HTTPX."""
-
+"""Explicit HTTPX proxy configuration without mutating process environment."""
 from __future__ import annotations
 
-import os
-import warnings
-from contextlib import contextmanager
 from importlib.util import find_spec
-from typing import Iterator
+from typing import Any
+import warnings
+
+import httpx
+from httpx._utils import URLPattern, get_environment_proxies
 
 
-_PROXY_ENV_KEYS: tuple[str, ...] = (
-    "ALL_PROXY",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "all_proxy",
-    "https_proxy",
-    "http_proxy",
-)
-
-
-@contextmanager
-def compatibleProxyEnvironment() -> Iterator[None]:
-    """Temporarily make common SOCKS proxy variables HTTPX-compatible.
-
-    Some shells and proxy applications export ``socks://`` URLs. HTTPX accepts
-    ``socks5://`` instead and requires the optional ``socksio`` dependency.
-    Normalize the scheme when that dependency is present. Without it, hide
-    only the unusable SOCKS variables while HTTP clients are constructed; this
-    lets TUN/system routing continue to handle traffic and prevents startup
-    from failing before the UI opens.
-    """
-    saved: dict[str, str] = {}
+def proxyRoutes() -> dict[str, str | None]:
+    routes = get_environment_proxies()
     socks_supported = find_spec("socksio") is not None
-    ignored: list[str] = []
+    for pattern, value in routes.items():
+        if value and value.lower().startswith("socks://"):
+            if socks_supported:
+                routes[pattern] = "socks5://" + value[len("socks://"):]
+            else:
+                routes[pattern] = None
+                warnings.warn("Ignoring unsupported socks:// proxy setting; install SOCKS support to use it.",
+                              RuntimeWarning, stacklevel=2)
+    return routes
 
-    for key in _PROXY_ENV_KEYS:
-        value = os.environ.get(key)
-        if value is None or not value.lower().startswith("socks://"):
-            continue
-        saved[key] = value
-        if socks_supported:
-            os.environ[key] = "socks5://" + value[len("socks://"):]
-        else:
-            os.environ.pop(key, None)
-            ignored.append(key)
 
-    if ignored:
-        warnings.warn(
-            "Ignoring unsupported socks:// proxy setting(s) "
-            f"{', '.join(ignored)} while initializing HTTP clients. Install "
-            "the project's SOCKS dependencies to use these proxy variables; "
-            "TUN/system routing remains unaffected.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+def httpClientOptions(*, asynchronous: bool = False, transport: Any = None, library: Any = httpx) -> dict[str, Any]:
+    if transport is not None:
+        return {"trust_env": False}
+    factory = library.AsyncHTTPTransport if asynchronous else library.HTTPTransport
+    return {"trust_env": False, "mounts": {
+        pattern: factory(proxy=value) if value is not None else None
+        for pattern, value in proxyRoutes().items()
+    }}
 
-    try:
-        yield
-    finally:
-        for key in saved:
-            os.environ.pop(key, None)
-        os.environ.update(saved)
+
+def httpRequestOptions(url: str) -> dict[str, Any]:
+    target = httpx.URL(url)
+    for pattern, proxy in sorted(((URLPattern(pattern), value) for pattern, value in proxyRoutes().items()),
+                                 key=lambda item: item[0]):
+        if pattern.matches(target):
+            return {"trust_env": False, "proxy": proxy}
+    return {"trust_env": False, "proxy": None}

@@ -423,15 +423,15 @@ test("clearing a conversation always names the owner it belongs to", async () =>
   assert.deepEqual(offenders, [], "use dispatchOwnerMsg(ownerKey(mode, id), ...)");
 });
 
-test("errors translate explicit codes and keep unknown server prose diagnostic", () => {
+test("errors translate known codes and show unknown failure reasons", () => {
   const rejected = new ApiError("A Chat with this title already exists",
     { code: "errors.titleUsed", status: 409 });
   assert.equal(errorMessage(rejected, "Couldn't save."), "Title is already in use.");
-  assert.equal(errorMessage(new ApiError("private SDK detail",{code:"unknown_server_code",status:500}),"Couldn't save."),"Couldn't save.");
-  // fetch() rejects with "Failed to fetch" - true for the user, useless to them.
+  assert.equal(errorMessage(new ApiError("upstream failure",{code:"unknown_server_code",status:500}),"Couldn't save."),"upstream failure");
+  // Browser/network failures also preserve the actual exception message.
   const offline = new ApiError("Failed to fetch", { code: "network_error", status: 0 });
-  assert.equal(errorMessage(offline, "Couldn't save."), "Couldn't save.");
-  assert.equal(errorMessage(new Error("boom"), "Couldn't save."), "Couldn't save.");
+  assert.equal(errorMessage(offline, "Couldn't save."), "Failed to fetch");
+  assert.equal(errorMessage(new Error("boom"), "Couldn't save."), "boom");
   assert.equal(errorMessage(undefined, "Couldn't save."), "Couldn't save.");
 });
 
@@ -575,4 +575,86 @@ test('display descriptors translate in each window locale without changing user 
     assert.equal(t('tasks.schedule.everyHour'),'Every hour');
     assert.equal(t('tasks.schedule.everyHours',{count:2}),'Every 2 hours');
   } finally {setLocale(DEFAULT_LOCALE);}
+});
+
+test('run sections have distinct identities across user-message boundaries',async()=>{
+ const {groupRunMessages}=await import('../app/webgui/lib/messages.js');
+ const run={run_id:'same',status:'completed',started_at:'2026-10-19T00:00:00Z',duration_ms:1};
+ const groups=groupRunMessages([
+   {type:'tool_result',tool_call_id:'old',result:'interrupted',run_id:'same',run},
+   {type:'user',content:'continue'},
+   {type:'assistant',content:'answer',phase:'final',run_id:'same',run}
+ ]).filter(row=>row.type==='run_group');
+ assert.equal(groups.length,2);assert.notEqual(groups[0].section_id,groups[1].section_id);
+});
+
+test('old interaction failure cannot restore a card into a newer run generation',()=>{
+ const runs={'chat:a':{generation:2,status:'streaming'}};
+ const old={approval_id:'old',tool_call_id:'old-call'};
+ assert.equal(restorePending(runs,'chat:a','approval',old,1),runs);
+ const current=restorePending(runs,'chat:a','approval',old,2);
+ assert.equal(current['chat:a'].pendingApproval.approval_id,'old');
+});
+
+test("unknown SSE and legacy history error descriptors preserve reasons across locales", async () => {
+  const {messageText} = await import('../app/webgui/lib/i18n.js');
+  const {responseError} = await import('../app/webgui/lib/api.js');
+  const reason = 'HTTP 502 · synthetic <script> failure';
+  for (const locale of LOCALES) {
+    setLocale(locale);
+    assert.equal(messageText({code:'errors.agentFailed', message:reason, detail:'full SDK reason'}, 'Run failed.'),reason);
+    assert.equal(messageText({code:'errors.agentFailed'},reason),reason);
+    assert.equal(messageText({detail:reason},'Run failed.'),reason);
+    assert.equal(messageText({code:'new.unknown',message:reason},'Run failed.'),reason);
+    const error = await responseError(new Response(JSON.stringify({code:'errors.requestFailed',message:reason,detail:'full SDK reason'}),{status:502,headers:{'content-type':'application/json'}}));
+    assert.equal(errorMessage(error),reason);
+    assert.equal(error.detail,'full SDK reason');
+    assert.equal(errorMessage(new ApiError('402 detail',{status:402})),t('errors.modelBalance'));
+  }
+  setLocale('en');
+});
+
+test('tool arguments render and copy literally in all locales, including grouped calls',async()=>{
+ const {default:React}=await import('react');
+ const {renderToStaticMarkup}=await import('react-dom/server');
+ const {transform}=await import('esbuild');
+ const {asCopyText,isLongToolText}=await import('../app/webgui/lib/messages.js');
+ const source=await readFile(new URL('../app/webgui/app.jsx',import.meta.url),'utf8');
+ // Exercise the actual JSX components without mounting the full application.
+ const componentSource=source.slice(source.indexOf('function CopyButton('),source.indexOf('\nfunction ConversationAttachment('))
+   +source.slice(source.indexOf('function Step('),source.indexOf('\nfunction StreamingCursor('));
+ const {code}=await transform(componentSource+'\nreturn {Step,ToolGroup,CopyButton};',{loader:'jsx',format:'cjs'});
+ let copied;
+ const {Step,ToolGroup,CopyButton}=new Function('React','tr','asCopyText','isLongToolText','useState','navigator','setTimeout','Icon',code)(
+   React,t,asCopyText,isLongToolText,()=>[false,()=>{}],{clipboard:{writeText:async value=>{copied=value;}}},()=>{},()=>null);
+ const escape=value=>renderToStaticMarkup(React.createElement('span',null,value)).slice(6,-7);
+ const shortArgs={query:'<b>low</b> 水源',page:1};
+ const groupedArgs={command:'echo "models.effort.low"'};
+ const longArgs={content:'synthetic '.repeat(25)};
+ const previous=currentLocale();
+ try {
+  for(const locale of LOCALES){
+   setLocale(locale);
+   for(const args of [shortArgs,longArgs]){
+    const element=Step({msg:{type:'tool_call',tool_name:'search_shuiyuan',arguments:args}});
+    const html=renderToStaticMarkup(element);
+    const expected=asCopyText(args);
+    assert.ok(html.includes(escape(expected)));
+    assert.ok(!html.includes('models.effort.{'));
+    assert.ok(!html.includes('<b>'));
+    assert.equal(element.props.copyText,expected);
+    await CopyButton({text:element.props.copyText}).props.onClick();
+    assert.equal(copied,expected);
+   }
+   const html=renderToStaticMarkup(React.createElement(ToolGroup,{group:{steps:[{id:'synthetic',
+     call:{tool_name:'run_command',arguments:groupedArgs},result:{result:'models.effort.low'}}]}}));
+   assert.ok(html.includes(escape(asCopyText(groupedArgs))));
+   assert.ok(html.includes('models.effort.low'));
+   assert.ok(!html.includes('models.effort.{'));
+   const result=Step({msg:{type:'tool_result',tool_name:'probe',result:'models.effort.low'}});
+   assert.ok(renderToStaticMarkup(result).includes('models.effort.low'));
+   await CopyButton({text:result.props.copyText}).props.onClick();
+   assert.equal(copied,'models.effort.low');
+  }
+ }finally{setLocale(previous);}
 });

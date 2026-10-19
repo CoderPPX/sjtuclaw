@@ -6,8 +6,12 @@ export function msgReducer(msgs, action) {
   const marker = [...msgs].reverse().find(message => message.type === "run_activity");
   const run = marker?.run;
   if (action.type === "run-response") {
-    return msgs.map(message => message.run_id === run?.run_id && message.type === "assistant"
-      ? {...message, phase:"process"} : message);
+    return msgs.map(message => message.run_id === run?.run_id
+      ? {...message, run:{...message.run, retrying:false}, ...(message.type === "assistant" ? {phase:"process"} : {})} : message);
+  }
+  if (action.type === "run-retry") {
+    return msgs.map(message => message.run_id === action.run_id
+      ? {...message, run:{...message.run, retrying:true}} : message);
   }
   if (action.type === "run-end") {
     return msgs.map(message => message.run_id === action.run.run_id
@@ -175,6 +179,7 @@ export function groupRunMessages(messages) {
   const output = [];
   let buffer = [];
   let id = null;
+  const sections = new Map();
   const flush = () => {
     if (!buffer.length) return;
     const run = buffer[buffer.length - 1].run || buffer[0].run;
@@ -187,7 +192,9 @@ export function groupRunMessages(messages) {
           || (message.type === 'assistant' && (message.phase === 'final' || (!completed && message.phase !== 'process')))) visible.push(message);
       else process.push(message);
     }
-    output.push({type:'run_group', run_id:id, run, process:groupToolRuns(process), visible});
+    const section = sections.get(id) || 0;
+    sections.set(id, section + 1);
+    output.push({type:'run_group', run_id:id, section_id:`${id}:${section}`, run, process:groupToolRuns(process), visible});
     buffer = [];
   };
   for (const message of messages) {

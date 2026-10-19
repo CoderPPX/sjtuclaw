@@ -1,15 +1,4 @@
-"""Shared pydantic-ai model construction with proxy-env sanitization.
-
-Every pydantic-ai model in the runtime is built through buildPydanticModel().
-pydantic-ai providers construct an httpx.AsyncClient at construction time, and
-httpx reads proxy environment variables then; an unsupported socks:// ALL_PROXY
-(with socksio absent) crashes that construction with
-``ValueError: Unknown scheme for proxy URL``. The compatibleProxyEnvironment
-guard therefore lives in exactly one place -- here -- so new model construction
-sites are protected without repeating the with-block (and without the kind of
-call-site drift that first shipped this bug via the pydanticai migration).
-"""
-
+"""Native providers with explicit proxy routing and run-owned HTTP clients."""
 from __future__ import annotations
 
 from typing import Any
@@ -20,7 +9,9 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from agent.providers.Errors import LLMError
-from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
+import httpx2
+import httpx
+from agent.providers.ProxyEnvironment import httpClientOptions
 
 
 def buildPydanticModel(config: Any, settings: dict[str, Any]) -> Any:
@@ -34,27 +25,23 @@ def buildPydanticModel(config: Any, settings: dict[str, Any]) -> Any:
     Returns:
         An OpenAIChatModel or AnthropicModel ready for Agent(...).
     """
-    # Proxy env is normalized while the provider constructs its httpx client
-    # Unsupported socks:// ALL_PROXY
-    # without socksio crashes httpx at construction; the guard hides it for the
-    # duration and restores it afterwards.
-    with compatibleProxyEnvironment():
-        if config.type == "openai":
-            return OpenAIChatModel(
-                config.model,
-                provider=OpenAIProvider(
-                    base_url=config.base_url,
-                    api_key=config.api_key,
-                ),
-                settings=OpenAIChatModelSettings(**settings),
-            )
-        if config.type == "anthropic":
-            return AnthropicModel(
-                config.model,
-                provider=AnthropicProvider(
-                    base_url=config.base_url,
-                    api_key=config.api_key,
-                ),
-                settings=AnthropicModelSettings(**settings),
-            )
+    if config.type not in {"openai", "anthropic"}:
         raise LLMError(f"Unsupported provider type: {config.type}")
+    library = httpx2 if config.type == "openai" else httpx
+    client = library.AsyncClient(**httpClientOptions(asynchronous=True, library=library))
+    if config.type == "openai":
+        model = OpenAIChatModel(config.model,
+            provider=OpenAIProvider(base_url=config.base_url, api_key=config.api_key, http_client=client),
+            settings=OpenAIChatModelSettings(**settings))
+    else:
+        model = AnthropicModel(config.model,
+            provider=AnthropicProvider(base_url=config.base_url, api_key=config.api_key, http_client=client),
+            settings=AnthropicModelSettings(**settings))
+    model._sjtu_http_client = client
+    return model
+
+
+async def closePydanticModel(model: Any) -> None:
+    client = getattr(model, "_sjtu_http_client", None)
+    if client is not None:
+        await client.aclose()

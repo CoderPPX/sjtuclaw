@@ -12,7 +12,7 @@ from typing import Any
 from pydantic_ai import ApprovalRequired, RunContext, ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
 
-from agent.runtime.RunDeps import PydanticRunDeps
+from agent.runtime.RunDeps import PydanticRunDeps, approvalMode
 from agent.runtime.ToolResultPolicy import limitResult
 from agent.workspace.PathResolver import PathResolverError
 
@@ -36,7 +36,7 @@ def _authorize(ctx: RunContext[PydanticRunDeps], name: str, args: dict[str, Any]
         name,
         args,
         "workspace_write",
-        mode=ctx.deps.owner.approval_mode,
+        mode=approvalMode(ctx.deps),
     )
     if decision.action == "deny":
         raise ToolFailed(decision.reason)
@@ -113,7 +113,7 @@ def buildAsyncAttachmentToolset() -> FunctionToolset:
         if content is None:
             raise ToolFailed(f"Attachment not found: {attachment_id}")
         try:
-            target = resolver.resolve(target_path, allow_external=ctx.deps.owner.approval_mode == "full")
+            target = resolver.resolve(target_path, allow_external=approvalMode(ctx.deps) == "full")
         except PathResolverError as error:
             raise ToolFailed(str(error)) from error
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
@@ -134,7 +134,7 @@ def buildAsyncAttachmentToolset() -> FunctionToolset:
         if resolver is None:
             raise ToolFailed("No workspace bound to this Session")
         try:
-            target = resolver.resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
+            target = resolver.resolve(path, allow_external=approvalMode(ctx.deps) == "full")
         except PathResolverError as error:
             raise ToolFailed(str(error)) from error
         if not target.exists():

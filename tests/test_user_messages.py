@@ -51,10 +51,11 @@ def test_http_errors_are_locale_independent_and_do_not_echo_validation_input() -
         en = client.get('/known',headers={'accept-language':'en'}).json()
         cn = client.get('/known',headers={'accept-language':'zh-CN'}).json()
         assert en == cn
-        assert en['detail'] == 'unchanged diagnostic'
+        assert en['message'] == 'HTTP 409 · unchanged diagnostic'
+        assert 'unchanged diagnostic' in en['detail']
         assert en['code'] == 'errors.titleUsed'
         assert renderMessage(en,'zh_CN') == '标题已被使用。'
-        assert 'code' not in client.get('/unknown').json()
+        assert client.get('/unknown').json()['message'] == 'HTTP 500 · unknown synthetic SDK error'
         response = client.post('/validate',json={'max_tokens':'synthetic-private-input'})
         assert response.status_code == 422
         assert 'synthetic-private-input' not in response.text
@@ -118,3 +119,83 @@ def test_every_explicit_python_message_key_is_declared() -> None:
             for node in ast.walk(ast.parse(path.read_text())):
                 if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='LocalizedText' and node.args and isinstance(node.args[0],ast.Constant):
                     assert node.args[0].value in keys,(path,node.lineno,node.args[0].value)
+
+
+def test_unknown_error_details_extract_nested_provider_reason_and_redact_credentials() -> None:
+    from agent.UserMessages import redactError
+    from pydantic_ai.exceptions import ModelHTTPError
+    error = ModelHTTPError(502, 'synthetic-model', body={'error': {'message':
+        'ProviderException - {"error":{"message":"Unexpected upstream failure","type":"synthetic"}}'}})
+    descriptor = errorDescriptor(error, 'errors.agentFailed')
+    assert descriptor['code'] == 'errors.agentFailed'
+    assert descriptor['message'] == 'HTTP 502 · Unexpected upstream failure'
+    assert 'synthetic-model' in descriptor['detail']
+    assert errorDescriptor(RuntimeError())['message'] == 'RuntimeError'
+    raw = '\n'.join([
+        'reason remains visible',
+        '{"api_key":"synthetic-secret", "Cookie":"sid=synthetic-session"}',
+        'Authorization: Bearer synthetic-authorization',
+        'Cookie: sid=synthetic-cookie; other=synthetic-other',
+        'https://synthetic-user:synthetic-password@example.org/?token=synthetic-token&other=public',
+        'api_key=synthetic-key sk-synthetic-key',
+        'api_key="synthetic-quoted-secret with spaces"',
+        r'{\"api_key\":\"synthetic-escaped-secret\"}',
+    ])
+    safe = redactError(raw)
+    for secret in ('synthetic-secret', 'synthetic-session', 'synthetic-authorization', 'synthetic-cookie',
+                   'synthetic-other', 'synthetic-user', 'synthetic-password', 'synthetic-token', 'synthetic-key',
+                   'synthetic-quoted-secret', 'synthetic-escaped-secret'):
+        assert secret not in safe
+    assert 'reason remains visible' in safe and 'other=public' in safe
+    request = httpx.Request('GET', 'https://example.test')
+    response = httpx.Response(502, request=request, json={'error':{'message':'Synthetic HTTP failure'}})
+    error = httpx.HTTPStatusError('Generic HTTP exception', request=request, response=response)
+    assert errorDescriptor(error)['message'] == 'HTTP 502 · Synthetic HTTP failure'
+
+
+def test_http_unknown_exceptions_are_displayable_and_balance_is_classified() -> None:
+    from pydantic_ai.exceptions import ModelHTTPError
+    app = FastAPI()
+    installErrorHandlers(app)
+
+    @app.get('/unexpected')
+    async def unexpected() -> None:
+        raise RuntimeError('Synthetic failure api_key=synthetic-secret')
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get('/unexpected')
+        assert response.status_code == 500
+        body = response.json()
+        assert body['code'] == 'errors.requestFailed'
+        assert body['message'] == 'Synthetic failure api_key=[redacted]'
+        assert 'synthetic-secret' not in response.text
+        assert renderMessage(body, 'en') == body['message']
+    balance = errorDescriptor(ModelHTTPError(402, 'synthetic', body={'error':{'message':'Insufficient account balance'}}))
+    assert balance['code'] == 'errors.modelBalance'
+    assert balance['message'] == 'HTTP 402 · Insufficient account balance'
+    assert renderMessage(balance, 'zh_CN') == '模型服务余额不足。'
+
+
+def test_legacy_unknown_history_exposes_reason_without_changing_native_history() -> None:
+    raw = 'synthetic reason api_key=synthetic-secret'
+    history = [ModelResponse(parts=[TextPart(raw)], metadata={
+        'error':True, 'error_ui':{'code':'errors.agentFailed','params':{}}})]
+    row = historyToMessages(history)[0]
+    assert row['content'] == 'synthetic reason api_key=[redacted]'
+    assert renderMessage(row['ui_message'], 'en', row['content']) == row['content']
+    assert history[0].parts[0].content == raw
+
+
+def test_scheduled_history_errors_are_redacted_only_in_the_public_projection() -> None:
+    from gateway.SchedulerRouter import createSchedulerRouter
+    raw = 'Synthetic task failure api_key=synthetic-secret'
+    record = {'error': raw, 'error_ui': {'code':'errors.requestFailed','message':raw,'detail':raw}}
+    manager = SimpleNamespace(getTask=lambda task_id: object(), listRuns=lambda task_id: [record])
+    app = FastAPI()
+    app.include_router(createSchedulerRouter(manager))
+    with TestClient(app) as client:
+        response = client.get('/tasks/synthetic/runs')
+        assert response.status_code == 200
+        assert 'synthetic-secret' not in response.text
+        assert response.json()[0]['error'] == 'Synthetic task failure api_key=[redacted]'
+    assert record['error'] == raw and record['error_ui']['message'] == raw

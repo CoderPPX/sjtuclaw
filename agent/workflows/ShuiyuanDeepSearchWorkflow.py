@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass
 import json
 import re
@@ -221,7 +222,7 @@ class ShuiyuanDeepSearchWorkflow:
                 ctx.consumeToolCall()  # one search per agent
                 futures[
                     pool.submit(
-                        self._runAgent,
+                        copy_context().run, self._runAgent,
                         agent["q"], agent["angle"], round_no, question,
                         ctx, seen_topics, read_pairs, lock, index,
                     )

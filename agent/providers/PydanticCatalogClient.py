@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Iterator
 from dataclasses import asdict
-from agent.providers.AuxiliaryUsage import auxiliaryUsage
+from agent.providers.AuxiliaryUsage import auxiliaryUsage, auxiliaryCancellation
 
 from pydantic_ai import Agent
 
 from agent.providers.Errors import LLMError
 from agent.providers.ModelCatalog import ModelCatalog
-from agent.providers.PydanticModelFactory import buildPydanticModel
+from agent.providers.PydanticModelFactory import buildPydanticModel, closePydanticModel
+import asyncio
 from agent.providers.AuxiliaryTypes import AuxiliaryStreamDelta
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, SystemPromptPart, UserPromptPart, TextPart
 
@@ -39,21 +40,33 @@ class PydanticCatalogClient:
         self,
         messages: list[ModelMessage],
     ) -> Iterator[AuxiliaryStreamDelta]:
-        try:
+        async def generate():
             model, settings = self._model()
-            agent = Agent(model, output_type=str)
-            with agent.run_stream_sync(
-                message_history=messages,
-                model_settings=settings,
-            ) as result:
-                for text in result.stream_text(delta=True):
-                    if text:
-                        yield AuxiliaryStreamDelta(type="text", text=text)
-                collector = auxiliaryUsage.get()
-                if collector is not None:
-                    collector.append({"model": self._catalog.currentContext().config.model, **asdict(result.usage())})
-                stop = "max_tokens" if result.response.finish_reason == "length" else "end_turn"
-                yield AuxiliaryStreamDelta(type="done", stop_reason=stop)
+            try:
+                agent = Agent(model, output_type=str)
+                async with agent.run_stream(message_history=messages, model_settings=settings,
+                                            cancellation_token=auxiliaryCancellation.get()) as result:
+                    async for text in result.stream_text(delta=True):
+                        if text:
+                            yield AuxiliaryStreamDelta(type="text", text=text)
+                    collector = auxiliaryUsage.get()
+                    if collector is not None:
+                        collector.append({"model": self._catalog.currentContext().config.model, **asdict(result.usage())})
+                    stop = "max_tokens" if result.response.finish_reason == "length" else "end_turn"
+                    yield AuxiliaryStreamDelta(type="done", stop_reason=stop)
+            finally:
+                await closePydanticModel(model)
+        try:
+            with asyncio.Runner() as loop:
+                stream = generate()
+                try:
+                    while True:
+                        try:
+                            yield loop.run(anext(stream))
+                        except StopAsyncIteration:
+                            break
+                finally:
+                    loop.run(stream.aclose())
         except Exception as error:
             raise LLMError(f"PydanticAI auxiliary request failed: {error}") from error
 

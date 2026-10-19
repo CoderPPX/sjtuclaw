@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import anyio
 
 from pydantic_ai import RunContext, ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
@@ -31,13 +32,24 @@ def buildAsyncWorkflowToolset() -> FunctionToolset:
                 ctx.deps.workflow_run_store,
                 read_only_only=True,
             )
-            result = await asyncio.to_thread(
+            work = asyncio.create_task(asyncio.to_thread(
                 runner.run,
                 workflow_id,
                 input,
                 owner_id=ctx.deps.owner_id,
                 owner_type=ctx.deps.owner_type,
-            )
+                abort_event=ctx.deps.abort_event,
+            ))
+            try:
+                result = await asyncio.shield(work)
+            except asyncio.CancelledError:
+                ctx.deps.abort_event.set()
+                with anyio.move_on_after(10, shield=True):
+                    try:
+                        await asyncio.shield(work)
+                    except Exception:
+                        pass
+                raise
             return json.dumps(result, ensure_ascii=False)
         except Exception as error:
             raise ToolFailed(f"Workflow failed: {error}") from error

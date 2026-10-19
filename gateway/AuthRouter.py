@@ -145,7 +145,7 @@ class AuthRouter:
                 # Hot-reload the runtime clients so the tools appear without a
                 # process restart (Settings->认证 save must take effect now).
                 try:
-                    self._sjtu_reloader()
+                    await asyncio.to_thread(self._sjtu_reloader)
                 except Exception:
                     pass
             return {"saved": True, "user": user}

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from agent.UserMessages import LocalizedText
 import asyncio
+from contextlib import AsyncExitStack
 from typing import Any
 from fastapi import APIRouter, HTTPException
 from agent.conversations.ConversationService import ConversationService
 from agent.conversations.ConversationRepository import ConversationConflictError
 from agent.conversations.HistoryCodec import historyToMessages
+from agent.runtime.RunRegistry import OwnerBusyError
 from agent.providers.ModelCatalog import ModelCatalogError
 from gateway.GatewaySchemas import ChatCreateRequest, ChatUpdateRequest, ChatRecordResponse
 
@@ -61,19 +63,27 @@ def createChatRouter(service: ConversationService, runner: Any, *, model_catalog
         if req.model_selection is not None and runner.isBusy("chat", chat_id):
             raise HTTPException(status_code=409, detail=LocalizedText('errors.modelBusy', "Cannot switch model while running"))
         try:
-            if req.title is not None:
-                title = req.title.strip()
-                if not title:
-                    raise ValueError(LocalizedText('errors.titleRequired', "Title must not be empty"))
-                if any(item.owner_id != chat_id and item.title == title for item in await repository.list("chat")):
-                    raise HTTPException(status_code=409, detail=LocalizedText('errors.titleUsed', "Title is already in use"))
-                record.title = title
-            if req.model_selection is not None:
-                selection = model_catalog.validateSelection(req.model_selection) if model_catalog is not None else req.model_selection
-                record.model_selection = selection.model_dump(mode="json")
-            record = await repository.update(record, record.version)
+            async with AsyncExitStack() as mutations:
+                if req.model_selection is not None:
+                    await mutations.enter_async_context(runner.ownerMutation("chat", chat_id))
+                if req.title is not None:
+                    title = req.title.strip()
+                    if not title:
+                        raise ValueError(LocalizedText('errors.titleRequired', "Title must not be empty"))
+                    if any(item.owner_id != chat_id and item.title == title for item in await repository.list("chat")):
+                        raise HTTPException(status_code=409, detail=LocalizedText('errors.titleUsed', "Title is already in use"))
+                    record.title = title
+                if req.model_selection is not None:
+                    selection = model_catalog.validateSelection(req.model_selection) if model_catalog is not None else req.model_selection
+                    record.model_selection = selection.model_dump(mode="json")
+                record = await repository.updateMetadata("chat", chat_id, title=record.title if req.title is not None else None,
+                    model_selection=record.model_selection if req.model_selection is not None else None)
+                if record is None:
+                    raise HTTPException(status_code=404, detail=LocalizedText("errors.conversationNotFound", "Conversation not found"))
         except (ValueError, ModelCatalogError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
+        except OwnerBusyError as error:
+            raise HTTPException(status_code=409, detail=LocalizedText("errors.modelBusy", "Conversation is busy")) from error
         except ConversationConflictError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return _recordResponse(record, False, model_catalog)
@@ -82,8 +92,11 @@ def createChatRouter(service: ConversationService, runner: Any, *, model_catalog
     async def deleteChat(chat_id: str) -> dict[str, bool]:
         if runner.isBusy("chat", chat_id):
             raise HTTPException(status_code=409, detail=LocalizedText('errors.deleteBusy', "Cannot delete a running Chat"))
-        if not await repository.delete("chat", chat_id):
-            raise HTTPException(status_code=404, detail=LocalizedText('errors.conversationNotFound', "Chat not found"))
-        await asyncio.to_thread(service.cleanup, chat_id)
+        try:
+            deleted = await runner.deleteOwner(service, chat_id)
+        except OwnerBusyError as error:
+            raise HTTPException(status_code=409, detail=LocalizedText("errors.deleteBusy", "Conversation is busy")) from error
+        if not deleted:
+            raise HTTPException(status_code=404, detail=LocalizedText("errors.conversationNotFound", "Conversation not found"))
         return {"ok": True}
     return router

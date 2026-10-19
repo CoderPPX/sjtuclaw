@@ -11,7 +11,7 @@ from pydantic import Field, StrictInt
 from pydantic_ai import ApprovalRequired, RunContext, ToolFailed
 from pydantic_ai.toolsets import FunctionToolset
 
-from agent.runtime.RunDeps import PydanticRunDeps
+from agent.runtime.RunDeps import PydanticRunDeps, approvalMode
 from agent.runtime.ToolResultPolicy import limitResult
 from agent.workspace.FileOperations import (Replacement, FileOperationError, readFile, prepareEdit, snapshot, fingerprint, atomicWrite)
 from agent.workspace.PathResolver import PathResolver, PathResolverError
@@ -42,7 +42,7 @@ def _authorize(
         name,
         arguments,
         safety,
-        mode=ctx.deps.owner.approval_mode,
+        mode=approvalMode(ctx.deps),
     )
     if decision.action == "deny":
         raise ToolFailed(decision.reason)
@@ -51,7 +51,7 @@ def _authorize(
 
 
 def _target(ctx: RunContext[PydanticRunDeps], path: str) -> Path:
-    return _resolver(ctx).resolve(path, allow_external=ctx.deps.owner.approval_mode == "full")
+    return _resolver(ctx).resolve(path, allow_external=approvalMode(ctx.deps) == "full")
 
 
 def _authorizeWrite(ctx: RunContext[PydanticRunDeps], name: str, arguments: dict[str, Any], target: Path, original: bytes | None) -> None:
@@ -181,12 +181,12 @@ def buildAsyncWorkspaceToolset() -> FunctionToolset:
         if executor is None or options is None:
             raise ToolFailed("Command execution is not configured")
         try:
-            target = _resolver(ctx).resolve(workdir, allow_external=ctx.deps.owner.approval_mode == "full")
+            target = _resolver(ctx).resolve(workdir, allow_external=approvalMode(ctx.deps) == "full")
             if not target.is_dir():
                 raise ToolFailed(f"Not a directory: {workdir}")
             _authorize(ctx, "run_command", {"command": command, "workdir": str(target),
                 "timeout": timeout or options.default_timeout, "shell": options.shell.executable}, "shell")
-            target = _resolver(ctx).resolve(workdir, allow_external=ctx.deps.owner.approval_mode == "full")
+            target = _resolver(ctx).resolve(workdir, allow_external=approvalMode(ctx.deps) == "full")
             return await executor.executeShell(command, target, options, timeout)
         except (OSError, PathResolverError) as error:
             raise ToolFailed(str(error)) from error

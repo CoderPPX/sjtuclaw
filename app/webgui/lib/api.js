@@ -5,13 +5,14 @@ import {messageText, t as tr} from "./i18n.js";
 export const API = "";
 
 export class ApiError extends Error {
-  constructor(message, { code = "request_failed", status = 0, retryable = false, params = {} } = {}) {
+  constructor(message, { code = "request_failed", status = 0, retryable = false, params = {}, detail = "" } = {}) {
     super(message);
     this.name = "ApiError";
     this.code = code;
     this.params = params;
     this.status = status;
     this.retryable = retryable;
+    this.detail = detail;
   }
 }
 
@@ -21,7 +22,8 @@ async function responseMessage(response) {
   const type = response.headers?.get?.("content-type") || "";
   if (type.includes("application/json")) {
     const data = await response.json().catch(() => null);
-    return {message:typeof data?.detail === "string" ? data.detail : typeof data?.message === "string" ? data.message : tr("errors.requestFailed"),
+    return {message:typeof data?.message === "string" ? data.message : typeof data?.detail === "string" ? data.detail : tr("errors.requestFailed"),
+      detail:typeof data?.detail === "string" ? data.detail : "",
       code:typeof data?.code === "string" ? data.code : response.status===422 ? "errors.validation" : `http_${response.status}`,
       params:data?.params && typeof data.params === "object" && !Array.isArray(data.params) ? data.params : {}};
   }
@@ -30,7 +32,7 @@ async function responseMessage(response) {
 
 export async function responseError(response) {
   const problem=await responseMessage(response);
-  return new ApiError(problem.message,{code:problem.code,params:problem.params,
+  return new ApiError(problem.message,{code:problem.code,params:problem.params,detail:problem.detail,
     status:response.status,retryable:retryableStatus(response.status)});
 }
 
@@ -48,9 +50,10 @@ export async function requestJson(path, options = {}) {
   return response.json();
 }
 
-/** Known display codes follow the UI locale; transport/SDK prose stays diagnostic. */
+/** Known codes follow the locale; unknown failures retain their actual reason. */
 export function errorMessage(error, fallback = tr("errors.requestFailed")) {
-  const statusCode={408:"errors.timeout",429:"errors.rateLimit",504:"errors.timeout"}[error?.status];
+  const statusCode={402:"errors.modelBalance",408:"errors.timeout",429:"errors.rateLimit",504:"errors.timeout"}[error?.status];
+  if (statusCode && !error?.code?.startsWith("errors.")) return tr(statusCode);
   return messageText(error, statusCode ? tr(statusCode) : fallback);
 }
 

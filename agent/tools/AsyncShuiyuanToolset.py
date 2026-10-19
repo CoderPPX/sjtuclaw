@@ -16,7 +16,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from agent.attachments.Attachment import SOURCE_FORUM_AVATAR, SOURCE_FORUM_IMAGE
 from agent.integrations.shuiyuan.DiceCommand import DiceMatch, detectDice, rollDice
 from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanApiError
-from agent.runtime.RunDeps import PydanticRunDeps
+from agent.runtime.RunDeps import PydanticRunDeps, approvalMode
 
 
 _MAX_REPLY_IMAGES = 4
@@ -68,7 +68,7 @@ def _authorize(ctx: RunContext[PydanticRunDeps], name: str, args: dict[str, Any]
         return
     decision = policy.decide(
         name, args, "external_write",
-        mode=ctx.deps.owner.approval_mode,
+        mode=approvalMode(ctx.deps),
         require_confirm=confirm,
     )
     if decision.action == "deny":

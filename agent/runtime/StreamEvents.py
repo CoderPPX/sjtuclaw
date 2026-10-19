@@ -18,6 +18,14 @@ class RunActivityEvent:
 
 
 @dataclass
+class RunRetryEvent:
+    run_id: str
+    request_seq: int
+    attempt: int
+    max_retries: int
+
+
+@dataclass
 class AssistantDeltaEvent:
     """Incremental assistant text (one token/fragment)."""
 
@@ -127,7 +135,7 @@ class AskUserRequiredEvent:
 
 
 RuntimeEvent = (
-    RunActivityEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent
-    | StatusEvent | ApprovalRequiredEvent | ApprovalAutoApprovedEvent | ImageEvent
+    RunActivityEvent | RunRetryEvent | AssistantDeltaEvent | AssistantDoneEvent | ToolCallEvent | ToolResultEvent
+    | StatusEvent | ApprovalRequiredEvent | ApprovalAutoApprovedEvent | ApprovalExpiredEvent | ImageEvent
     | AskUserRequiredEvent
 )

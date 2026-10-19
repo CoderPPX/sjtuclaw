@@ -346,7 +346,7 @@
   "errors.requestFailed": "請求失敗。",
   "errors.network": "網路請求失敗。",
   "errors.validation": "請檢查輸入內容。",
-  "errors.agentFailed": "執行失敗，請重試。",
+  "errors.agentFailed": "執行失敗。",
   "errors.runLimit": "已達本輪限制，可繼續傳送訊息。",
   "errors.timeout": "請求逾時，請重試。",
   "errors.rateLimit": "請求過多，請稍後重試。",
@@ -496,5 +496,17 @@
   "runtime.concurrency": "同時執行上限",
   "runtime.modelTimeout": "模型請求逾時",
   "common.title": "標題",
-  "errors.modelRequired": "請先在設定 → 模型服務中設定模型。"
+  "errors.modelRequired": "請先在設定 → 模型服務中設定模型。",
+  "runtime.maxRetries": "最大重試次數",
+  "run.retrying": "重試中…",
+  "errors.modelNoOutput": "模型未傳回有效內容。",
+  "errors.toolRetryLimit": "工具呼叫失敗。",
+  "errors.outputLength": "輸出達到長度上限。",
+  "errors.modelFiltered": "模型服務未提供回答。",
+  "errors.historyConflict": "本輪結果未儲存。",
+  "errors.historySave": "本輪結果未儲存。",
+  "errors.connectionUnavailable": "服務連線無法使用。",
+  "errors.modelBalance": "模型服務餘額不足。",
+  "errors.modelAuth": "模型服務驗證失敗。",
+  "errors.modelRejected": "模型服務拒絕了請求。"
 }

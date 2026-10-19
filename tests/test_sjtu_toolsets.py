@@ -148,12 +148,15 @@ class SjtuHotReloadTests(unittest.TestCase):
         runner = PydanticConversationRunner(
             repository=object(), context_builder=None
         )
-        self.assertIsNone(runner._jcourse_client)
+        with runner._clients.acquire() as clients:
+            self.assertIsNone(clients["jcourse_client"])
         fake = object()
         runner.updateSjtuClients(jcourse_client=fake)
-        self.assertIs(runner._jcourse_client, fake)
+        with runner._clients.acquire() as clients:
+            self.assertIs(clients["jcourse_client"], fake)
         runner.updateSjtuClients(jcourse_client=None)
-        self.assertIsNone(runner._jcourse_client)
+        with runner._clients.acquire() as clients:
+            self.assertIsNone(clients["jcourse_client"])
 
 
 class ChatExposureTests(unittest.TestCase):

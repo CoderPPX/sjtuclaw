@@ -73,9 +73,13 @@ export function intlLocale() {
 // Only explicit descriptors are translated. Strings supplied by users/models
 // remain data, even when they happen to match a catalog key or an English label.
 export function messageText(message, fallback = "") {
-  if (!message || typeof message !== "object" || typeof message.code !== "string") return fallback;
+  if (!message || typeof message !== "object") return fallback;
+  const reason = [message.message, message.detail].find(value => typeof value === "string" && value.trim()) || fallback;
+  if (typeof message.code !== "string") return reason;
+  // Generic failure codes must not replace the actual cause, including older history.
+  if (["errors.agentFailed", "errors.requestFailed", "run.unknownError"].includes(message.code)) return reason;
   const params = Object.fromEntries(Object.entries(message.params || {}).map(([key, value]) =>
     [key, value && typeof value === "object" && typeof value.code === "string" ? messageText(value) : value]));
   const text = t(message.code, params);
-  return text === message.code ? fallback : text;
+  return text === message.code ? reason : text;
 }

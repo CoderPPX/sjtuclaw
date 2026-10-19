@@ -14,7 +14,7 @@ The router only delegates to SchedulerManager - it contains no scheduling logic.
 
 from __future__ import annotations
 
-from agent.UserMessages import LocalizedText
+from agent.UserMessages import LocalizedText, redactError
 
 from typing import Any
 
@@ -101,6 +101,18 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
     async def listRuns(task_id: str) -> list[dict[str, Any]]:
         if scheduler_manager.getTask(task_id) is None:
             raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
-        return scheduler_manager.listRuns(task_id)
+        # Project old diagnostic records without rewriting the stored history.
+        records: list[dict[str, Any]] = []
+        for record in scheduler_manager.listRuns(task_id):
+            projected = dict(record)
+            if record.get("error"):
+                projected["error"] = redactError(record["error"])
+                descriptor = record.get("error_ui")
+                if isinstance(descriptor, dict):
+                    projected["error_ui"] = {**descriptor, **{
+                        key: redactError(descriptor[key]) for key in ("message", "detail")
+                        if isinstance(descriptor.get(key), str)}}
+            records.append(projected)
+        return records
 
     return router

@@ -346,7 +346,7 @@
   "errors.requestFailed": "请求失败。",
   "errors.network": "网络请求失败。",
   "errors.validation": "请检查输入内容。",
-  "errors.agentFailed": "运行失败，请重试。",
+  "errors.agentFailed": "运行失败。",
   "errors.runLimit": "已达到本轮限制，可继续发送消息。",
   "errors.timeout": "请求超时，请重试。",
   "errors.rateLimit": "请求过多，请稍后重试。",
@@ -496,5 +496,17 @@
   "runtime.concurrency": "同时运行上限",
   "runtime.modelTimeout": "模型请求超时",
   "common.title": "标题",
-  "errors.modelRequired": "请先在设置 → 模型服务中配置模型。"
+  "errors.modelRequired": "请先在设置 → 模型服务中配置模型。",
+  "runtime.maxRetries": "最大重试次数",
+  "run.retrying": "重试中…",
+  "errors.modelNoOutput": "模型未返回有效内容。",
+  "errors.toolRetryLimit": "工具调用失败。",
+  "errors.outputLength": "输出达到长度上限。",
+  "errors.modelFiltered": "模型服务未提供回答。",
+  "errors.historyConflict": "本轮结果未保存。",
+  "errors.historySave": "本轮结果未保存。",
+  "errors.connectionUnavailable": "服务连接不可用。",
+  "errors.modelBalance": "模型服务余额不足。",
+  "errors.modelAuth": "模型服务认证失败。",
+  "errors.modelRejected": "模型服务拒绝了请求。"
 }

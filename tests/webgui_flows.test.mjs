@@ -21,22 +21,23 @@ async function fixture(options={}) {
   page.on('pageerror',e=>errors.push(e.message));
   const uploadRoutes=[];
   let validationRoute, createChatRoute;
-  const state={uploadDone:false,createdSessions:[],createdTasks:[],rules:[],auth:{configured:false},authCalls:[],authFailure:true,commandCalls:[],catalog:options.emptyCatalog?{version:3,default:null,providers:{}}:catalog};
-  await page.addInitScript(({approval,approvalRisk})=>{
+  const state={uploadDone:false,createdSessions:[],createdTasks:[],rules:[],auth:{configured:false},authCalls:[],authFailure:true,commandCalls:[],runtime:{max_tool_calls_per_run:64,max_model_requests_per_run:64,command_timeout_seconds:60,agent_run_timeout_seconds:3600,shell:null},catalog:options.catalog||(options.emptyCatalog?{version:3,default:null,providers:{}}:catalog)};
+  await page.addInitScript(({approval,approvalRisk,approvalOnce})=>{
     const original=window.fetch;
     window.fetch=async function(input,init){
       if(String(input)==='/chat/stream'){
         window.__auditStreamBody=JSON.parse(init.body);
+        window.__auditStreamNumber=(window.__auditStreamNumber||0)+1;
         return new Response(new ReadableStream({start(controller){
           window.__auditStreamController=controller;
           const events=[{type:'run_activity',phase:'start',run_id:'audit-run',started_at:new Date().toISOString(),status:'running'}];
-          if(approval) events.push({type:'approval_required',approval_id:'audit-approval',tool_name:'run_command',arguments:{command:approvalRisk?'sudo echo "synthetic"':'echo "*"'},risk_hint:approvalRisk?'runs with elevated privileges (sudo)':'',...(approvalRisk?{risk_hint_ui:{code:'approval.risk.sudo',params:{}}}:{})});
+          if(approval && (!approvalOnce || window.__auditStreamNumber===1)) events.push({type:'approval_required',approval_id:'audit-approval',tool_name:'run_command',arguments:{command:approvalRisk?'sudo echo "synthetic"':'echo "*"'},risk_hint:approvalRisk?'runs with elevated privileges (sudo)':'',...(approvalRisk?{risk_hint_ui:{code:'approval.risk.sudo',params:{}}}:{})});
           for(const event of events)controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(event)+'\n\n'));
         }}),{headers:{'content-type':'text/event-stream'}});
       }
       return original.call(this,input,init);
     };
-  },{approval:!!options.approval,approvalRisk:!!options.approvalRisk});
+  },{approval:!!options.approval,approvalRisk:!!options.approvalRisk,approvalOnce:!!options.approvalOnce});
   await context.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname;
     if(url.hostname!=='sjtuclaw.test'){await route.abort();return;}
@@ -66,7 +67,7 @@ async function fixture(options={}) {
     if(options.auth && path==='/auth/sjtu/shuiyuan/cancel'){
       state.authCalls.push({type:'cancel',body:request.postDataJSON()});await json({cancelled:true});return;
     }
-    if(path==='/config/runtime'){await json({max_tool_calls_per_run:64,max_model_requests_per_run:64,command_timeout_seconds:60,agent_run_timeout_seconds:3600,shell:null});return;}
+    if(path==='/config/runtime'){if(request.method()==='PUT')state.runtime=request.postDataJSON();await json(state.runtime);return;}
     if(path==='/config/shells'){await json([{name:'bash',path:'/synthetic/bash'}]);return;}
     if(path==='/commands/dispatch'){
       state.commandCalls.push(request.postDataJSON());await json({kind:'result',result:{title:'synthetic',lines:[]}});return;
@@ -248,7 +249,7 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
     assert.equal(await f.page.locator('.send-btn').isEnabled(),false);
     assert.equal(await f.page.locator('.upload-progress').count(),1);
     await f.failUpload(1);
-    await f.page.getByRole('alert').filter({hasText:'Upload failed.'}).waitFor();
+    await f.page.getByRole('alert').filter({hasText:'synthetic failure'}).waitFor();
     assert.equal(await f.page.locator('textarea').inputValue(),'Keep this draft');
     assert.equal(await f.page.locator('.send-btn').isEnabled(),true);
     await f.page.locator('input[type=file]').setInputFiles(file);
@@ -517,4 +518,205 @@ test('desktop surfaces keep one content column and usable forms in both themes',
     } finally {await f.context.close();}
   }
  } finally {await browser.close();}
+});
+
+// These cases intentionally delay responses across owner/run boundaries.
+function pendingRoute() {let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
+async function chooseMode(f,name) {await f.page.getByRole('tab',{name,exact:true}).click();await f.page.waitForFunction(name=>document.querySelector('.topbar-mode-switch [aria-selected=true]')?.textContent===name,name);}
+async function chooseOwner(f,id) {await f.page.locator('.session-title').filter({hasText:id}).click();await f.page.waitForFunction(id=>document.querySelector('.session.active .session-title')?.textContent===id,id);}
+async function sendSynthetic(f,text,number) {await f.page.locator('.composer textarea').fill(text);await f.page.locator('.send-btn').click();await f.page.waitForFunction(number=>window.__auditStreamNumber===number,number);}
+async function endSynthetic(f,text='',status='cancelled') {
+ await f.page.evaluate(({text,status})=>{
+   const controller=window.__auditStreamController;
+   for(const event of [{type:'done',full_text:text},{type:'run_activity',phase:'end',run_id:'audit-run',started_at:'2026-10-19T00:00:00Z',status,duration_ms:196000}])controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(event)+'\n\n'));
+   controller.close();
+ },{text,status});
+}
+
+test('owner generations reject delayed snapshots, old interactions and stale controls',{timeout:90000},async()=>{
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ const check=async(options,work)=>{const f=await fixture(options);try{await work(f);assert.deepEqual(f.errors,[]);}finally{await f.context.close();}};
+ try {
+  await check({},async f=>{
+   await sendSynthetic(f,'new turn',1);
+   await chooseMode(f,'Session');await chooseOwner(f,'session-a');
+   let held;const entered=pendingRoute();let requests=0;
+   await f.context.route('**/chats/chat-a',async route=>{
+     requests++;
+     if(requests===1){held=route;entered.resolve();return;}
+     await route.fulfill({contentType:'application/json',body:JSON.stringify({...record('chat-a'),messages:[{type:'assistant',content:'canonical answer'}]})});
+   });
+   await chooseMode(f,'Chat');await entered.promise;
+   await endSynthetic(f,'canonical answer','completed');
+   await f.page.waitForFunction(()=>!document.querySelector('.send-btn.running') && !document.querySelector('.run-group'));
+   await held.fulfill({contentType:'application/json',body:JSON.stringify({...record('chat-a'),messages:[{type:'assistant',content:'stale snapshot'}]})});
+   await f.page.waitForTimeout(80);
+   assert.equal(await f.page.getByText('canonical answer',{exact:true}).count(),1);
+   assert.equal(await f.page.getByText('stale snapshot',{exact:true}).count(),0);
+  });
+  await check({approval:true,approvalOnce:true},async f=>{
+   let held;const entered=pendingRoute();
+   await f.context.route('**/approvals/audit-approval/approve',async route=>{held=route;entered.resolve();});
+   await sendSynthetic(f,'first',1);await f.page.locator('.approval-banner').waitFor();
+   await f.page.getByRole('button',{name:locales.en['approval.approve'],exact:true}).click();await entered.promise;
+   await endSynthetic(f);await f.page.waitForFunction(()=>!document.querySelector('.send-btn.running'));
+   await sendSynthetic(f,'second',2);
+   await held.fulfill({status:500,contentType:'application/json',body:'{"detail":"synthetic failure"}'});
+   await f.page.waitForTimeout(80);
+   assert.equal(await f.page.locator('.approval-banner').count(),0);
+   assert.equal(await f.page.locator('.run-running').count(),1);
+  });
+  await check({},async f=>{
+   let held;const entered=pendingRoute();
+   await f.context.route('**/chats/chat-a',async route=>{held=route;entered.resolve();});
+   await f.context.route('**/commands/dispatch',route=>route.fulfill({contentType:'application/json',body:'{"kind":"error","message":"synthetic rejection"}'}));
+   await f.context.route('**/sessions/session-a',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({...record('session-a','session'),approval_mode:'full'})}));
+   await f.page.locator('.perm-mode-trigger').click();await f.page.getByRole('option',{name:locales.en['permissions.full'],exact:true}).click();await entered.promise;
+   await chooseMode(f,'Session');await chooseOwner(f,'session-a');
+   await held.fulfill({contentType:'application/json',body:JSON.stringify({...record('chat-a'),approval_mode:'ask'})});
+   await f.page.waitForTimeout(80);
+   assert.equal(await f.page.locator('.perm-mode-trigger').innerText(),locales.en['permissions.full']);
+  });
+  await check({},async f=>{
+   await chooseMode(f,'Session');await chooseOwner(f,'session-a');
+   let held;const entered=pendingRoute();
+   await f.context.route('**/commands/complete?*',async route=>{held=route;entered.resolve();});
+   await f.page.locator('.composer textarea').fill('/');await entered.promise;await chooseMode(f,'Chat');
+   await held.fulfill({contentType:'application/json',body:JSON.stringify({kind:'commands',items:[{insert:'/approval ',display:'/approval',description:'synthetic'}],replace_from:0})});
+   await f.page.waitForTimeout(80);assert.equal(await f.page.locator('.cmd-popup').count(),0);
+  });
+  await check({},async f=>{
+   let held;const entered=pendingRoute();
+   await f.context.route('**/chats',async route=>{if(route.request().method()!=='GET'){await route.fallback();return;}held=route;entered.resolve();});
+   await sendSynthetic(f,'old run',1);await endSynthetic(f);await entered.promise;
+   await f.page.locator('.side-btn.new-sess').click();await f.page.getByRole('button',{name:'Create Chat',exact:true}).click();
+   await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='created-chat');
+   await held.fulfill({contentType:'application/json',body:JSON.stringify([record('chat-a'),record('chat-b')])});
+   await f.page.waitForTimeout(80);
+   assert.equal(await f.page.locator('.session-title').filter({hasText:'created-chat'}).count(),1);
+   assert.equal(await f.page.locator('.session.active .session-title').innerText(),'created-chat');
+  });
+  const two=structuredClone(catalog);two.providers.audit.models.alternate=auditModel;
+  await check({catalog:two},async f=>{
+   let held;const entered=pendingRoute();
+   await f.context.route('**/chats/chat-a',async route=>{if(route.request().method()!=='PATCH'){await route.fallback();return;}held=route;entered.resolve();});
+   await f.page.locator('[aria-controls="composer-model-listbox"]').click();await f.page.getByRole('option',{name:'alternate',exact:true}).click();await entered.promise;
+   await f.page.locator('.composer textarea').fill('wait for model commit');await f.page.locator('.send-btn').click();
+   await f.page.waitForTimeout(80);assert.equal(await f.page.evaluate(()=>window.__auditStreamBody),undefined);
+   await held.fulfill({contentType:'application/json',body:JSON.stringify({...record('chat-a'),model_selection:{...selection,model_name:'alternate'}})});
+   await f.page.waitForFunction(()=>window.__auditStreamNumber===1);
+   assert.equal((await f.page.evaluate(()=>window.__auditStreamBody)).message,'wait for model commit');
+  });
+  await check({catalog:two},async f=>{
+   let held;const entered=pendingRoute();
+   await f.context.route('**/chats/chat-a',async route=>{if(route.request().method()!=='PATCH'){await route.fallback();return;}held=route;entered.resolve();});
+   await f.page.locator('[aria-controls="composer-model-listbox"]').click();await f.page.getByRole('option',{name:'alternate',exact:true}).click();await entered.promise;
+   await chooseMode(f,'Session');await chooseOwner(f,'session-a');await chooseMode(f,'Chat');
+   await f.page.waitForFunction(()=>document.querySelector('[aria-controls="composer-model-listbox"]')?.textContent.includes('alternate'));
+   assert.match(await f.page.locator('[aria-controls="composer-model-listbox"]').innerText(),/alternate/);
+   await held.fulfill({contentType:'application/json',body:JSON.stringify({...record('chat-a'),model_selection:{...selection,model_name:'alternate'}})});
+   await f.page.waitForTimeout(80);
+   assert.match(await f.page.locator('[aria-controls="composer-model-listbox"]').innerText(),/alternate/);
+  });
+  await check({catalog:two},async f=>{
+   let held;const entered=pendingRoute();
+   await f.context.route('**/chats/chat-a',async route=>{if(route.request().method()!=='PATCH'){await route.fallback();return;}held=route;entered.resolve();});
+   await f.page.locator('[aria-controls="composer-model-listbox"]').click();await f.page.getByRole('option',{name:'alternate',exact:true}).click();await entered.promise;
+   await f.page.locator('.composer textarea').fill('keep draft on model failure');await f.page.locator('.send-btn').click();
+   await held.fulfill({status:500,contentType:'application/json',body:'{"detail":"synthetic failure"}'});
+   await f.page.getByRole('alert').waitFor();
+   assert.equal(await f.page.evaluate(()=>window.__auditStreamBody),undefined);
+   assert.equal(await f.page.locator('.composer textarea').inputValue(),'keep draft on model failure');
+  });
+  await check({},async f=>{
+   await chooseOwner(f,'chat-b');
+   let held;const entered=pendingRoute();
+   await f.context.route('**/attachments?*',async route=>{if(route.request().method()!=='GET'){await route.fallback();return;}held=route;entered.resolve();});
+   await chooseOwner(f,'chat-a');await entered.promise;
+   await f.page.locator('input[type=file]').setInputFiles({name:'synthetic.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic attachment')});
+   await f.page.waitForTimeout(80);assert.equal(f.uploadCount(),1);await f.releaseUpload();
+   await f.page.getByRole('button',{name:'Close attachment preview',exact:true}).click();
+   await held.fulfill({contentType:'application/json',body:'[]'});await f.page.waitForTimeout(80);
+   assert.equal(await f.page.locator('.files-btn').count(),1);
+  });
+  await check({},async f=>{
+   await sendSynthetic(f,'unsaved input',1);
+   await f.page.evaluate(()=>{
+     for(const event of [{type:'text',text:'unsaved answer'},{type:'error',code:'errors.historySave',params:{},persisted:false,detail:'synthetic storage failure'}])window.__auditStreamController.enqueue(new TextEncoder().encode('data: '+JSON.stringify(event)+'\n\n'));
+   });
+   await endSynthetic(f,'','failed');await f.page.waitForFunction(()=>!document.querySelector('.send-btn.running'));
+   assert.equal(await f.page.locator('.error-card').count(),1);
+   await chooseMode(f,'Session');await chooseOwner(f,'session-a');await chooseMode(f,'Chat');
+   assert.equal(await f.page.locator('.error-card').count(),1);
+   assert.equal(await f.page.getByText('unsaved answer',{exact:true}).count(),1);
+  });
+  await check({},async f=>{
+   await sendSynthetic(f,'retry state',1);
+   await f.page.evaluate(()=>window.__auditStreamController.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type:'run_retry',run_id:'audit-run',request_seq:2,attempt:1,max_retries:3})+'\n\n')));
+   await f.page.getByText('Retrying…',{exact:true}).waitFor();
+   assert.equal(await f.page.locator('.run-group').count(),1);assert.equal(await f.page.locator('.error-card,.tool-step').count(),0);
+   assert.equal(await f.page.getByText('1/3',{exact:true}).count(),0);
+  });
+  await check({},async f=>{
+   await f.page.locator('.side-btn.settings').click();await f.page.locator('#settings-tab-runtime').click();
+   const field=f.page.locator('.runtime-fields .settings-field').filter({hasText:'Max retries'}).locator('input');
+   assert.equal(await field.inputValue(),'3');assert.equal(await field.getAttribute('min'),'0');
+   assert.equal(await f.page.locator('.runtime-fields .settings-note').count(),0);
+   await field.fill('0');await f.page.getByRole('button',{name:'Save',exact:true}).click();
+   await f.page.locator('.toast-ok').waitFor();assert.equal(f.state.runtime.max_retries,0);
+   assert.equal(await field.inputValue(),'0');
+  });
+ }finally{await browser.close();}
+});
+
+test('duplicate legacy run sections cannot leave DOM on another owner or welcome page',{timeout:30000},async()=>{
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ const f=await fixture({startUnselected:true});
+ try {
+  const old={run_id:'old',status:'cancelled',started_at:'2026-10-19T00:00:00Z',duration_ms:1};
+  const run={run_id:'duplicated',status:'completed',started_at:'2026-10-19T00:00:00Z',duration_ms:196000};
+  const rows=[{type:'user',content:'old input'},
+    {type:'tool_call',tool_call_id:'old-call',tool_name:'probe',arguments:{},run_id:old.run_id,run:old},
+    {type:'tool_result',tool_call_id:'old-call',tool_name:'probe',result:'synthetic interrupted tool',is_error:true,run_id:run.run_id,run},
+    {type:'user',content:'continue'},
+    {type:'assistant',content:'continued answer',phase:'final',run_id:run.run_id,run}];
+  await f.context.route('**/sessions',route=>route.fulfill({contentType:'application/json',body:JSON.stringify([record('session-a','session'),record('session-b','session')])}));
+  await f.context.route('**/sessions/session-a',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({...record('session-a','session'),messages:rows})}));
+  await f.context.route('**/sessions/session-b',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({...record('session-b','session'),messages:[{type:'assistant',content:'other answer',phase:'final',run_id:'other',run:{...run,run_id:'other'}}]})}));
+  await f.page.reload();await chooseMode(f,'Session');await chooseOwner(f,'session-a');
+  assert.equal(await f.page.locator('.run-group').count(),3);
+  await f.page.locator('.run-group').filter({hasText:'synthetic interrupted tool'}).locator('summary').click();
+  await chooseOwner(f,'session-b');assert.equal(await f.page.locator('.run-group').count(),1);
+  assert.equal(await f.page.getByText('synthetic interrupted tool',{exact:true}).count(),0);
+  await chooseMode(f,'Chat');await f.page.locator('.chat-empty').waitFor();
+  assert.equal(await f.page.locator('.run-group,.error-card').count(),0);
+  assert.deepEqual(f.errors,[]);
+ }finally{await f.context.close();await browser.close();}
+});
+
+test('unknown errors show the same plain text live and after reload',{timeout:30000},async()=>{
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ const f=await fixture();
+ try {
+  await sendSynthetic(f,'synthetic error probe',1);
+  const reason='HTTP 502 · upstream failure\n<script>window.__errorExecuted=true</script> '+ 'long-reason-'.repeat(40);
+  const descriptor={code:'errors.agentFailed',params:{},message:reason,detail:'full synthetic SDK reason'};
+  // Keep the stream open until we have checked the live card.
+  await f.page.evaluate(event=>window.__auditStreamController.enqueue(new TextEncoder().encode('data: '+JSON.stringify(event)+'\n\n')),
+    {type:'error',persisted:true,...descriptor});
+  await f.page.locator('.error-card').waitFor();
+  assert.equal(await f.page.locator('.error-card').innerText(),reason);
+  const key=await f.page.evaluate(()=>window.__auditStreamBody.chat_id);
+  const rows=[{type:'user',content:'synthetic error probe'},{type:'error',content:reason,ui_message:descriptor}];
+  await f.context.route('**/chats/'+key,route=>route.fulfill({contentType:'application/json',body:JSON.stringify({...record(key),messages:rows})}));
+  await endSynthetic(f,'','failed');
+  await f.page.waitForFunction(()=>!document.querySelector('.send-btn.running'));
+  await f.page.reload();await chooseOwner(f,key);
+  await f.page.locator('.error-card').waitFor();
+  assert.equal(await f.page.locator('.error-card').innerText(),reason);
+  assert.equal(await f.page.evaluate(()=>window.__errorExecuted),undefined);
+  const box=await f.page.locator('.error-card').evaluate(element=>({width:element.clientWidth,scrollWidth:element.scrollWidth,whiteSpace:getComputedStyle(element).whiteSpace}));
+  assert.equal(box.whiteSpace,'pre-wrap');assert.ok(box.scrollWidth<=box.width+1);
+  assert.deepEqual(f.errors,[]);
+ }finally{await f.context.close();await browser.close();}
 });

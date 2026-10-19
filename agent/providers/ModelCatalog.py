@@ -113,13 +113,14 @@ class ModelCatalog:
         return selection
 
     def resolve(self, value: ModelSelection | dict[str, Any] | None = None) -> RunModelContext:
-        selection, config = self._resolveConfig(value)
-        return RunModelContext(
-            selection=selection,
-            config=config,
-            options=LLMRequestOptions(effort=selection.effort),
-            catalogVersion=self.revision,
-        )
+        with self._lock:
+            selection, config = self._resolveConfig(value)
+            return RunModelContext(
+                selection=selection,
+                config=config,
+                options=LLMRequestOptions(effort=selection.effort),
+                catalogVersion=self._revision,
+            )
 
     def currentContext(self) -> RunModelContext:
         current = self._active.get()

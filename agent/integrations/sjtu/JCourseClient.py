@@ -19,6 +19,7 @@ from typing import Any
 import json
 
 import httpx
+from agent.providers.ProxyEnvironment import httpClientOptions
 
 DEFAULT_JCOURSE_BASE_URL = "https://course.sjtu.plus"
 _BROWSER_UA = (
@@ -110,6 +111,7 @@ class JCourseClient:
         self._lock = threading.Lock()
         self._warmed = False
         self._client = httpx.Client(
+            **httpClientOptions(transport=transport),
             base_url=self._base_url,
             headers={
                 "Authorization": f"Bearer {self._api_key}",

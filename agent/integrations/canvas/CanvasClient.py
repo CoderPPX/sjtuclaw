@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from agent.providers.ProxyEnvironment import httpClientOptions
 
 
 class CanvasError(Exception):
@@ -77,6 +78,7 @@ class CanvasClient:
                 "Canvas token not configured. Set 'token' in config/canvas.json.",
             )
         self._client = httpx.Client(
+            **httpClientOptions(transport=transport),
             base_url=self.base_url,
             headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json"},
             timeout=timeout,
@@ -88,6 +90,7 @@ class CanvasClient:
         # must be observed so the Location header can be used to finalize the
         # upload back against Canvas.
         self._upload_client = httpx.Client(
+            **httpClientOptions(transport=transport),
             timeout=timeout,
             follow_redirects=False,
             transport=transport,

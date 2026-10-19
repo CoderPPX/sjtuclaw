@@ -94,14 +94,19 @@ class AuxiliaryNativeStreamTest(unittest.TestCase):
     def test_auxiliary_stream_uses_deltas_and_reports_truncation(self):
         from agent.providers.PydanticCatalogClient import PydanticCatalogClient
         from unittest.mock import MagicMock
-        result=MagicMock()
-        result.stream_text.return_value=iter(['first',' second'])
-        result.response.finish_reason='length'
-        manager=MagicMock();manager.__enter__.return_value=result
-        agent=MagicMock();agent.run_stream_sync.return_value=manager
+        from types import SimpleNamespace
+        from contextlib import asynccontextmanager
+        async def chunks(**kwargs):
+            self.assertEqual(kwargs, {"delta":True})
+            yield 'first'
+            yield ' second'
+        result=SimpleNamespace(stream_text=chunks,response=SimpleNamespace(finish_reason='length'))
+        @asynccontextmanager
+        async def manager(**kwargs):
+            yield result
+        agent=SimpleNamespace(run_stream=manager)
         client=PydanticCatalogClient(object())
         with patch.object(client,'_model',return_value=(object(),{})),patch('agent.providers.PydanticCatalogClient.Agent',return_value=agent):
             frames=list(client.chatStream([ModelRequest(parts=[UserPromptPart(content='summarize')])]))
-        result.stream_text.assert_called_once_with(delta=True)
         self.assertEqual(''.join(frame.text for frame in frames if frame.type=='text'),'first second')
         self.assertEqual(frames[-1].stop_reason,'max_tokens')

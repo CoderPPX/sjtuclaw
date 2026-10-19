@@ -17,6 +17,7 @@ import threading
 from typing import Any
 
 import httpx
+from agent.providers.ProxyEnvironment import httpClientOptions
 
 from agent.integrations.search.SearchCache import SearchCache
 from agent.integrations.search.SearchConfig import TAVILY_TIME_RANGES
@@ -54,6 +55,7 @@ class BraveClient:
         self._cache = cache if cache is not None else SearchCache()
         self._lock = threading.Lock()
         self._client = httpx.Client(
+            **httpClientOptions(transport=transport),
             base_url=self._base_url,
             headers={
                 "Accept": "application/json",

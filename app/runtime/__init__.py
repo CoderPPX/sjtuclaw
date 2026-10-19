@@ -12,7 +12,6 @@ from pathlib import Path
 from agent.providers.ModelLoader import loadModelCatalog
 from agent.providers.ModelCatalog import ModelCatalog
 from agent.providers.PydanticCatalogClient import PydanticCatalogClient
-from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
 from agent.conversations.ConversationService import ConversationService
 from agent.context.ContextBuilder import ContextBuilder
 from agent.context.RuntimeConfig import RuntimeConfig
@@ -107,8 +106,7 @@ def buildRuntime() -> None:
             )
     except ValueError as error:
         raise RuntimeError("WEB_CONCURRENCY must be an integer") from error
-    with compatibleProxyEnvironment():
-        _buildRuntime()
+    _buildRuntime()
 
 
 def _buildRuntime() -> None:
@@ -573,12 +571,6 @@ def reloadSjtu() -> str:
             if config.hasIcourse else None
         )
         new_mysjtu = MysjtuBridge() if config.hasMysjtu else None
-        for _old in (_jcourse_client, _jwxt_client, _icourse_client):
-            if _old is not None:
-                try:
-                    _old.close()
-                except Exception:
-                    pass
         _sjtu_config = config
         _jcourse_client = new_jcourse
         _jwxt_client = new_jwxt

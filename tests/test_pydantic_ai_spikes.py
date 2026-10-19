@@ -33,7 +33,9 @@ try:
     from pydantic_ai.models.anthropic import AnthropicModel
     from pydantic_ai.providers.openai import OpenAIProvider
     from pydantic_ai.providers.anthropic import AnthropicProvider
-    from agent.providers.ProxyEnvironment import compatibleProxyEnvironment
+    from agent.providers.ProxyEnvironment import httpClientOptions
+    import httpx2
+    import httpx
     from pydantic_ai.toolsets import FunctionToolset
 except ImportError:  # pragma: no cover - depends on the active interpreter
     PYDANTIC_AI_AVAILABLE = False
@@ -175,15 +177,13 @@ class PydanticAiApiSpikeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.output, '{"protected":"a"}')
 
     async def test_custom_openai_and_anthropic_provider_construction(self) -> None:
-        # pydanticai providers build an httpx client at construction; the same
-        # compatibleProxyEnvironment guard the runtime uses keeps a live
-        # socks:// ALL_PROXY from crashing this (and any local test run).
-        with compatibleProxyEnvironment():
+        async with httpx2.AsyncClient(**httpClientOptions(asynchronous=True, library=httpx2)) as http_client, httpx.AsyncClient(**httpClientOptions(asynchronous=True)) as anthropic_http_client:
             openai_model = OpenAIChatModel(
                 "model-a",
                 provider=OpenAIProvider(
                     base_url="https://openai.example.invalid/v1",
                     api_key="configured-key",
+                    http_client=http_client,
                 ),
             )
             anthropic_model = AnthropicModel(
@@ -191,6 +191,7 @@ class PydanticAiApiSpikeTest(unittest.IsolatedAsyncioTestCase):
                 provider=AnthropicProvider(
                     base_url="https://anthropic.example.invalid",
                     api_key="configured-key",
+                    http_client=anthropic_http_client,
                 ),
             )
         self.assertEqual(openai_model.model_name, "model-a")

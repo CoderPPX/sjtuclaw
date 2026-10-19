@@ -12,6 +12,8 @@ Scheduler 与手动压缩使用同一 runner/owner/workspace 互斥边界。调�
 
 `HistoryCodec` 序列化原生 provider messages，单向生成文本/工具/图片/错误 UI 卡片。未显示的能力加载/可见性/provider metadata 仍保留在原生 history。错误用 metadata 标记，不用文本 sentinel。持久化前不会把原生 history 转成旧消息类。
 
+错误展示由 `UserMessages.errorDescriptor` 统一提供 `code/params/message/detail`：已知错误使用简洁翻译（含 HTTP 402 余额不足），未知错误直接显示上游原因或异常文本；`message` 包含可用的 HTTP 状态码，`detail` 保留脱敏后的诊断文本，不包含 traceback。HTTP、SSE 和原生 history 的错误 metadata 使用同一展示协议。通用失败代码不能覆盖具体原因；旧 history 在单向投影时脱敏，数据库中的既有记录保持不变。错误始终按纯文本渲染。
+
 ## 上下文、模型和并发
 
 ContextBuilder 生成原生 scaffold。RuntimeCapability 在每次 provider 请求前计算当前模型的输入预算，并只修改 provider 请求视图；图运行状态与 repository 保留原始 native messages。压缩以完整 turn 或已完成的工具组推进游标，保留近期调用/返回配对；已归档的工具加载协议在请求视图中重放。请求副本复用 PydanticAI 的原生历史清理（修复中断调用）与 model.prepare_messages；为该内部 helper 将实际已验证版本固定为 2.32.1，升级需回归协议测试。capture_run_messages 在失败、取消和限额退出时保留进展。自动与手动压缩复用 CompactionManager。
@@ -22,7 +24,13 @@ ToolResultPolicy 对业务结果统一交付 `{truncated, content}`；文本最�
 
 每次运行绑定一次 model catalog context；后续工具、视觉判断和辅助请求使用该请求快照。tools/vision 声明分别控制能力暴露和图片输入。原生 RunUsage 跨 deferred 续跑累积，避免审批后重置预算。
 
-同一 owner 与同一 Session workspace 串行，不同 owner/workspace 可并发。版本冲突仅可合并没有改变历史的 metadata 更新；不覆盖另一进程产生的新历史。最终 done 事件在历史成功保存之后发出。
+同一 owner 与同一 Session workspace 串行，不同 owner/workspace 可并发。owner 执行权覆盖读取最新记录、运行和提交，DELETE/compact 共用生命周期边界。历史使用独立 history_revision，最终 history 与 run 终态在同一个短事务中提交；标题/权限/模型等元数据写入不会覆盖历史。最终 done 事件在历史成功保存之后发出。
+
+每次提交具有独立运行句柄和 CancellationToken，注册前断线也只取消该提交；停止可携带 run_id，旧请求不会取消下一轮。取消与超时的持久化使用有界 shield。运行策略（含默认 max_retries=3）按运行快照传入原生 API；独立只读工具使用原生并行，变更工具保留 sequential/资源约束。内部输出 RetryPromptPart 不投影为工具错误；诊断仅记录原生响应的结构、计数、结束原因与预算，不把它当作已经观测到的上游原始响应。
+
+客户端按代次与运行引用管理，旧代次释放后在后台关闭。每次工具执行重新读取权限，并绑定到该工具任务的 Context；不把并行调用的权限快照写回共享 owner 对象。工作流继承模型/用量/取消 Context，线程池每个工作项复制 Context。SDK HTTP 客户端归属其原生执行，在所属事件循环内关闭；代理配置显式传递，不临时修改 os.environ。
+
+UI 运行状态和交互按 owner + run generation 隔离。历史请求核对消息 revision，集合请求核对 mutation revision，配置提交完成后才发送对应消息。React 分段身份与逻辑 run_id 分离；每个 owner 有独立消息子树。保存失败保留当前浏览器的未保存结果并显示简短失败状态，不把 UI 历史回写到模型。
 
 ## 权限与交互
 
@@ -54,7 +62,7 @@ POSIX 使用独立进程组 TERM/grace/KILL，Windows 使用 kill-on-close Job O
 
 ## 保留数据的迁移
 
-`LegacyMigration` 只处理历史文件与 schema v1 数据，不作为执行 fallback。旧 JSON 消息导入原生 history，压缩游标按原生消息映射并向完整 turn 边界取整；原文件不删除。schema v1 SQLite 的旧游标与错误 sentinel 原子升级到 v2，重复初始化不重复转换。tombstone 防止已删除会话被旧文件重新导入。
+`LegacyMigration` 只处理历史文件与 schema v1 数据，不作为执行 fallback。旧 JSON 消息导入原生 history，压缩游标按原生消息映射并向完整 turn 边界取整；原文件不删除。schema v1 SQLite 的旧游标与错误 sentinel 保留原升级逻辑，v1/v2 原子升级到 v3 并加入 history_revision；重复初始化不重复转换，不改写原生历史。tombstone 防止已删除会话被旧文件重新导入。
 
 ## 验证与历史测试
 

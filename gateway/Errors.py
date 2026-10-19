@@ -13,9 +13,13 @@ from agent.UserMessages import errorDescriptor, fieldDescriptor
 def installErrorHandlers(app: FastAPI) -> None:
     @app.exception_handler(HTTPException)
     async def httpError(_request: Request, error: HTTPException) -> JSONResponse:
-        descriptor = errorDescriptor(error, "")
-        return JSONResponse({"detail": str(error.detail), **(descriptor if descriptor["code"] else {})},
+        descriptor = errorDescriptor(error)
+        return JSONResponse(descriptor,
                             status_code=error.status_code, headers=error.headers)
+
+    @app.exception_handler(Exception)
+    async def unexpectedError(_request: Request, error: Exception) -> JSONResponse:
+        return JSONResponse(errorDescriptor(error), status_code=500)
 
     @app.exception_handler(RequestValidationError)
     async def invalidRequest(_request: Request, error: RequestValidationError) -> JSONResponse:

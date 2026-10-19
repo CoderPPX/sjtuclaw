@@ -31,7 +31,7 @@ class ConversationConflictError(ConversationRepositoryError):
 class ConversationRepository:
     """Short-transaction SQLite repository for Session and Chat records."""
 
-    SCHEMA_VERSION = "2"
+    SCHEMA_VERSION = "3"
 
     def __init__(self, path: Path | str = Path("data/sjtuclaw.db")) -> None:
         self._path = Path(path)
@@ -126,14 +126,18 @@ class ConversationRepository:
             )
 
 
+            connection.execute("BEGIN IMMEDIATE")
             version = connection.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()
+            if version is not None and version["value"] not in {"1", "2", self.SCHEMA_VERSION}:
+                raise ConversationRepositoryError(f"Unsupported database schema: {version['value']}")
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(conversations)")}
+            if "history_revision" not in columns:
+                connection.execute("ALTER TABLE conversations ADD COLUMN history_revision INTEGER NOT NULL DEFAULT 0")
             if version is not None and version["value"] == "1":
                 for row in connection.execute("SELECT owner_type, owner_id, history_json, compacted_up_to FROM conversations").fetchall():
                     history, cursor = upgradeStoredHistory(historyFromJson(row["history_json"]), row["compacted_up_to"])
                     connection.execute("UPDATE conversations SET history_json=?, compacted_up_to=? WHERE owner_type=? AND owner_id=?",
                         (historyToJson(history), cursor, row["owner_type"], row["owner_id"]))
-            elif version is not None and version["value"] != self.SCHEMA_VERSION:
-                raise ConversationRepositoryError(f"Unsupported database schema: {version['value']}")
             connection.execute("INSERT INTO schema_meta(key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (self.SCHEMA_VERSION,))
 
     async def create(self, record: ConversationRecord) -> ConversationRecord:
@@ -157,8 +161,8 @@ class ConversationRepository:
                       owner_type, owner_id, title, workspace_path,
                       approval_mode, model_selection_json, history_json,
                       summary, compacted_up_to, presented_attachment_ids_json,
-                      skill_usage_json, created_at, updated_at, version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      skill_usage_json, created_at, updated_at, version, history_revision
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     self._parameters(record),
                 )
@@ -246,13 +250,21 @@ class ConversationRepository:
         self, record: ConversationRecord, expected_version: int
     ) -> None:
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = connection.execute("SELECT * FROM conversations WHERE owner_type=? AND owner_id=?",
+                                          (record.owner_type, record.owner_id)).fetchone()
+            values = (historyToJson(record.history), record.summary, record.compacted_up_to,
+                      json.dumps(record.presented_attachment_ids, ensure_ascii=False),
+                      json.dumps(record.skill_usage, ensure_ascii=False))
+            changed = previous is not None and values != tuple(previous[key] for key in (
+                "history_json", "summary", "compacted_up_to", "presented_attachment_ids_json", "skill_usage_json"))
             cursor = connection.execute(
                 """
                 UPDATE conversations SET
                   title=?, workspace_path=?, approval_mode=?,
                   model_selection_json=?, history_json=?, summary=?,
                   compacted_up_to=?, presented_attachment_ids_json=?,
-                  skill_usage_json=?, updated_at=?, version=?
+                  skill_usage_json=?, updated_at=?, version=?, history_revision=history_revision+?
                 WHERE owner_type=? AND owner_id=? AND version=?
                 """,
                 (
@@ -267,6 +279,7 @@ class ConversationRepository:
                     json.dumps(record.skill_usage, ensure_ascii=False),
                     record.updated_at.isoformat(),
                     record.version,
+                    int(changed),
                     record.owner_type,
                     record.owner_id,
                     expected_version,
@@ -276,6 +289,67 @@ class ConversationRepository:
                 raise ConversationConflictError(
                     f"Stale conversation version for {record.owner_type}:{record.owner_id}"
                 )
+            record.history_revision = previous["history_revision"] + int(changed)
+
+    async def commitHistory(
+        self, record: ConversationRecord, expected_revision: int, *,
+        run_id: str | None = None, status: str | None = None,
+        error: str = "", usage: dict[str, Any] | None = None,
+    ) -> None:
+        """Commit only execution fields and its run outcome in one transaction."""
+        await asyncio.to_thread(self._commitHistorySync, record, expected_revision, run_id, status, error, usage)
+
+    def _commitHistorySync(
+        self, record: ConversationRecord, expected_revision: int,
+        run_id: str | None, status: str | None, error: str, usage: dict[str, Any] | None,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            cursor = connection.execute("""UPDATE conversations SET history_json=?, summary=?, compacted_up_to=?,
+                presented_attachment_ids_json=?, skill_usage_json=?, updated_at=?, version=version+1,
+                history_revision=history_revision+1 WHERE owner_type=? AND owner_id=? AND history_revision=?""",
+                (historyToJson(record.history), record.summary, record.compacted_up_to,
+                 json.dumps(record.presented_attachment_ids, ensure_ascii=False),
+                 json.dumps(record.skill_usage, ensure_ascii=False), now,
+                 record.owner_type, record.owner_id, expected_revision))
+            if cursor.rowcount != 1:
+                raise ConversationConflictError("Conversation history changed before commit")
+            if run_id is not None:
+                cursor = connection.execute("""UPDATE runs SET status=?, error=?, usage_json=?, finished_at=?
+                    WHERE run_id=? AND owner_type=? AND owner_id=?""",
+                    (status, error, json.dumps(usage, ensure_ascii=False) if usage is not None else None,
+                     now, run_id, record.owner_type, record.owner_id))
+                if cursor.rowcount != 1:
+                    raise ConversationConflictError("Run no longer exists")
+                connection.execute("UPDATE interactions SET status='cancelled', resolved_at=? WHERE run_id=? AND status='pending'", (now, run_id))
+        record.history_revision = expected_revision + 1
+
+    async def updateMetadata(
+        self, owner_type: ConversationType, owner_id: str, *,
+        title: str | None = None, model_selection: Any = None,
+    ) -> ConversationRecord | None:
+        return await asyncio.to_thread(self.updateMetadataSync, owner_type, owner_id,
+                                       title=title, model_selection=model_selection)
+
+    def updateMetadataSync(
+        self, owner_type: ConversationType, owner_id: str, *,
+        title: str | None = None, model_selection: Any = None,
+    ) -> ConversationRecord | None:
+        fields, values = [], []
+        if title is not None:
+            fields.append("title=?")
+            values.append(title)
+        if model_selection is not None:
+            fields.append("model_selection_json=?")
+            values.append(self._modelJson(model_selection))
+        if not fields:
+            return self.getSync(owner_type, owner_id)
+        with self._connect() as connection:
+            connection.execute("UPDATE conversations SET " + ", ".join(fields) +
+                ", updated_at=?, version=version+1 WHERE owner_type=? AND owner_id=?",
+                (*values, datetime.now(timezone.utc).isoformat(), owner_type, owner_id))
+            row = connection.execute("SELECT * FROM conversations WHERE owner_type=? AND owner_id=?", (owner_type, owner_id)).fetchone()
+        return self._recordFromRow(row) if row is not None else None
 
     def setApprovalModeSync(
         self,
@@ -410,7 +484,7 @@ class ConversationRepository:
             connection.execute(
                 """
                 UPDATE runs SET status=?, error=?, usage_json=?, finished_at=?
-                WHERE run_id=?
+                WHERE run_id=? AND status='running'
                 """,
                 (
                     status,
@@ -655,6 +729,7 @@ class ConversationRepository:
             record.created_at.isoformat(),
             record.updated_at.isoformat(),
             record.version,
+            record.history_revision,
         )
 
     @classmethod
@@ -678,4 +753,5 @@ class ConversationRepository:
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             version=row["version"],
+            history_revision=row["history_revision"],
         )

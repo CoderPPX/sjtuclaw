@@ -44,6 +44,7 @@ class ModelsConfig(BaseModel):
 
 
 class RuntimeConfigPayload(BaseModel):
+    max_retries: int = Field(default=3, ge=0, strict=True)
     max_tool_calls_per_run: int = Field(default=64, ge=1, strict=True)
     command_timeout_seconds: int = Field(default=60, ge=1, le=3600, strict=True)
     max_model_requests_per_run: int = Field(default=64, ge=1, strict=True)

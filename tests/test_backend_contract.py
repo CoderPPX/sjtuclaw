@@ -196,12 +196,14 @@ class AbandonedRunTest(unittest.IsolatedAsyncioTestCase):
         started.set()
         await asyncio.sleep(30)
 
-    async def test_a_registered_run_is_aborted_by_owner(self) -> None:
+    async def test_a_registered_run_is_aborted_by_exact_handle(self) -> None:
         runner = mock.Mock(abort=mock.Mock(return_value=True))
         task = await self._sleepingTask()
         try:
-            self.assertTrue(_stopAbandonedRun(runner, task, "chat", "c1"))
-            runner.abort.assert_called_once_with("chat", "c1")
+            handle = object()
+            self.assertTrue(_stopAbandonedRun(runner, task, handle))
+            runner.cancelHandle.assert_called_once_with(handle)
+            runner.abort.assert_not_called()
             self.assertFalse(task.cancelled())
         finally:
             task.cancel()
@@ -213,7 +215,7 @@ class AbandonedRunTest(unittest.IsolatedAsyncioTestCase):
         # abort-by-owner finds nothing to stop.
         runner = mock.Mock(abort=mock.Mock(return_value=False))
         task = await self._sleepingTask()
-        self.assertTrue(_stopAbandonedRun(runner, task, "chat", "c1"))
+        self.assertTrue(_stopAbandonedRun(runner, task))
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.assertTrue(task.cancelled())
@@ -222,7 +224,7 @@ class AbandonedRunTest(unittest.IsolatedAsyncioTestCase):
         runner = mock.Mock(abort=mock.Mock(return_value=False))
         task = asyncio.create_task(asyncio.sleep(0))
         await task
-        self.assertFalse(_stopAbandonedRun(runner, task, "chat", "c1"))
+        self.assertFalse(_stopAbandonedRun(runner, task))
         runner.abort.assert_not_called()
 
 

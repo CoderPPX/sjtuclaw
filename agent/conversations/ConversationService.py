@@ -54,7 +54,8 @@ class ConversationService:
             record.title = title.strip()
         if model_selection is not None:
             record.model_selection = model_selection.model_dump(mode="json") if hasattr(model_selection, "model_dump") else model_selection
-        return self.repository.updateSync(record, record.version)
+        return self.repository.updateMetadataSync(self.owner_type, owner_id, title=title,
+                                                  model_selection=record.model_selection if model_selection is not None else None)
 
     def setApprovalMode(self, owner_id: str, mode: str) -> bool:
         if mode not in VALID_MODES:

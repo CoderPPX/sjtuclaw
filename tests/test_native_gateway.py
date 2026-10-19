@@ -101,3 +101,41 @@ class NativeGatewayTest(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         self.assertTrue((self.root/'permissions.json').exists())
         self.assertEqual(self.client.get('/permissions').json()['allow'][0]['pattern'],'echo x')
+
+    def test_failed_stream_emits_one_error_and_keeps_a_valid_sse_end(self):
+        from pydantic_ai.models.function import FunctionModel,DeltaThinkingPart
+        async def stream(messages,info):
+            yield {0:DeltaThinkingPart(content='synthetic thinking only')}
+        self.runner._model_resolver=lambda owner:FunctionModel(stream_function=stream)
+        owner=self.chat('synthetic failure')
+        response=self.client.post('/chat/stream',json={'chat_id':owner,'message':'synthetic'})
+        self.assertEqual(response.status_code,200)
+        frames=[json.loads(line[5:]) for line in response.text.splitlines() if line.startswith('data:')]
+        errors=[frame for frame in frames if frame['type']=='error']
+        self.assertEqual(len(errors),1);self.assertEqual(errors[0]['code'],'errors.modelNoOutput')
+        self.assertTrue(errors[0]['persisted'])
+        self.assertEqual(next(frame for frame in reversed(frames) if frame['type']=='run_activity')['status'],'failed')
+
+    def test_unknown_provider_error_matches_live_http_and_reloaded_history(self):
+        from pydantic_ai.models.function import FunctionModel
+        from pydantic_ai.exceptions import ModelHTTPError
+        async def stream(messages, info):
+            raise ModelHTTPError(502, 'synthetic-model', body={'error':{'message':
+                'Synthetic upstream failure api_key=synthetic-secret'}})
+            yield ''
+        self.runner._model_resolver=lambda owner:FunctionModel(stream_function=stream)
+        owner=self.chat('unknown synthetic failure')
+        response=self.client.post('/chat/stream',json={'chat_id':owner,'message':'synthetic'})
+        frames=[json.loads(line[5:]) for line in response.text.splitlines() if line.startswith('data:')]
+        error=next(frame for frame in frames if frame['type']=='error')
+        self.assertEqual(error['code'],'errors.agentFailed')
+        self.assertEqual(error['message'],'HTTP 502 · Synthetic upstream failure api_key=[redacted]')
+        self.assertNotIn('synthetic-secret',response.text)
+        stored=self.client.get('/chats/'+owner).json()['messages'][-1]
+        self.assertEqual(stored['type'],'error')
+        for key in ('message','detail','code'):
+            self.assertEqual(stored['ui_message'][key],error[key])
+        self.assertEqual(stored['content'],error['message'])
+        response=self.client.post('/chat',json={'chat_id':owner,'message':'synthetic'})
+        self.assertEqual(response.json()['error'],error['message'])
+        self.assertEqual(response.json()['error_ui']['code'],error['code'])

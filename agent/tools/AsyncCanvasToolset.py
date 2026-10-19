@@ -14,7 +14,7 @@ from agent.integrations.canvas.CanvasLinks import (
     classifyCanvasLinksWithLLM,
     extractCanvasLinkCandidates,
 )
-from agent.runtime.RunDeps import PydanticRunDeps
+from agent.runtime.RunDeps import PydanticRunDeps, approvalMode
 from agent.workspace.PathResolver import PathResolverError
 
 
@@ -42,7 +42,7 @@ def _authorize(
         name,
         arguments,
         safety,
-        mode=ctx.deps.owner.approval_mode,
+        mode=approvalMode(ctx.deps),
         require_confirm=require_confirm,
     )
     if decision.action == "deny":

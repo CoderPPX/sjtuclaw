@@ -27,9 +27,10 @@ export function clearPending(runs, key, kind, id) {
  * without it. Only while nothing is pending: a newer request - of either kind -
  * owns the banner from then on.
  */
-export function restorePending(runs, key, kind, interaction) {
+export function restorePending(runs, key, kind, interaction, generation) {
   const { field, status } = KINDS[kind];
   const run = runs[key];
+  if (generation != null && run?.generation !== generation) return runs;
   if (!run || Object.values(KINDS).some((pending) => run[pending.field])) return runs;
   return { ...runs, [key]: { ...run, [field]: interaction, status } };
 }

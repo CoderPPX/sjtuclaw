@@ -43,7 +43,7 @@ class ChatRequest(ConversationOwnerRequest):
 
 
 class ChatAbortRequest(ConversationOwnerRequest):
-    pass
+    run_id: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -52,6 +52,7 @@ class ChatResponse(BaseModel):
     chat_id: str = ""
     context_type: Literal["session", "chat"] = "session"
     error: Optional[str] = None
+    error_ui: Optional[dict[str, Any]] = None
 
 
 class ChatCreateRequest(BaseModel):

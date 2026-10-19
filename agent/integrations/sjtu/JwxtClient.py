@@ -22,6 +22,7 @@ from typing import Any
 import json
 
 import httpx
+from agent.providers.ProxyEnvironment import httpClientOptions
 
 DEFAULT_JWXT_BASE_URL = "https://i.sjtu.edu.cn"
 _BROWSER_UA = (
@@ -85,6 +86,7 @@ class JwxtClient:
         self._base_url = base_url.rstrip("/")
         self._lock = threading.Lock()
         self._client = httpx.Client(
+            **httpClientOptions(transport=transport),
             base_url=self._base_url,
             cookies=cookies,
             headers={"User-Agent": _BROWSER_UA},
@@ -284,6 +286,7 @@ def probeJwxtSession(
         return False
     try:
         with httpx.Client(
+            **httpClientOptions(transport=transport),
             base_url=base_url.rstrip("/"),
             cookies=cookies,
             headers={"User-Agent": _BROWSER_UA},

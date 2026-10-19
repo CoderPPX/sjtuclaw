@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from threading import Event
+from threading import Event, Lock
 from typing import Any, Callable
 import uuid
 
@@ -36,6 +36,7 @@ class WorkflowContext:
     budget: dict[str, int] = field(default_factory=dict)
     event_sink: Callable[[dict[str, Any]], None] | None = None
     used_tool_calls: int = 0
+    _budget_lock: Any = field(default_factory=Lock, repr=False)
 
     def emit(self, event_type: str, **payload: Any) -> None:
         if self.event_sink is not None:
@@ -52,10 +53,11 @@ class WorkflowContext:
 
     def consumeToolCall(self, count: int = 1) -> None:
         self.checkAborted()
-        self.used_tool_calls += count
-        limit = self.budget.get("max_tool_calls")
-        if limit is not None and self.used_tool_calls > limit:
-            raise WorkflowBudgetExceeded(f"Workflow tool-call budget exceeded ({limit})")
+        with self._budget_lock:
+            limit = self.budget.get("max_tool_calls")
+            if limit is not None and self.used_tool_calls + count > limit:
+                raise WorkflowBudgetExceeded(f"Workflow tool-call budget exceeded ({limit})")
+            self.used_tool_calls += count
 
 
 class WorkflowAborted(RuntimeError):

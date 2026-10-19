@@ -33,6 +33,7 @@ class RuntimeConfig:
             raise RuntimeConfigError(LocalizedText('errors.configInvalid', f"{CONFIG_PATH} must be a JSON object"))
 
         self._keep_recent_turns = 4
+        self._max_retries = self._nonNegativeInt(data.get("max_retries", 3), "max_retries")
         self._compaction_target_ratio = 0.8
         self._command_timeout_seconds = self._positiveInt(data.get("command_timeout_seconds", 60), "command_timeout_seconds")
         if self._command_timeout_seconds > 3600:
@@ -98,6 +99,10 @@ class RuntimeConfig:
         """Publish an entire validated snapshot; failed reload keeps old values."""
         candidate = RuntimeConfig()
         self.__dict__.update(candidate.__dict__)
+
+    @property
+    def maxRetries(self) -> int:
+        return self._max_retries
 
     @property
     def commandTimeoutSeconds(self) -> int:

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, createContext, useContext } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { API, errorMessage, parseSSE, requestJson, responseError } from "./lib/api.js";
+import { API, ApiError, errorMessage, parseSSE, requestJson, responseError } from "./lib/api.js";
 import {
   approvalImageIds, contextId, ownerKey, ownerQuery, selectedContextForMode, selectionAfterDelete,
   isNativePreview, isTextAttachment, isRasterAttachment, formatRunDuration, fmtSize, fmtTime, fmtTaskTime,
@@ -96,7 +96,7 @@ function ToolDisclosure({ kind, toolName, text, isError=false, open=false }) {
   const long = isLongToolText(value, isCall ? 140 : 300, isCall ? 4 : 7);
   if (!long) {
     return isCall
-      ? <div className="tool-chip"><span className="tool-name">{toolName}</span><span className="tool-args">{tr(`models.effort.${value}`)}</span></div>
+      ? <div className="tool-chip"><span className="tool-name">{toolName}</span><span className="tool-args">{value}</span></div>
       : <>{isError && <div className="observation-label">{tr("result.toolError")}</div>}{truncation}<div className={"observation"+(isError?" error":"")}>{value}</div></>;
   }
   const summary = value.split("\n").find(line => line.trim()) || "";
@@ -520,7 +520,7 @@ function RunGroup({group, ownerId, ownerType, onPreviewImage, mathTick}) {
     return () => clearInterval(timer);
   }, [running]);
   const duration = running ? Math.max(0, now - Date.parse(group.run.started_at)) : group.run.duration_ms;
-  const label = tr(running ? "run.working" : ["completed","failed","cancelled","limited"].includes(group.run.status) ? `run.${group.run.status}` : "run.failed", {time:formatRunDuration(duration, currentLocale())});
+  const label = running && group.run.retrying ? tr("run.retrying") : tr(running ? "run.working" : ["completed","failed","cancelled","limited"].includes(group.run.status) ? `run.${group.run.status}` : "run.failed", {time:formatRunDuration(duration, currentLocale())});
   const render = (message, index, process = false) => {
     if (message.type === "thinking") return null;
     if (message.type === "tool_group") return <MemoizedToolGroup key={index} group={message}/>;
@@ -764,16 +764,17 @@ function ProvidersTab({ flash, notice }) {
 
 /* ── Settings: Runtime tab ────────────────────────────────────────── */
 const RUNTIME_NUMERIC_RULES = Object.fromEntries([
+  ["max_retries", "runtime.maxRetries"],
   ["max_tool_calls_per_run", "runtime.maxToolCalls"],
   ["command_timeout_seconds", "runtime.commandTimeout"],
   ["max_model_requests_per_run", "runtime.maxRequests"],
   ["agent_run_timeout_seconds", "runtime.runTimeout"],
-].map(([key,labelKey])=>[key,{labelKey,integer:true,min:1}]));
+].map(([key,labelKey])=>[key,{labelKey,integer:true,min:key === "max_retries" ? 0 : 1}]));
 
 function runtimeDraft(config) {
   const draft = {...config};
   Object.keys(RUNTIME_NUMERIC_RULES).forEach(key => {
-    draft[key] = config[key] == null ? "" : String(config[key]);
+    draft[key] = config[key] == null ? (key === "max_retries" ? "3" : "") : String(config[key]);
   });
   return draft;
 }
@@ -790,7 +791,7 @@ function parseRuntimeDraft(draft) {
       || (key === "command_timeout_seconds" && value > 3600);
     if (invalid) {
       return {error:key === "command_timeout_seconds" && value > 3600
-        ? tr("runtime.timeoutTooLarge") : tr("validation.positive",{field:tr(rule.labelKey)})};
+        ? tr("runtime.timeoutTooLarge") : tr(rule.min === 0 ? "errors.nonNegative" : "validation.positive",{field:tr(rule.labelKey)})};
     }
     body[key] = value;
   }
@@ -842,10 +843,10 @@ function RuntimeTab({ flash, notice }) {
   if (error) return <div role="alert">{error}<button className="ui-button ui-compact" onClick={load}>{tr("common.retry")}</button></div>;
   if (!vals) return <div className="settings-note">{tr("common.loading")}</div>;
   const dirty = JSON.stringify(vals)!==JSON.stringify(saved);
-  const field = key => <RuntimeNumberField key={key} label={tr(RUNTIME_NUMERIC_RULES[key].labelKey)} value={vals[key]} min="1" onValueChange={value=>setVals(current=>({...current,[key]:value}))}/>;
+  const field = key => <RuntimeNumberField key={key} label={tr(RUNTIME_NUMERIC_RULES[key].labelKey)} value={vals[key]} min={RUNTIME_NUMERIC_RULES[key].min} onValueChange={value=>setVals(current=>({...current,[key]:value}))}/>;
   return <div>
     <div className="runtime-fields">
-      {field("max_tool_calls_per_run")}{field("max_model_requests_per_run")}
+      {field("max_retries")}{field("max_tool_calls_per_run")}{field("max_model_requests_per_run")}
       {field("command_timeout_seconds")}{field("agent_run_timeout_seconds")}
       <div className="settings-field runtime-shell"><label>{tr("settings.shell")}</label>
         <input list="shell-list" value={vals.shell||""} placeholder={tr("common.auto")} onChange={e=>setVals({...vals,shell:e.target.value})}/>
@@ -866,7 +867,7 @@ function PersonaField({ flash, notice }) {
   useEffect(() => {
     requestJson("/config/personalize")
       .then(data => setSoul(data.soul || ""))
-      .catch(e => { console.error(e); flash(tr("settings.loadFailed")); });
+      .catch(e => { console.error(e); flash(errorMessage(e,tr("settings.loadFailed"))); });
   }, [flash]);
   const save = async () => {
     if (soul === null || saving) return;
@@ -1009,7 +1010,7 @@ function UITab({theme, setTheme, accent, setAccent, onLocaleChange, flash, notic
 /* ── Original-file previews: native PDF, images and bounded source text ── */
 async function loadPreviewText(url, signal) {
   const response = await fetch(url, {signal});
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw await responseError(response);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let text = "";
@@ -1044,7 +1045,7 @@ function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect
     setState({key:rawUrl, loading:true, error:"", text:"", truncated:false});
     if (isText) loadPreviewText(rawUrl, controller.signal)
       .then(data => { if (!controller.signal.aborted) setState({key:rawUrl, loading:false, error:"", ...data}); })
-      .catch(error => { if (!controller.signal.aborted) setState({key:rawUrl, loading:false, error:true, text:"", truncated:false}); });
+      .catch(error => { if (!controller.signal.aborted) setState({key:rawUrl, loading:false, error:errorMessage(error,tr("preview.failed")), text:"", truncated:false}); });
     return () => controller.abort();
   }, [rawUrl, isText, retry]);
   useDialogLifecycle(onClose, headingRef);
@@ -1068,7 +1069,7 @@ function AttachmentPreviewPanel({ att, attachments, ownerId, ownerType, onSelect
       </div>
       <div className={"preview-body"+(isImg?" image":"")+(isText?" text":"")}>
         {(isText || isImg) && current.loading && <div className="preview-loading" role="status">{tr("preview.loading")}</div>}
-        {current.error && <div className="preview-error" role="alert">{tr("preview.failed")} <button className="ui-button ui-compact" onClick={()=>setRetry(v=>v+1)}>{tr("preview.retry")}</button></div>}
+        {current.error && <div className="preview-error" role="alert">{current.error} <button className="ui-button ui-compact" onClick={()=>setRetry(v=>v+1)}>{tr("preview.retry")}</button></div>}
         {isImg && !current.error && <img key={rawUrl+retry} src={rawUrl} alt={att.filename} className={zoomed?"zoomed":""}
           onLoad={()=>setState({key:rawUrl, loading:false, error:"", text:"", truncated:false})}
           onError={()=>setState({key:rawUrl, loading:false, error:tr("preview.imageFailed"), text:"", truncated:false})}
@@ -1250,7 +1251,7 @@ function AuthTab({ flash, notice }) {
       const data = await requestJson(`/auth/sjtu/status${withProbe ? "?probe=1" : ""}`);
       if (mounted.current && seq === refreshSeq.current) setStatus(data);
     } catch (e) {
-      if (mounted.current && seq === refreshSeq.current) flash(tr("settings.authStatusFailed"));
+      if (mounted.current && seq === refreshSeq.current) flash(errorMessage(e,tr("settings.authStatusFailed")));
     } finally { if (mounted.current && seq === refreshSeq.current) setLoading(false); }
   }, [flash]);
   useEffect(() => { mounted.current=true; refresh(false); return ()=>{mounted.current=false;}; }, [refresh]);
@@ -1819,13 +1820,17 @@ function App() {
   // Chat is the neutral entry point; switching to Session is an explicit action
   // from the centered mode control rather than a persisted startup context.
   const [mode, setModeState] = useState("chat");
-  const [sessions, setSessions] = useState([]);
-  const [chats, setChats] = useState([]);
+  const [sessions, setSessionsState] = useState([]);
+  const [chats, setChatsState] = useState([]);
+  const collectionRevisionsRef = useRef({chat:0, session:0});
+  const listRequestsRef = useRef({chat:0, session:0});
+  const setSessions = useCallback(update => {collectionRevisionsRef.current.session++; setSessionsState(update);}, []);
+  const setChats = useCallback(update => {collectionRevisionsRef.current.chat++; setChatsState(update);}, []);
   const [currentByMode, setCurrentByMode] = useState({session:"", chat:""});
   const currentId = currentByMode[mode] || "";
   const currentKey = ownerKey(mode, currentId);
   const {
-    messages, dispatchMsg, dispatchOwnerMsg, runsByOwner, runsByOwnerRef,
+    messages, dispatchMsg, dispatchOwnerMsg, messageRevisionsRef, runsByOwner, runsByOwnerRef,
     setRunsByOwner, currentRun, currentKeyRef, streamAbortControllersRef,
     setOwnerRun, clearOwnerRun,
   } = useConversationState(currentKey);
@@ -1882,14 +1887,22 @@ function App() {
   const composerResizeFrameRef = useRef(0);
   const composerResizeRequestRef = useRef(null);
   const refreshAbortRef = useRef(new Map());
+  const unsavedOwnersRef = useRef(new Set());
+  const attachmentRevisionsRef = useRef({});
+  const attachmentRequestsRef = useRef({});
   const contextSwitchSeqRef = useRef(0);
-  const modelRequestSeqRef = useRef(0);
+  const modelWritesRef = useRef(new Map());
+  const pendingModelSelectionsRef = useRef(new Map());
+  const permissionWritesRef = useRef(new Map());
+  const commandRequestSeqRef = useRef(0);
+  const nextRunGenerationRef = useRef(0);
   const permissionRequestSeqRef = useRef(0);
   const creatingChatRef = useRef(false);
   const creatingChatPromiseRef = useRef(null);
   const menuRef = useRef(null);
   const dropCounter = useRef(0);
   const taskStatusRef = useRef({});
+  const taskRequestsRef = useRef(0);
   const taskRefreshPendingRef = useRef(false);
   const uiRevisionRef = useRef(Number(UI_CONFIG && UI_CONFIG.revision) || 0);
   const uiSaveChainRef = useRef(Promise.resolve());
@@ -2089,7 +2102,7 @@ function App() {
       setModelSelection(current => current || effectiveSelection(catalog, null));
       return catalog;
     } catch (error) {
-      flash(tr("conversation.catalogFailed"));
+      flash(errorMessage(error,tr("conversation.catalogFailed")));
       return null;
     }
   }, [api, flash]);
@@ -2137,7 +2150,7 @@ function App() {
         // sentence about revisions, and the failure itself gets one sentence.
         try { await reloadUiPreferences(); }
         catch (reloadError) { console.error(reloadError); }
-        flash(tr("settings.saveFailed"));
+        flash(errorMessage(e,tr("settings.saveFailed")));
       }
     };
     const queued = uiSaveChainRef.current.then(save, save);
@@ -2196,21 +2209,26 @@ function App() {
       return;
     }
     const base = mode === "chat" ? "/chats/" : "/sessions/";
+    const key = ownerKey(mode, currentId);
+    const seq = permissionRequestSeqRef.current;
     try {
       const item = await api(base + currentId);
+      if (key !== currentKeyRef.current || seq !== permissionRequestSeqRef.current) return;
       setPermMode(item.approval_mode || "ask");
-      setModelSelection(effectiveSelection(modelCatalog, item.model_selection));
     } catch (e) {
-      setPermMode("ask");
+      if (key === currentKeyRef.current && seq === permissionRequestSeqRef.current) setPermMode("ask");
     }
   }, [api, currentId, mode, modelCatalog]);
 
   // ── Scheduled tasks (scheduler via Gateway /tasks) ──────────────────────
   const openTasks = useCallback(async () => {
+    const key = ownerKey(mode, currentId), seq = ++taskRequestsRef.current;
+    if (key !== currentKeyRef.current) return;
     setShowTasks(true);
     const qs = taskFilterQuery(mode, currentId);
-    try { const d = await api("/tasks"+qs); setTasks(Array.isArray(d) ? d : []); }
-    catch (e) { setTasks([]); }
+    const current = () => key === currentKeyRef.current && seq === taskRequestsRef.current;
+    try {const d=await api("/tasks"+qs); if (current()) setTasks(Array.isArray(d) ? d : []);}
+    catch {if (current()) setTasks([]);}
   }, [api, currentId, mode]);
 
   const createTask = useCallback(async () => {
@@ -2235,10 +2253,10 @@ function App() {
     }
     try {
       const r = await fetch(API+"/tasks", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
-      if (!r.ok) { const e = await r.json().catch(()=>({})); flash(messageText(e,tr("tasks.createFailed"))); return; }
+      if (!r.ok) throw await responseError(r);
       setTaskDraft(defaultTaskDraft());
       await openTasks();
-    } catch (e) { flash(tr("tasks.createFailed")); }
+    } catch (e) { flash(errorMessage(e,tr("tasks.createFailed"))); }
   }, [currentId, taskDraft, flash, mode, openTasks]);
 
   const cancelTask = useCallback(async (tid) => {
@@ -2254,32 +2272,34 @@ function App() {
   const toggleTaskRuns = useCallback(async (tid) => {
     if (taskRuns[tid]) { setTaskRuns(r => { const n={...r}; delete n[tid]; return n; }); return; }
     try { const d = await api("/tasks/"+tid+"/runs"); setTaskRuns(r => ({...r, [tid]: Array.isArray(d)?d:[]})); }
-    catch (e) { flash(tr("tasks.historyFailed")); }
+    catch (e) { flash(errorMessage(e,tr("tasks.historyFailed"))); }
   }, [api, taskRuns, flash]);
 
   const changeMode = useCallback(async (permMode) => {
     const requestSeq = ++permissionRequestSeqRef.current;
     const requestKey = currentKeyRef.current;
     setPermMode(permMode);
+    let write;
     try {
       // Dispatch /approval <mode> so the backend command path is the single
       // source of truth (shared with the slash-command popup). Send the active
       // context (session_id + context_type) so the backend persists the mode
       // to the right session/chat (per-context approval mode).
-      const r = await fetch(API+"/commands/dispatch", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({input:"/approval "+permMode, session_id:currentId||null, context_type:mode})});
-      if (!r.ok) throw new Error("HTTP "+r.status);
-      const outcome = await r.json();
-      if (outcome.kind === "error") {
-        flash(messageText(outcome,tr("conversation.switchFailed")));
-        if (requestSeq === permissionRequestSeqRef.current && currentKeyRef.current === requestKey) {
-          restorePermissionMode();
-        }
-      }
+      write = (permissionWritesRef.current.get(requestKey) || Promise.resolve()).catch(()=>{}).then(()=>requestJson(API+"/commands/dispatch", {method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({input:"/approval "+permMode, session_id:currentId||null, context_type:mode})})).then(outcome => {
+          if (outcome.kind === "error") throw new Error(messageText(outcome, tr("conversation.switchFailed")));
+          return outcome;
+        });
+      permissionWritesRef.current.set(requestKey, write);
+      await write;
     } catch(e) {
-      flash(tr("conversation.permissionFailed"));
-      if (requestSeq === permissionRequestSeqRef.current && currentKeyRef.current === requestKey) {
+      if (permissionWritesRef.current.get(requestKey) === write && currentKeyRef.current === requestKey) {
+        flash(errorMessage(e,tr("conversation.permissionFailed")));
         restorePermissionMode();
       }
+    }
+    finally {
+      if (permissionWritesRef.current.get(requestKey) === write) permissionWritesRef.current.delete(requestKey);
     }
   }, [flash, restorePermissionMode, currentId, mode]);
 
@@ -2290,27 +2310,34 @@ function App() {
       return;
     }
     const previous = modelSelection;
-    const requestSeq = ++modelRequestSeqRef.current;
     const requestKey = ownerKey(mode, currentId);
+    if (runsByOwnerRef.current[ownerKey(mode, currentId)]) return;
     setModelSelection(nextSelection);
+    pendingModelSelectionsRef.current.set(requestKey, nextSelection);
+    let write;
     const base = mode === "chat" ? "/chats/" : "/sessions/";
     try {
-      const item = await api(base+currentId, {
+      write = (modelWritesRef.current.get(requestKey) || Promise.resolve()).catch(()=>{}).then(()=>api(base+currentId, {
         method:"PATCH", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({model_selection:nextSelection}),
-      });
-      if (requestSeq === modelRequestSeqRef.current && currentKeyRef.current === requestKey) {
+      }));
+      modelWritesRef.current.set(requestKey, write);
+      const item = await write;
+      if (modelWritesRef.current.get(requestKey) === write && currentKeyRef.current === requestKey) {
         setModelSelection(item.model_selection || nextSelection);
       }
-      if (requestSeq === modelRequestSeqRef.current) {
+      if (modelWritesRef.current.get(requestKey) === write) {
         if (mode === "chat") setChats(items=>items.map(value=>value.chat_id===currentId?{...value,...item}:value));
         else setSessions(items=>items.map(value=>value.session_id===currentId?{...value,...item}:value));
       }
     } catch (error) {
-      if (requestSeq === modelRequestSeqRef.current && currentKeyRef.current === requestKey) {
+      if (modelWritesRef.current.get(requestKey) === write && currentKeyRef.current === requestKey) {
         setModelSelection(previous);
       }
-      flash(error?.status===409 ? tr("conversation.modelBusy") : tr("conversation.modelFailed"));
+      if (modelWritesRef.current.get(requestKey) === write && currentKeyRef.current === requestKey) flash(error?.status===409 ? tr("conversation.modelBusy") : errorMessage(error,tr("conversation.modelFailed")));
+    }
+    finally {
+      if (modelWritesRef.current.get(requestKey) === write) {modelWritesRef.current.delete(requestKey); pendingModelSelectionsRef.current.delete(requestKey);}
     }
   }, [api, currentId, flash, loading, mode, modelSelection, pendingApproval, streaming]);
 
@@ -2336,6 +2363,7 @@ function App() {
     resolvingRef.current.add(aid);
     const key = currentKey;
     const interaction = pendingApproval;
+    const generation = currentRun?.generation;
     setRunsByOwner(prev => clearPending(prev, key, "approval", aid));
     setRejecting(false);
     setRejectDraft("");
@@ -2348,10 +2376,7 @@ function App() {
       // The run is still parked on this request, so nothing will resume it. Put
       // the card back - unless a newer request already took its place - rather
       // than leaving a stream that can never stream.
-      if (e?.status === 404 || e?.status === 409) {
-        const latest = await api("/approvals/"+aid).catch(() => null);
-        if (latest?.status === "pending") setRunsByOwner(prev => restorePending(prev, key, "approval", interaction));
-      } else setRunsByOwner(prev => restorePending(prev, key, "approval", interaction));
+      if (e?.status !== 404 && e?.status !== 409) setRunsByOwner(prev => restorePending(prev, key, "approval", interaction, generation));
       flash(e?.status === 404
         ? tr("approval.unknown")
         : tr("approval.sendFailed"));
@@ -2367,6 +2392,7 @@ function App() {
     resolvingRef.current.add(aid);
     const key = currentKey;
     const interaction = pendingAsk;
+    const generation = currentRun?.generation;
     setRunsByOwner(prev => clearPending(prev, key, "ask", aid));
     setAskDraft("");
     try {
@@ -2375,7 +2401,7 @@ function App() {
         body: JSON.stringify({answer}),
       });
     } catch(e) {
-      setRunsByOwner(prev => restorePending(prev, key, "ask", interaction));
+      if (e?.status !== 404 && e?.status !== 409) setRunsByOwner(prev => restorePending(prev, key, "ask", interaction, generation));
       flash(e?.status === 404
         ? tr("interaction.unknown")
         : tr("interaction.sendFailed"));
@@ -2385,16 +2411,19 @@ function App() {
   };
 
   const loadSessions = useCallback(async () => {
-    try { const d=await api("/sessions"); if (Array.isArray(d)) setSessions(d); } catch (e) { flash(tr("conversation.gatewayFailed")); }
+    const seq = ++listRequestsRef.current.session, revision = collectionRevisionsRef.current.session;
+    try { const d=await api("/sessions"); if (seq === listRequestsRef.current.session && revision === collectionRevisionsRef.current.session && Array.isArray(d)) setSessions(d); } catch (e) { flash(errorMessage(e,tr("conversation.gatewayFailed"))); }
   }, [api, flash]);
 
   const loadChats = useCallback(async () => {
-    try { const d=await api("/chats"); if (Array.isArray(d)) setChats(d); } catch (e) { flash(tr("conversation.chatsFailed")); }
+    const seq = ++listRequestsRef.current.chat, revision = collectionRevisionsRef.current.chat;
+    try { const d=await api("/chats"); if (seq === listRequestsRef.current.chat && revision === collectionRevisionsRef.current.chat && Array.isArray(d)) setChats(d); } catch (e) { flash(errorMessage(e,tr("conversation.chatsFailed"))); }
   }, [api, flash]);
 
   const refreshMessages = useCallback(async (id, targetMode=mode) => {
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     const targetKey = ownerKey(targetMode, id);
+    const revision = messageRevisionsRef.current[targetKey] || 0;
     const previousController = refreshAbortRef.current.get(targetKey);
     if (previousController) previousController.abort();
     const controller = new AbortController();
@@ -2404,7 +2433,7 @@ function App() {
       // A running owner has an optimistic, event-backed local buffer. The
       // server history is intentionally one turn behind until the runner
       // persists its final result, so never replace an active buffer with it.
-      if (!runsByOwnerRef.current[targetKey]) {
+      if (!unsavedOwnersRef.current.has(targetKey) && !runsByOwnerRef.current[targetKey] && revision === (messageRevisionsRef.current[targetKey] || 0) && refreshAbortRef.current.get(targetKey) === controller) {
         dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[], preserve_commands:true});
       }
     } catch(e) {
@@ -2503,10 +2532,14 @@ function App() {
 
   const switchContext = async (id, targetMode=mode, requestSeq=++contextSwitchSeqRef.current, draftRevision=null) => {
     setCtxMenu(null);
-    modelRequestSeqRef.current += 1;
+    commandRequestSeqRef.current++;
+    if (cmdTimer.current) clearTimeout(cmdTimer.current);
+    setCmd({open:false, items:[], replaceFrom:0, selected:0});
     permissionRequestSeqRef.current += 1;
     if (id === currentByMode[targetMode] && targetMode === mode) return;
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
+    const targetKey = ownerKey(targetMode, id);
+    const revision = messageRevisionsRef.current[targetKey] || 0;
     // Defer setCurrentId until the session validates; a 404 (typo / stale id)
     // must leave the UI on the previous session, not a phantom one.
     try {
@@ -2519,24 +2552,24 @@ function App() {
       setCurrentByMode(prev => ({...prev, [targetMode]: id}));
       currentKeyRef.current = ownerKey(targetMode, id);
       setPermMode(item.approval_mode || "ask");
-      setModelSelection(effectiveSelection(modelCatalog, item.model_selection));
+      setModelSelection(pendingModelSelectionsRef.current.get(targetKey) || effectiveSelection(modelCatalog, item.model_selection));
       setRejecting(false);
       setRejectDraft("");
       setDropActive(false); dropCounter.current = 0;
-      const targetKey = ownerKey(targetMode, id);
       // The ref, not the render closure: a run that started or finished since
       // this render must be seen the same way refreshMessages sees it.
-      if (!runsByOwnerRef.current[targetKey]) {
+      if (!unsavedOwnersRef.current.has(targetKey) && !runsByOwnerRef.current[targetKey] && revision === (messageRevisionsRef.current[targetKey] || 0)) {
         dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[], preserve_commands:true});
       }
       await loadAttachments(id, targetMode, requestSeq);
-    } catch(e) { flash(tr("conversation.loadFailed",{mode:tr(`mode.${targetMode}`)})); }
+    } catch(e) { flash(errorMessage(e,tr("conversation.loadFailed",{mode:tr(`mode.${targetMode}`)}))); }
   };
 
   const changeContextMode = async (targetMode) => {
     if (targetMode === mode) return;
     const requestSeq = ++contextSwitchSeqRef.current;
-    modelRequestSeqRef.current += 1;
+    commandRequestSeqRef.current++;
+    if (cmdTimer.current) clearTimeout(cmdTimer.current);
     permissionRequestSeqRef.current += 1;
     setShowTasks(false);
     setDropActive(false); dropCounter.current = 0;
@@ -2576,7 +2609,6 @@ function App() {
     ev && ev.stopPropagation();
     setCtxMenu(null);
     contextSwitchSeqRef.current += 1;
-    modelRequestSeqRef.current += 1;
     permissionRequestSeqRef.current += 1;
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     try {
@@ -2630,6 +2662,7 @@ function App() {
 
   /* ── Slash commands (Runtime-owned: complete + dispatch via Gateway) ── */
   const scheduleComplete = (v) => {
+    commandRequestSeqRef.current++;
     if (cmdTimer.current) clearTimeout(cmdTimer.current);
     if (mode === "chat") {
       // Avoid a no-op React render for every IME composition update in Chat.
@@ -2640,10 +2673,13 @@ function App() {
     cmdTimer.current = setTimeout(() => doComplete(v), 120);
   };
   const doComplete = async (v) => {
+    const seq = commandRequestSeqRef.current, key = currentKeyRef.current;
+    const revision = composerRevisionRef.current;
     try {
       const r = await fetch(API+"/commands/complete?input="+encodeURIComponent(v));
       if (!r.ok) return;
       const res = await r.json();
+      if (seq !== commandRequestSeqRef.current || key !== currentKeyRef.current || revision !== composerRevisionRef.current || taRef.current?.value !== v) return;
       const items = res.items || [];
       if (!items.length || res.kind === "none") {
         setCmd({open:false, items:[], replaceFrom:0, selected:0});
@@ -2722,7 +2758,11 @@ function App() {
 
   const loadAttachments = async (id, targetMode=mode, requestSeq=contextSwitchSeqRef.current) => {
     const targetKey = ownerKey(targetMode, id);
-    const isCurrent = () => requestSeq === contextSwitchSeqRef.current && currentKeyRef.current === targetKey;
+    const revision = attachmentRevisionsRef.current[targetKey] || 0;
+    const seq = (attachmentRequestsRef.current[targetKey] || 0) + 1;
+    attachmentRequestsRef.current[targetKey] = seq;
+    const isCurrent = () => requestSeq === contextSwitchSeqRef.current && currentKeyRef.current === targetKey
+      && revision === (attachmentRevisionsRef.current[targetKey] || 0) && seq === attachmentRequestsRef.current[targetKey];
     try {
       const d=await api("/attachments?"+ownerQuery(targetMode, id));
       if (isCurrent() && Array.isArray(d)) setAttachments(d);
@@ -2762,13 +2802,20 @@ function App() {
           }
         };
         xhr.onload = () => {
-          if (xhr.status < 200 || xhr.status >= 300) { reject(new Error("Upload failed")); return; }
+          if (xhr.status < 200 || xhr.status >= 300) {
+            const response = new Response(xhr.responseText, {status:xhr.status || 500,
+              headers:{"Content-Type":xhr.getResponseHeader("Content-Type") || "text/plain"}});
+            responseError(response).then(reject, reject);
+            return;
+          }
           try { resolve(JSON.parse(xhr.responseText)); } catch (error) { reject(error); }
         };
-        xhr.onerror = xhr.onabort = () => reject(new Error("Upload failed"));
+        xhr.onerror = () => reject(new ApiError("", {code:"errors.connectionUnavailable"}));
+        xhr.onabort = () => reject(new ApiError("", {code:"composer.uploadFailed"}));
         xhr.open("POST", API+"/attachments?"+ownerQuery(uploadMode, uploadOwnerId)+"&source="+encodeURIComponent(source||"web_upload"));
         xhr.send(fd);
       });
+      attachmentRevisionsRef.current[uploadKey] = (attachmentRevisionsRef.current[uploadKey] || 0) + 1;
       if (currentKeyRef.current === uploadKey) {
         setAttachments(items => [...items.filter(item => item.attachment_id !== attachment.attachment_id), attachment]);
         setStagedAttachments(items => [...items.filter(item => item.attachment_id !== attachment.attachment_id), attachment]);
@@ -2786,17 +2833,20 @@ function App() {
 
   const removeStagedAttachment = useCallback(async (attachment) => {
     if (!attachment || !currentId) return;
+    const key = ownerKey(mode, currentId);
     try {
       const response = await fetch(
         API+"/attachments/"+encodeURIComponent(attachment.attachment_id)+"?"+ownerQuery(mode, currentId),
         {method:"DELETE"},
       );
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) throw await responseError(response);
+      attachmentRevisionsRef.current[key] = (attachmentRevisionsRef.current[key] || 0) + 1;
+      if (currentKeyRef.current !== key) return;
       setStagedAttachments(items => items.filter(item => item.attachment_id !== attachment.attachment_id));
       setAttachments(items => items.filter(item => item.attachment_id !== attachment.attachment_id));
-      if (previewAtt?.attachment_id === attachment.attachment_id) setPreviewAtt(null);
+      setPreviewAtt(current => current?.attachment_id === attachment.attachment_id ? null : current);
     } catch (e) {
-      flash(tr("attachments.removeFailed"));
+      flash(errorMessage(e,tr("attachments.removeFailed")));
     }
   }, [currentId, flash, mode, previewAtt]);
 
@@ -2852,6 +2902,8 @@ function App() {
   const abortChat = useCallback(async () => {
     if (!currentId || (!loading && !streaming && !pendingApproval)) return;
     const controller = streamAbortControllersRef.current.get(currentKey);
+    const runId = runsByOwnerRef.current[currentKey]?.run_id;
+    if (!runId) {controller?.abort(); return;}
     // Let the server finish cancellation and persistence first. The SSE
     // stream will close after ConversationRunner emits its terminal events;
     // aborting the browser request here would make finally() refresh stale
@@ -2861,8 +2913,8 @@ function App() {
       const response = await fetch(API+"/chat/abort", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify(mode === "chat"
-          ? {chat_id:currentId, context_type:"chat"}
-          : {session_id:currentId, context_type:"session"}),
+          ? {chat_id:currentId, context_type:"chat", run_id:runId}
+          : {session_id:currentId, context_type:"session", run_id:runId}),
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.ok === false) controller?.abort();
@@ -2889,7 +2941,7 @@ function App() {
         const created = await ensureChat(body.slice(0, 48) || tr("conversation.newChat"));
         runOwnerId = created.chat_id;
       } catch (e) {
-        flash(tr("conversation.startFailed"));
+        flash(errorMessage(e,tr("conversation.startFailed")));
         return;
       } finally {
         creatingChatRef.current = false;
@@ -2901,9 +2953,18 @@ function App() {
     // React state is updated asynchronously. Keep a synchronous owner gate as
     // well, otherwise two rapid clicks can both pass the runsByOwner check and
     // append duplicate optimistic messages before RunRegistry rejects one.
-    if (runsByOwner[runKey] || sendInFlightRef.current.has(runKey)) return;
+    if (runsByOwnerRef.current[runKey] || sendInFlightRef.current.has(runKey)) return;
     sendInFlightRef.current.add(runKey);
+    try {
+      while (true) {
+        const writes = [modelWritesRef.current.get(runKey), permissionWritesRef.current.get(runKey)].filter(Boolean);
+        if (!writes.length) break;
+        await Promise.all(writes);
+      }
+    } catch {sendInFlightRef.current.delete(runKey); return;}
+    if (hasPendingUploads(runKey)) {sendInFlightRef.current.delete(runKey); return;}
     const isViewingRun = () => currentKeyRef.current === runKey;
+    unsavedOwnersRef.current.delete(runKey);
     dispatchOwnerMsg(runKey, {type:"add", msg:{type:"user", content:body}});
     dispatchOwnerMsg(runKey, {type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
     // Clear the draft the user submitted, not whatever is in the box now: a
@@ -2913,7 +2974,8 @@ function App() {
       setComposerValue("");
       setStagedAttachments([]);
     }
-    setOwnerRun(runKey, {status:"streaming", mode:runMode, ownerId:runOwnerId, pendingApproval:null, startedAt:Date.now()});
+    const generation = ++nextRunGenerationRef.current;
+    setOwnerRun(runKey, {generation, run_id:null, status:"streaming", mode:runMode, ownerId:runOwnerId, pendingApproval:null, startedAt:Date.now()});
     const controller = new AbortController();
     streamAbortControllersRef.current.set(runKey, controller);
     let queuedText = "";
@@ -2954,6 +3016,7 @@ function App() {
     };
     let terminalError = "";
     let serverPersistedError = false;
+    let persistenceFailed = false;
     let lastActivity = null;
     let runEnded = false;
     try {
@@ -2973,8 +3036,11 @@ function App() {
           flushTextNow();
           const run = {run_id:ev.run_id, started_at:ev.started_at, status:ev.status, duration_ms:ev.duration_ms};
           lastActivity = run;
+          setOwnerRun(runKey, {run_id:ev.run_id, retrying:false});
           runEnded = ev.phase === "end";
           dispatchOwnerMsg(runKey, {type:ev.phase === "start" ? "run-start" : ev.phase === "response" ? "run-response" : "run-end", run});
+        } else if (ev.type === "run_retry") {
+          dispatchOwnerMsg(runKey, {type:"run-retry", run_id:ev.run_id});
         } else if (ev.type === "text") {
           setRunsByOwner(prev => {
             const run = prev[runKey];
@@ -3008,6 +3074,7 @@ function App() {
           if (typeof ev.full_text === "string" && ev.full_text.trim()) dispatchOwnerMsg(runKey, {type:"finalize", text:ev.full_text});
         } else if (ev.type === "image") {
           dispatchOwnerMsg(runKey, {type:"add-image", attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type});
+          attachmentRevisionsRef.current[runKey] = (attachmentRevisionsRef.current[runKey] || 0) + 1;
           if (isViewingRun()) {
             setAttachments(a => [...a, {attachment_id:ev.attachment_id, filename:ev.filename, mime_type:ev.mime_type, size:0}]);
           }
@@ -3015,7 +3082,9 @@ function App() {
           terminalError = messageText(ev,tr("run.unknownError"));
           // The runner persists the failed turn (user message + error notice),
           // so the card below is backed by server history after the refresh.
-          serverPersistedError = true;
+          persistenceFailed = ["errors.historySave", "errors.historyConflict"].includes(ev.code);
+          serverPersistedError = ev.persisted === true;
+          if (persistenceFailed) unsavedOwnersRef.current.add(runKey);
           dispatchOwnerMsg(runKey, {type:"add-error", content:terminalError,ui_message:ev});
           if (!isViewingRun()) flash(tr("run.backgroundFailed",{mode:tr(`mode.${runMode}`)}));
         } else if (ev.type === "status") {
@@ -3031,14 +3100,14 @@ function App() {
           }
         } else if (ev.type === "approval_required") {
           setOwnerRun(runKey, {
-            status:"approval",
+            generation, status:"approval",
             mode:runMode,
             ownerId:runOwnerId,
             pendingApproval:{approval_id: ev.approval_id, tool_name: ev.tool_name, arguments: ev.arguments, risk_hint: ev.risk_hint || "", risk_hint_ui:ev.risk_hint_ui, receivedAt:Date.now()},
           });
         } else if (ev.type === "ask_user") {
           setOwnerRun(runKey, {
-            status:"ask",
+            generation, status:"ask",
             mode:runMode,
             ownerId:runOwnerId,
             pendingAsk:{ask_id: ev.ask_id, tool_call_id: ev.tool_call_id, question: ev.question, options: ev.options || [], allow_chat: ev.allow_chat !== false},
@@ -3070,18 +3139,18 @@ function App() {
         streamAbortControllersRef.current.delete(runKey);
       }
       sendInFlightRef.current.delete(runKey);
-      clearOwnerRun(runKey);
+      if (runsByOwnerRef.current[runKey]?.generation === generation) clearOwnerRun(runKey);
       // Normalize the finished owner whether or not it is on screen. Its
       // optimistic stream buffer is not the canonical history, and a background
       // owner would otherwise keep it - command cards, upload rows and mid-run
       // attachments - until someone switched back.
-      await refreshMessages(runOwnerId, runMode);
+      if (!persistenceFailed) await refreshMessages(runOwnerId, runMode);
       // History refresh intentionally replaces optimistic stream messages.
       // Runner-reported errors are persisted server-side now, so the refreshed
       // history already contains the error card; only reconnect-level failures
       // (nothing reached the runner) need the SSE diagnostic re-added, and only
       // if no newer run took this owner over in the meantime.
-      if (terminalError && !serverPersistedError && !runsByOwnerRef.current[runKey]) {
+      if (terminalError && !serverPersistedError && !persistenceFailed && !runsByOwnerRef.current[runKey]) {
         dispatchOwnerMsg(runKey, {type:"add-error", content:terminalError});
       }
       if (isViewingRun()) {
@@ -3239,14 +3308,14 @@ function App() {
           </nav>
         </header>
         <div className="workspace-stage" ref={convRef}>
-          <div className="conversation">
+          <div className="conversation" key={currentKey || mode+":new"}>
             <div className={"drop-zone"+(dropActive?" active":"")}>{tr("dropzone.files")}</div>
             {!currentId && empty ? (mode === "chat" ? <ChatHero/> : <Hero onStart={startContext}/>) : empty ? null : (
               <>
                 {renderedMessages.map((m,i,grouped) => {
                   const isLast = i===grouped.length-1;
                   const s = cursorActive && isLast && m.type==="assistant";
-                  if (m.type === "run_group") return <RunGroup key={m.run_id} group={m} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
+                  if (m.type === "run_group") return <RunGroup key={currentKey+":"+m.section_id} group={m} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
                   if (m.type === "tool_group") return <MemoizedToolGroup key={i} group={m}/>;
                   if (m.type === "image_group") return <MemoizedImageGroup key={i} group={m} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt}/>;
                   return <MemoizedStep key={i} msg={m} streaming={s} ownerId={currentId} ownerType={mode} onPreviewImage={setPreviewAtt} mathTick={mathTick}/>;
@@ -3584,7 +3653,7 @@ function App() {
                           <span className={"hist-status st-"+(r.status||"")} style={{display:"inline-block"}}>{taskStatusLabel(r.status)}</span>
                           <span className="hist-meta"> {fmtTime(r.started_at)}</span>
                           {r.reply && <div className="hist-reason">{messageText(r.reply_ui,String(r.reply).slice(0,200))}</div>}
-                          {r.error && <div className="hist-reason" style={{color:"var(--ember)"}}>{messageText(r.error_ui,tr("errors.agentFailed"))}</div>}
+                          {r.error && <div className="hist-reason" style={{color:"var(--ember)"}}>{messageText(r.error_ui,r.error)}</div>}
                         </div>
                       ))}
                     </div>

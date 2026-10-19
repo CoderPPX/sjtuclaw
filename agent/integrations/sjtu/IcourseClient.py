@@ -27,6 +27,7 @@ from typing import Any
 import json
 
 import httpx
+from agent.providers.ProxyEnvironment import httpClientOptions
 
 ICOURSE_BASE_URL = "https://www.icourse163.org"
 _BROWSER_UA = (
@@ -131,6 +132,7 @@ class IcourseClient:
         self._cookies = dict(cookies)
         self._lock = threading.Lock()
         self._client = httpx.Client(
+            **httpClientOptions(transport=transport),
             base_url=ICOURSE_BASE_URL,
             cookies=cookies,
             headers={"User-Agent": _BROWSER_UA},
