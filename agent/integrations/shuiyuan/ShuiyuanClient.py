@@ -74,44 +74,16 @@ class ShuiyuanClient:
         """Build a canonical Shuiyuan post URL."""
         return f"{self._site}/t/topic/{topic_id}/{post_number}"
 
-    def readTopic(self, topic_id: int, post_number: int = 0, page: int = 0) -> dict:
-        """Read a topic's posts. Supports pagination for long topics.
+    def readTopic(self, topic_id: int, post_number: int = 0) -> dict:
+        """Read the page containing post_number, or the first page when it is 0.
 
-        - post_number: read posts around this post_number (the stable Discourse
-          post number, same as the URL tail in /t/{topic_id}/{post_number}).
-          NOT the same as visible floor number (gaps from deleted posts).
-        - page: read a specific page (~20 posts per page).
-        - neither: read the first page (default, includes post_stream.stream
-          array of all visible post_ids for manual navigation).
+        post_number is the stable Discourse post number (the URL tail), not the
+        visible floor index; deleted posts leave gaps. The server chooses the page
+        window (~20 posts) that contains the requested post.
         """
         if post_number:
             return self._get(f"/t/{topic_id}/{post_number}.json", params={"include_raw": "true"})
-        params = {"include_raw": "true"}
-        if page:
-            params["page"] = page
-        return self._get(f"/t/{topic_id}.json", params=params)
-
-    def readPosts(self, topic_id: int, post_ids: list[int]) -> dict:
-        """Read specific posts by their global post_id (from post_stream.stream).
-
-        Uses GET /t/{topic_id}/posts.json?post_ids[]=...
-        """
-        if not post_ids:
-            raise ShuiyuanApiError("post_ids must be non-empty")
-        params = [("include_raw", "true"), *[("post_ids[]", str(pid)) for pid in post_ids]]
-        url = f"{self._site}/t/{topic_id}/posts.json"
-        try:
-            # Resolve this request's proxy without mutating process environment.
-            resp = httpx.get(url, **httpRequestOptions(url), params=params, headers=self._headers,
-                             timeout=self._timeout)
-            if resp.status_code == 401:
-                raise ShuiyuanApiError("API key invalid or expired (401)", 401)
-            if resp.status_code == 429:
-                raise ShuiyuanApiError("Rate limited (429) - try later")
-            resp.raise_for_status()
-            return resp.json()
-        except httpx.HTTPError as e:
-            raise ShuiyuanApiError(f"Request failed: {e}", e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None) from e
+        return self._get(f"/t/{topic_id}.json", params={"include_raw": "true"})
 
     def resolvePost(self, topic_id: int, post_number: int) -> dict:
         if type(topic_id) is not int or type(post_number) is not int or min(topic_id, post_number) < 1:
@@ -153,6 +125,13 @@ class ShuiyuanClient:
     def getPost(self, post_id: int) -> dict:
         """Read one post by its global Discourse post ID."""
         return self._get(f"/posts/{post_id}.json")
+
+    def getPostReplies(self, post_id: int) -> list[dict]:
+        """Read the direct visible replies to one post."""
+        data = self._get(f"/posts/{post_id}/replies.json")
+        if not isinstance(data, list):
+            raise ShuiyuanApiError("Replies response is not a list")
+        return [post for post in data if isinstance(post, dict)]
 
     def likePost(self, post_id: int) -> dict:
         """Ensure a like exists; query after ambiguous writes before reporting."""

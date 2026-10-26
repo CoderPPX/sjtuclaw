@@ -31,7 +31,7 @@ from agent.integrations.shuiyuan.DiceCommand import DiceMatch, detectDice, rollD
 from agent.attachments.Attachment import SOURCE_FORUM_AVATAR, SOURCE_FORUM_IMAGE, Attachment  # noqa: E402
 from agent.runtime.RunDeps import PydanticRunDeps  # noqa: E402
 from agent.tools.AsyncShuiyuanToolset import (  # noqa: E402
-    _inject_dice, _parseTopicUrl, buildAsyncShuiyuanToolset, downloadShuiyuanAvatar,
+    _inject_dice, buildAsyncShuiyuanToolset, downloadShuiyuanAvatar,
     readShuiyuanCulture,
 )
 from cryptography.hazmat.primitives.asymmetric import padding  # noqa: E402
@@ -336,13 +336,17 @@ class ShuiyuanClientTest(unittest.TestCase):
         self.assertIn("/t/42/905.json", url)
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
-    def test_read_topic_by_page(self, mock_get) -> None:
-        mock_get.return_value = self._mockResp(200, {"id": 42, "title": "Topic"})
+    def test_get_post_replies(self, mock_get) -> None:
+        mock_get.return_value = self._mockResp(200, [{"id": 1, "post_number": 43}])
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
-        client.readTopic(42, page=5)
-        url = mock_get.call_args[0][0]
-        params = mock_get.call_args[1].get("params", {})
-        self.assertEqual(params.get("page"), 5)
+        self.assertEqual(client.getPostReplies(33), [{"id": 1, "post_number": 43}])
+        self.assertIn("/posts/33/replies.json", mock_get.call_args[0][0])
+
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_get_post_replies_requires_list(self, mock_get) -> None:
+        mock_get.return_value = self._mockResp(200, {"voters": []})
+        with self.assertRaisesRegex(ShuiyuanApiError, "Replies response"):
+            ShuiyuanClient(ShuiyuanConfig(api_key="k")).getPostReplies(33)
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_resolve_exact_number_with_gaps(self, mock_get) -> None:
@@ -822,76 +826,13 @@ class ShuiyuanCultureTest(unittest.TestCase):
         self.assertIn("unfamiliar Shuiyuan", toolset.tools["read_shuiyuan_culture"].description)
 
 
-class ShuiyuanTopicUrlTest(unittest.IsolatedAsyncioTestCase):
-    """Pasted links resolve in the tool layer: url param, post_number semantics."""
-
-    SITE = "https://shuiyuan.sjtu.edu.cn"
-
-    def _ctx(self, client, limit=8000) -> RunContext:
-        return RunContext(
-            deps=PydanticRunDeps(
-                owner_id="chat-1", owner_type="chat", owner=None,
-                shuiyuan_client=client,
-            ),
-            model=None, usage=None,
-        )
-
-    @staticmethod
-    def _client() -> mock.Mock:
-        client = mock.Mock(spec=ShuiyuanClient)
-        client.site = ShuiyuanTopicUrlTest.SITE
-        client.getCurrentUsername.return_value = "tester"
-        return client
-
-    def _tool(self):
-        return buildAsyncShuiyuanToolset().tools["read_shuiyuan_topic"].function
-
-    def test_parse_variants(self) -> None:
-        site = self.SITE
-        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/topic/467752/1695", site), (467752, 1695))
-        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/topic/467752", site), (467752, 0))
-        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/topic/467752/1695/?u=me", site), (467752, 1695))
-        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/467752", site), (467752, 0))
-        # non-numeric tail ("last") means topic-level read, not a floor
-        self.assertEqual(_parseTopicUrl("https://shuiyuan.sjtu.edu.cn/t/topic/467752/last", site), (467752, 0))
-        self.assertEqual(_parseTopicUrl("/t/topic/467752/1695", site), (467752, 1695))  # bare path
-
-    def test_parse_rejects_foreign_host_and_garbage(self) -> None:
-        with self.assertRaises(ToolFailed):
-            _parseTopicUrl("https://forum.example.com/t/topic/1/2", self.SITE)
-        with self.assertRaises(ToolFailed):
-            _parseTopicUrl("https://shuiyuan.sjtu.edu.cn/questions/123", self.SITE)
-
-    async def test_url_focuses_post_number(self) -> None:
-        client = self._client()
-        client.readTopic.return_value = {
-            "id": 467752, "title": "t", "slug": "topic", "posts_count": 1686,
-            "post_stream": {"posts": [{"id": 10197022, "post_number": 1695, "cooked": "<p>x</p>"}]},
-        }
-        result = await self._tool()(
-            self._ctx(client), url="https://shuiyuan.sjtu.edu.cn/t/topic/467752/1695",
-        )
-        client.readTopic.assert_called_once_with(467752, post_number=1695, page=0)
-        self.assertIn("1695", result)
-        self.assertFalse(hasattr(client, "setReplyTarget"))
-
-    async def test_url_without_tail_reads_whole_topic(self) -> None:
-        client = self._client()
-        client.readTopic.return_value = {
-            "id": 467752, "posts_count": 1686,
-            "post_stream": {"posts": [{"id": 1, "post_number": 1, "cooked": "x"}]},
-        }
-        await self._tool()(self._ctx(client), url="https://shuiyuan.sjtu.edu.cn/t/topic/467752")
-        client.readTopic.assert_called_once_with(467752, post_number=0, page=0)
-
-    async def test_url_conflicts_with_explicit_params(self) -> None:
-        client = self._client()
-        with self.assertRaises(ToolFailed):
-            await self._tool()(
-                self._ctx(client),
-                url="https://shuiyuan.sjtu.edu.cn/t/topic/467752/1695", topic_id=1,
-            )
-        client.readTopic.assert_not_called()
+class ShuiyuanMergedReadToolTest(unittest.TestCase):
+    def test_toolset_exposes_one_read_tool(self) -> None:
+        tools = buildAsyncShuiyuanToolset().tools
+        self.assertIn("read_shuiyuan", tools)
+        self.assertNotIn("read_shuiyuan_topic", tools)
+        self.assertNotIn("read_shuiyuan_posts", tools)
+        self.assertIn("read_shuiyuan_poll", tools)
 
 
 if __name__ == "__main__":

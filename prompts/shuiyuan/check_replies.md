@@ -27,7 +27,7 @@ The result contains a `latest_notification_id`. Pass it back on the next poll:
 
 If `has_more` is `true`, immediately poll again with the returned cursor before
 waiting for the next scheduled interval. To read a returned reply, call
-`read_shuiyuan_topic` with its `topic_id` and `post_number`.
+`read_shuiyuan` with its `topic_id` and `post_numbers=[post_number]`.
 
 ## Characteristics
 

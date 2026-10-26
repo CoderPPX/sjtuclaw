@@ -7,7 +7,6 @@ import json
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from pydantic import StrictInt
 from pydantic_ai import ApprovalRequired, BinaryContent, RunContext, ToolFailed, ToolReturn
@@ -38,14 +37,16 @@ def _positive(value: int, label: str) -> None:
         raise ToolFailed(f"{label} must be a positive integer")
 
 
-def _postPayload(post: dict[str, Any]) -> dict[str, Any]:
+def _postPayload(post: dict[str, Any], replies: list[int] | None = None) -> dict[str, Any]:
     reactions = {}
     for item in post.get("retorts") or []:
         if isinstance(item, dict):
             reactions[str(item.get("emoji", ""))] = len(item.get("usernames") or []) if isinstance(item.get("usernames"), list) else item.get("count", 0)
+    parent = post.get("reply_to_post_number")
     result = {"post_number": post.get("post_number"), "username": post.get("username"),
         "name": post.get("name"), "created_at": post.get("created_at"),
-        "reply_to_post_number": post.get("reply_to_post_number"),
+        "reply_to": parent if type(parent) is int and parent > 0 else None,
+        "replies": replies,
         "content_format": "discourse" if isinstance(post.get("raw"), str) else "html",
         "content": post.get("raw") if isinstance(post.get("raw"), str) else post.get("cooked"),
         "likes": next((a.get("count", 0) for a in post.get("actions_summary", []) if a.get("id") == 2), 0),
@@ -58,6 +59,46 @@ def _postPayload(post: dict[str, Any]) -> dict[str, Any]:
         if key in post:
             result[key] = post[key]
     return result
+
+
+_REPLY_CONCURRENCY = 4
+
+
+async def _replyNumbers(client: Any, posts: list[dict[str, Any]]) -> dict[int, list[int] | None]:
+    """Direct visible reply post_numbers per post; null means the lookup failed."""
+    results: dict[int, list[int] | None] = {}
+    targets: list[dict[str, Any]] = []
+    for post in posts:
+        number = post.get("post_number")
+        if type(number) is not int:
+            continue
+        reply_count = post.get("reply_count")
+        if type(reply_count) is int and reply_count > 0:
+            results[number] = None
+            if type(post.get("id")) is int:
+                targets.append(post)
+        else:
+            results[number] = []
+
+    semaphore = asyncio.Semaphore(_REPLY_CONCURRENCY)
+
+    async def fetch(post: dict[str, Any]) -> None:
+        async with semaphore:
+            try:
+                children = await asyncio.to_thread(client.getPostReplies, post["id"])
+            except ShuiyuanApiError:
+                results[post["post_number"]] = None
+                return
+            numbers: list[int] = []
+            for child in children:
+                number = child.get("post_number") if isinstance(child, dict) else None
+                if type(number) is int and number not in numbers:
+                    numbers.append(number)
+            results[post["post_number"]] = numbers
+
+    if targets:
+        await asyncio.gather(*(fetch(post) for post in targets))
+    return results
 
 
 def _pollSummary(poll: dict[str, Any]) -> dict[str, Any] | None:
@@ -176,28 +217,6 @@ def _authorize(ctx: RunContext[PydanticRunDeps], name: str, args: dict[str, Any]
         raise ToolFailed(decision.reason)
     if decision.action == "approval" and not ctx.tool_call_approved:
         raise ApprovalRequired(metadata={"reason": decision.reason, "risk_hint": decision.risk_hint, "arguments": args})
-
-
-def _parseTopicUrl(url: str, site: str) -> tuple[int, int]:
-    """Resolve a pasted topic link to ``(topic_id, post_number)``.
-
-    The trailing number of a Discourse topic URL is a post_number (the
-    topic's own allocation sequence, gaps from deleted posts included) -
-    NOT a visible-floor index, which is why link pasting used to break
-    against ``visible_floor`` bounds. Accepts ``/t/<slug>/<id>[/<n>]``,
-    the short ``/t/<id>`` form, query strings and trailing slashes; a
-    non-numeric tail (``/t/<id>/last``) simply means "topic, no focus".
-    """
-    raw = str(url).strip()
-    parsed = urlparse(raw if "//" in raw else f"https://{raw}")
-    host = (parsed.netloc or "").lower()
-    site_host = urlparse(site).netloc.lower()
-    if host and site_host and host != site_host:
-        raise ToolFailed(f"链接 {host!r} 不是当前水源站点 {site_host!r}")
-    match = re.search(r"/t/(?:([^/]+)/)?(\d+)(?:/(\d+))?", parsed.path)
-    if not match:
-        raise ToolFailed(f"无法从链接解析话题（应为 /t/<slug>/<topic_id>[/<楼层>]）: {url!r}")
-    return int(match.group(2)), int(match.group(3) or 0)
 
 
 def _post_list(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -431,82 +450,55 @@ def buildAsyncShuiyuanToolset() -> FunctionToolset:
             raise ToolFailed(str(error)) from error
 
     @toolset.tool(metadata={'modes': ['chat', 'session']})
-    async def read_shuiyuan_topic(
-        ctx: RunContext[PydanticRunDeps], topic_id: StrictInt = 0, url: str = "",
-        post_number: StrictInt = 0, page: StrictInt = 0,
-    ) -> str:
-        """Read a topic page or precisely one post. Pass a pasted HTTPS topic URL directly.
-
-        URL tail is topic-local post_number, including numbering gaps. Do not mix
-        url with other selectors. A topic-only URL reads its start; a post URL
-        returns that post only. Decide whether to fetch context using the original
-        tools, respecting user reading limits. Result content contains topic_id,
-        title and posts; posts[].content is source Markdown/Discourse syntax or
-        explicitly marked HTML fallback. truncated=true means omitted tail.
-        posts[].polls (when present) names the polls on that post for read_shuiyuan_poll.
-        """
-        if url and (topic_id or post_number or page):
-            raise ToolFailed("url conflicts with topic_id/post_number/page")
-        client = _client(ctx)
-        if url:
-            topic_id, post_number = _parseTopicUrl(url, client.site)
-        _positive(topic_id, "topic_id")
-        if min(post_number, page) < 0 or (post_number and page):
-            raise ToolFailed("Use only one non-negative post_number or page")
-        try:
-            data = await asyncio.to_thread(client.readTopic, topic_id, post_number=post_number, page=page)
-            posts = _post_list(data)
-            if post_number:
-                posts = [p for p in posts if p.get("post_number") == post_number]
-                if not posts:
-                    raise ToolFailed("Requested post was not returned or is inaccessible")
-            _inject_dice({"posts": posts}, await asyncio.to_thread(client.getCurrentUsername))
-            payload = {"topic_id": topic_id, "title": data.get("title"), "posts": [_postPayload(p) for p in posts], "missing_post_numbers": []}
-            if not post_number:
-                stream = (data.get("post_stream") or {}).get("stream")
-                last_id = posts[-1].get("id") if posts else None
-                more = stream.index(last_id) < len(stream)-1 if isinstance(stream, list) and last_id in stream else None
-                payload.update(posts_count=data.get("posts_count"), page=page or 1, has_more=more)
-                payload["next_page"] = (page or 1)+1 if more else None
-            return _payload(payload)
-        except ShuiyuanApiError as error:
-            raise ToolFailed(str(error)) from error
-
-    @toolset.tool(metadata={'modes': ['chat', 'session']})
-    async def read_shuiyuan_posts(
+    async def read_shuiyuan(
         ctx: RunContext[PydanticRunDeps], topic_id: StrictInt, post_numbers: list[StrictInt],
     ) -> str:
-        """Read exactly 1..20 topic-local post_numbers, preserving order; missing posts are listed.
+        """Read exact Shuiyuan posts by topic-local post_number (URL tail; gaps allowed).
 
-        Numbering gaps are allowed; post_numbers are the URL tail, not global IDs.
-        No surrounding posts are read into the result. posts[].content holds the
-        source body; truncated=true means some returned content was omitted.
-        posts[].polls (when present) names the polls on that post for read_shuiyuan_poll.
+        post_numbers accepts 1..20 exact floors, not visible-floor indices; duplicates
+        are collapsed and request order is preserved. A page fetched for one floor also
+        satisfies other requested floors on that page, but only requested posts are
+        returned. Result has topic_id, title, posts, missing_post_numbers.
+        posts[].content is source Markdown or explicitly marked HTML fallback.
+        posts[].reply_to is the parent post_number (null for a root post);
+        posts[].replies holds visible direct reply post_numbers ([] when none,
+        null when that lookup failed). posts[].polls names polls for read_shuiyuan_poll.
         """
         _positive(topic_id, "topic_id")
         if not 1 <= len(post_numbers) <= 20:
             raise ToolFailed("post_numbers must contain 1..20 items")
         for n in post_numbers:
             _positive(n, "post_number")
+        wanted = list(dict.fromkeys(post_numbers))
+        wanted_set = set(wanted)
         client = _client(ctx)
-        posts, missing, title = [], [], None
+        found: dict[int, dict[str, Any]] = {}
+        title = None
         try:
-            for n in dict.fromkeys(post_numbers):
+            for n in wanted:
+                if n in found:
+                    continue
                 try:
                     data = await asyncio.to_thread(client.readTopic, topic_id, post_number=n)
                 except ShuiyuanApiError as error:
                     if error.status_code == 404:
-                        missing.append(n)
                         continue
                     raise
                 title = title or data.get("title")
-                post = next((p for p in _post_list(data) if p.get("post_number") == n), None)
-                if post is None:
-                    missing.append(n)
-                else:
-                    posts.append(post)
-            _inject_dice({"posts": posts}, await asyncio.to_thread(client.getCurrentUsername))
-            return _payload({"topic_id": topic_id, "title": title, "posts": [_postPayload(p) for p in posts], "missing_post_numbers": missing})
+                for post in _post_list(data):
+                    number = post.get("post_number")
+                    if number in wanted_set and number not in found:
+                        found[number] = post
+            ordered = [found[n] for n in wanted if n in found]
+            _inject_dice({"posts": ordered}, await asyncio.to_thread(client.getCurrentUsername))
+            reply_numbers = await _replyNumbers(client, ordered)
+            return _payload({
+                "topic_id": topic_id,
+                "title": title,
+                "posts": [_postPayload(post, reply_numbers.get(post.get("post_number"), []))
+                          for post in ordered],
+                "missing_post_numbers": [n for n in wanted if n not in found],
+            })
         except ShuiyuanApiError as error:
             raise ToolFailed(str(error)) from error
 
@@ -614,8 +606,8 @@ def buildAsyncShuiyuanToolset() -> FunctionToolset:
 
         post_number defaults to 1 for a topic reply; explicit numbers must exist.
         topic_id must never be guessed: use a topic ID the user gave
-        (or linked) or one returned by read_shuiyuan_* in this
-        conversation, so the reply lands on the topic the user actually
+        (or linked) or one returned by read_shuiyuan or read_shuiyuan_poll
+        in this conversation, so the reply lands on the topic the user actually
         means; if ambiguous, ask the user first. attachment_ids (max 4)
         reference image attachments already in the store (uploads,
         extracted forum images, avatars, generated images); each is

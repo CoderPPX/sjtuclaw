@@ -1,4 +1,3 @@
-import asyncio
 import json
 import unittest
 from unittest.mock import Mock
@@ -8,38 +7,107 @@ from agent.tools.AsyncShuiyuanToolset import buildAsyncShuiyuanToolset
 from agent.runtime.RunDeps import PydanticRunDeps
 
 
-class ShuiyuanSemanticsTest(unittest.IsolatedAsyncioTestCase):
+class ShuiyuanReadTest(unittest.IsolatedAsyncioTestCase):
     def context(self, client):
         return RunContext(deps=PydanticRunDeps(owner_id='test',owner_type='chat',owner=None,shuiyuan_client=client),model=None,usage=None)
 
-    async def test_batch_exact_order_missing_and_content(self):
+    @staticmethod
+    def client():
         client=Mock(spec=ShuiyuanClient);client.getCurrentUsername.return_value='bot'
+        return client
+
+    @staticmethod
+    def tool():
+        return buildAsyncShuiyuanToolset().tools['read_shuiyuan'].function
+
+    async def test_exact_order_dedupe_missing_and_content(self):
+        client=self.client()
         def topic(tid,post_number):
             if post_number==2:raise ShuiyuanApiError('missing',404)
-            return {'title':'topic','post_stream':{'posts':[{'post_number':post_number,'username':'same','name':'same','raw':'**source**'},{'post_number':99,'cooked':'surrounding'}]}}
+            return {'title':'topic','post_stream':{'posts':[
+                {'post_number':post_number,'username':'same','name':'same','raw':'**source**'},
+                {'post_number':99,'cooked':'surrounding'}]}}
         client.readTopic.side_effect=topic
-        tool=buildAsyncShuiyuanToolset().tools['read_shuiyuan_posts'].function
-        result=json.loads(await tool(self.context(client),42,[7,2,7,4]))
+        result=json.loads(await self.tool()(self.context(client),42,[7,2,7,4]))
         self.assertEqual([p['post_number'] for p in result['posts']],[7,4])
         self.assertEqual(result['missing_post_numbers'],[2])
         self.assertEqual(result['posts'][0]['content'],'**source**')
         self.assertEqual(result['posts'][0]['username'],result['posts'][0]['name'])
-        self.assertNotIn('post_id',str(result));self.assertNotIn('raw',result['posts'][0])
+        self.assertNotIn('id',result['posts'][0]);self.assertNotIn('raw',result['posts'][0])
+        self.assertEqual([c.kwargs['post_number'] for c in client.readTopic.call_args_list],[7,2,4])
 
-    async def test_batch_overflow_is_error_before_network(self):
-        client=Mock(spec=ShuiyuanClient)
-        tool=buildAsyncShuiyuanToolset().tools['read_shuiyuan_posts'].function
-        with self.assertRaises(ToolFailed):await tool(self.context(client),42,list(range(1,22)))
+    async def test_page_reuse_harvests_other_requested_floors(self):
+        client=self.client()
+        client.readTopic.return_value={'title':'topic','post_stream':{'posts':[
+            {'post_number':7,'raw':'seven'},{'post_number':9,'raw':'nine'},{'post_number':99,'raw':'extra'}]}}
+        result=json.loads(await self.tool()(self.context(client),42,[7,9]))
+        self.assertEqual([p['post_number'] for p in result['posts']],[7,9])
+        client.readTopic.assert_called_once_with(42,post_number=7)
+
+    async def test_nonconsecutive_floors_reuse_a_later_page(self):
+        client=self.client()
+        pages={7:[7],30:[30,43],43:[43]}
+        def topic(tid,post_number):
+            return {'title':'topic','post_stream':{'posts':[{'post_number':n,'raw':'body'} for n in pages[post_number]]}}
+        client.readTopic.side_effect=topic
+        result=json.loads(await self.tool()(self.context(client),42,[7,30,43]))
+        self.assertEqual([p['post_number'] for p in result['posts']],[7,30,43])
+        self.assertEqual([c.kwargs['post_number'] for c in client.readTopic.call_args_list],[7,30])
+        self.assertEqual(result['missing_post_numbers'],[])
+
+    async def test_overflow_is_error_before_network(self):
+        client=self.client()
+        with self.assertRaises(ToolFailed):await self.tool()(self.context(client),42,list(range(1,22)))
         client.readTopic.assert_not_called()
 
-    async def test_html_fallback_is_explicit_and_focus_has_no_surrounding(self):
-        client=Mock(spec=ShuiyuanClient);client.getCurrentUsername.return_value='bot'
-        client.readTopic.return_value={'post_stream':{'posts':[{'post_number':7,'cooked':'<p>body</p>'},{'post_number':9,'raw':'extra'}]}}
-        tool=buildAsyncShuiyuanToolset().tools['read_shuiyuan_topic'].function
-        result=json.loads(await tool(self.context(client),42,post_number=7))
+    async def test_html_fallback_is_explicit_and_no_surrounding(self):
+        client=self.client()
+        client.readTopic.return_value={'title':'topic','post_stream':{'posts':[
+            {'post_number':7,'cooked':'<p>body</p>'},{'post_number':9,'raw':'extra'}]}}
+        result=json.loads(await self.tool()(self.context(client),42,[7]))
         self.assertEqual(len(result['posts']),1)
         self.assertEqual(result['posts'][0]['content_format'],'html')
         self.assertEqual(result['posts'][0]['content'],'<p>body</p>')
+
+    async def test_reply_edges_are_int_lists(self):
+        client=self.client()
+        client.readTopic.return_value={'title':'topic','post_stream':{'posts':[
+            {'post_number':36,'id':33,'reply_to_post_number':30,'reply_count':1,'raw':'b'}]}}
+        client.getPostReplies.return_value=[{'post_number':43},{'post_number':47},{'post_number':43}]
+        result=json.loads(await self.tool()(self.context(client),42,[36]))
+        post=result['posts'][0]
+        self.assertEqual(post['reply_to'],30)
+        self.assertEqual(post['replies'],[43,47])
+        self.assertTrue(all(type(n) is int for n in post['replies']))
+        client.getPostReplies.assert_called_once_with(33)
+
+    async def test_root_and_no_replies_skip_fetch(self):
+        client=self.client()
+        client.readTopic.return_value={'title':'topic','post_stream':{'posts':[
+            {'post_number':1,'id':10,'raw':'root'}]}}
+        result=json.loads(await self.tool()(self.context(client),42,[1]))
+        self.assertIsNone(result['posts'][0]['reply_to'])
+        self.assertEqual(result['posts'][0]['replies'],[])
+        client.getPostReplies.assert_not_called()
+
+    async def test_reply_failure_is_null_not_empty(self):
+        client=self.client()
+        client.readTopic.return_value={'title':'topic','post_stream':{'posts':[
+            {'post_number':36,'id':33,'reply_count':2,'raw':'b'}]}}
+        client.getPostReplies.side_effect=ShuiyuanApiError('boom',500)
+        result=json.loads(await self.tool()(self.context(client),42,[36]))
+        self.assertIsNone(result['posts'][0]['replies'])
+        self.assertEqual(result['posts'][0]['content'],'b')
+
+    async def test_replies_fetch_only_for_posts_with_replies(self):
+        client=self.client()
+        pages={1:[{'post_number':1,'id':10,'raw':'root'}],
+               36:[{'post_number':36,'id':33,'reply_count':1,'raw':'b'}]}
+        client.readTopic.side_effect=lambda tid,post_number:{'title':'topic','post_stream':{'posts':pages[post_number]}}
+        client.getPostReplies.return_value=[{'post_number':43}]
+        result=json.loads(await self.tool()(self.context(client),42,[1,36]))
+        self.assertEqual([p['post_number'] for p in result['posts']],[1,36])
+        client.getPostReplies.assert_called_once_with(33)
 
     async def test_exact_reaction_timeout_queries_without_retoggle(self):
         from agent.integrations.shuiyuan.ShuiyuanConfig import ShuiyuanConfig
