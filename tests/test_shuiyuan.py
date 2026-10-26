@@ -309,6 +309,15 @@ class ShuiyuanClientTest(unittest.TestCase):
         mock_put.assert_not_called()
 
     @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
+    def test_get_poll_voters_sends_expected_params(self, mock_get) -> None:
+        mock_get.return_value = self._mockResp(200, {"voters": []})
+        client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))
+        client.getPollVoters(33, "poll", 50, 2)
+        self.assertIn("/polls/voters.json", mock_get.call_args[0][0])
+        self.assertEqual(mock_get.call_args[1]["params"],
+                         {"post_id": 33, "poll_name": "poll", "limit": 50, "page": 2})
+
+    @mock.patch("agent.integrations.shuiyuan.ShuiyuanClient.httpx.get")
     def test_read_topic(self, mock_get) -> None:
         mock_get.return_value = self._mockResp(200, {"id": 42, "title": "Topic"})
         client = ShuiyuanClient(ShuiyuanConfig(api_key="k"))

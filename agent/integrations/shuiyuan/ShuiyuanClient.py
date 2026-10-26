@@ -122,6 +122,12 @@ class ShuiyuanClient:
                 return post
         raise ShuiyuanApiError(f"Post {topic_id}/{post_number} was not returned or is inaccessible")
 
+    def getPollVoters(self, post_id: int, poll_name: str, limit: int, page: int) -> dict:
+        """Read one page of a poll's voter list (Discourse /polls/voters.json)."""
+        return self._get("/polls/voters.json", params={
+            "post_id": post_id, "poll_name": poll_name, "limit": limit, "page": page,
+        })
+
     def getUser(self, username: str) -> dict:
         """Get a user's profile."""
         return self._get(f"/users/{username}.json")

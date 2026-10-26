@@ -50,10 +50,111 @@ def _postPayload(post: dict[str, Any]) -> dict[str, Any]:
         "content": post.get("raw") if isinstance(post.get("raw"), str) else post.get("cooked"),
         "likes": next((a.get("count", 0) for a in post.get("actions_summary", []) if a.get("id") == 2), 0),
         "reactions": reactions}
+    polls = [summary for poll in post.get("polls") or []
+             if isinstance(poll, dict) and (summary := _pollSummary(poll)) is not None]
+    if polls:
+        result["polls"] = polls
     for key in ("dice_nums", "dice_max", "dice_at_other"):
         if key in post:
             result[key] = post[key]
     return result
+
+
+def _pollSummary(poll: dict[str, Any]) -> dict[str, Any] | None:
+    name = poll.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    title = poll.get("title")
+    return {"name": name, "title": title if isinstance(title, str) else None}
+
+
+def _pollDetail(poll: dict[str, Any]) -> dict[str, Any]:
+    options = [o for o in poll.get("options") or [] if isinstance(o, dict)]
+    result = {
+        "name": poll.get("name"),
+        "title": poll.get("title") if isinstance(poll.get("title"), str) else None,
+        "type": poll.get("type"),
+        "status": poll.get("status"),
+        "closes_at": poll.get("close"),
+        "results_visibility": poll.get("results"),
+        "results_available": any(isinstance(o.get("votes"), int) for o in options),
+        "voter_count": poll.get("voters"),
+        "option_content_format": "html",
+        "options": [{"id": o.get("id"), "content": o.get("html"), "votes": o.get("votes")} for o in options],
+    }
+    for key in ("min", "max", "step", "ranked_choice_outcome"):
+        if key in poll:
+            result[key] = poll[key]
+    return result
+
+
+_VOTER_LIMIT = 50
+_VOTER_PAGE_CAP = 40
+
+
+def _voterEntryCount(page: list | dict) -> int:
+    if isinstance(page, list):
+        return len(page)
+    return sum(len(v) for v in page.values() if isinstance(v, list))
+
+
+def _mergeVoterPages(pages: list) -> list | dict:
+    if isinstance(pages[0], list):
+        merged: list = []
+        for page in pages:
+            merged.extend(page)
+        return merged
+    merged_dict: dict = {}
+    for page in pages:
+        for digest, entries in page.items():
+            if not isinstance(entries, list):
+                raise ShuiyuanApiError("voters response has an unexpected shape")
+            merged_dict.setdefault(digest, []).extend(entries)
+    return merged_dict
+
+
+def _fetchPollVoters(client: Any, post_id: int, poll_name: str) -> tuple[list | dict, bool]:
+    pages: list = []
+    for page in range(1, _VOTER_PAGE_CAP + 1):
+        data = client.getPollVoters(post_id, poll_name, _VOTER_LIMIT, page)
+        voters = data.get("voters") if isinstance(data, dict) else None
+        if voters is not None and not isinstance(voters, (list, dict)):
+            raise ShuiyuanApiError("voters response has an unexpected shape")
+        if not voters:  # voters:null / empty is Discourse's "no rows on this page"
+            return (_mergeVoterPages(pages) if pages else []), True
+        pages.append(voters)
+        if _voterEntryCount(voters) < _VOTER_LIMIT:
+            return _mergeVoterPages(pages), True
+    return _mergeVoterPages(pages), False
+
+
+def _voterUsernames(entries: list) -> list[str]:
+    """Discourse voter entries: plain user, {rank, user} or {rank: user}; keep usernames only."""
+    usernames: list[str] = []
+    for entry in entries:
+        user = entry
+        if isinstance(entry, dict):
+            if isinstance(entry.get("user"), dict):
+                user = entry["user"]
+            elif "username" not in entry and len(entry) == 1 and isinstance(next(iter(entry.values()), None), dict):
+                user = next(iter(entry.values()))
+        if isinstance(user, dict) and isinstance(user.get("username"), str) and user["username"]:
+            usernames.append(user["username"])
+            continue
+        raise ShuiyuanApiError("voters response has an unexpected entry shape")
+    return usernames
+
+
+def _attachPollVoters(detail: dict[str, Any], raw: list | dict) -> None:
+    if isinstance(raw, list):
+        detail["voters"] = _voterUsernames(raw)
+        return
+    by_digest = {o.get("id"): o for o in detail["options"]}
+    for digest, entries in raw.items():
+        option = by_digest.get(digest)
+        if option is None:
+            raise ShuiyuanApiError(f"voters reference an unknown option: {digest!r}")
+        option["voters"] = _voterUsernames(entries)
 
 
 def _client(ctx: RunContext[PydanticRunDeps]) -> Any:
@@ -342,6 +443,7 @@ def buildAsyncShuiyuanToolset() -> FunctionToolset:
         tools, respecting user reading limits. Result content contains topic_id,
         title and posts; posts[].content is source Markdown/Discourse syntax or
         explicitly marked HTML fallback. truncated=true means omitted tail.
+        posts[].polls (when present) names the polls on that post for read_shuiyuan_poll.
         """
         if url and (topic_id or post_number or page):
             raise ToolFailed("url conflicts with topic_id/post_number/page")
@@ -379,6 +481,7 @@ def buildAsyncShuiyuanToolset() -> FunctionToolset:
         Numbering gaps are allowed; post_numbers are the URL tail, not global IDs.
         No surrounding posts are read into the result. posts[].content holds the
         source body; truncated=true means some returned content was omitted.
+        posts[].polls (when present) names the polls on that post for read_shuiyuan_poll.
         """
         _positive(topic_id, "topic_id")
         if not 1 <= len(post_numbers) <= 20:
@@ -404,6 +507,55 @@ def buildAsyncShuiyuanToolset() -> FunctionToolset:
                     posts.append(post)
             _inject_dice({"posts": posts}, await asyncio.to_thread(client.getCurrentUsername))
             return _payload({"topic_id": topic_id, "title": title, "posts": [_postPayload(p) for p in posts], "missing_post_numbers": missing})
+        except ShuiyuanApiError as error:
+            raise ToolFailed(str(error)) from error
+
+    @toolset.tool(metadata={'modes': ['chat', 'session']})
+    async def read_shuiyuan_poll(
+        ctx: RunContext[PydanticRunDeps],
+        topic_id: StrictInt, post_number: StrictInt,
+        poll_name: str = "", include_voter_list: bool = False,
+    ) -> str:
+        """Read poll results on one Shuiyuan post. Read-only: never votes or changes votes.
+
+        votes=null means results are not visible to the current account, never zero.
+        Multi-choice option votes may sum above voter_count. For ranked_choice polls
+        read ranked_choice_outcome, not option votes. include_voter_list=true adds the
+        voter list when the current account may see it: voters_available=false means
+        hidden, not empty, and a list excludes anonymous votes so it can be shorter
+        than voter_count. Results are a snapshot at read time.
+        """
+        _positive(topic_id, "topic_id")
+        _positive(post_number, "post_number")
+        client = _client(ctx)
+        try:
+            post = await asyncio.to_thread(client.resolvePost, topic_id, post_number)
+            polls = [p for p in post.get("polls") or [] if isinstance(p, dict)]
+            if poll_name.strip():
+                wanted = [p for p in polls if p.get("name") == poll_name.strip()]
+                if not wanted:
+                    names = [p.get("name") for p in polls if isinstance(p.get("name"), str)]
+                    raise ToolFailed(
+                        f"poll {poll_name!r} not found on post {post_number}; available: {names}")
+            else:
+                wanted = polls
+            post_id = post.get("id")
+            if wanted and include_voter_list and type(post_id) is not int:
+                raise ShuiyuanApiError("post response does not expose an id")
+            details = []
+            for poll in wanted:
+                detail = _pollDetail(poll)
+                if include_voter_list:
+                    if detail["results_available"] and poll.get("public") is True:
+                        detail["voters_available"] = True
+                        raw, complete = await asyncio.to_thread(
+                            _fetchPollVoters, client, post_id, detail["name"])
+                        _attachPollVoters(detail, raw)
+                        detail["voters_complete"] = complete
+                    else:
+                        detail["voters_available"] = False
+                details.append(detail)
+            return _payload({"topic_id": topic_id, "post_number": post_number, "polls": details})
         except ShuiyuanApiError as error:
             raise ToolFailed(str(error)) from error
 
