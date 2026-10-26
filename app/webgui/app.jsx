@@ -2018,7 +2018,10 @@ function App() {
     const next = String(value || "");
     if (taRef.current) {
       taRef.current.value = next;
-      if (!composingRef.current) resizeComposerTextarea(taRef.current, mode, {forceMeasure:true});
+      if (!composingRef.current) {
+        resizeComposerTextarea(taRef.current, mode, {forceMeasure:true});
+        taRef.current.scrollTop = next ? taRef.current.scrollHeight : 0;
+      }
     }
     setHasText(next.trim().length > 0);
     if (options.save !== false) {

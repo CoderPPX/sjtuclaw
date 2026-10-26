@@ -277,17 +277,20 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
   }
   {
     const f=await fixture();
-    await f.page.locator('textarea').fill('Draft for chat A');
+    const draft=Array.from({length:20},(_,i)=>`draft line ${i+1}`).join('\n');
+    await f.page.locator('textarea').fill(draft);
     await f.page.locator('.session-title').filter({hasText:'chat-b'}).click();
     await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-b');
     assert.equal(await f.page.locator('textarea').inputValue(),'');
     await f.page.locator('.session-title').filter({hasText:'chat-a'}).click();
     await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
-    assert.equal(await f.page.locator('textarea').inputValue(),'Draft for chat A');
+    assert.equal(await f.page.locator('textarea').inputValue(),draft);
+    await f.page.waitForFunction(()=>{const t=document.querySelector('.composer textarea');return t.scrollTop+t.clientHeight>=t.scrollHeight-2;});
     await f.page.reload();
     await f.page.locator('.session-title').filter({hasText:'chat-a'}).click();
     await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
-    assert.equal(await f.page.locator('textarea').inputValue(),'Draft for chat A');
+    assert.equal(await f.page.locator('textarea').inputValue(),draft);
+    await f.page.waitForFunction(()=>{const t=document.querySelector('.composer textarea');return t.scrollTop+t.clientHeight>=t.scrollHeight-2;});
     await f.page.locator('.send-btn').click();
     await f.page.waitForFunction(()=>!!window.__auditStreamBody);
     assert.equal(await f.page.locator('textarea').inputValue(),'');
@@ -562,10 +565,17 @@ test('desktop surfaces keep one content column and usable forms in both themes',
       const input=f.page.locator('.composer textarea');
       await input.fill('');
       await f.page.waitForFunction(()=>document.querySelector('.composer textarea').getBoundingClientRect().height<=44);
+      await input.fill(Array.from({length:7},(_,i)=>`line ${i+1}`).join('\n'));
+      await f.page.waitForTimeout(100);
+      const seven=await input.evaluate(el=>({rect:el.getBoundingClientRect().height,scrollHeight:el.scrollHeight,scrollable:el.classList.contains('is-scrollable')}));
+      assert.equal(seven.scrollable,false,JSON.stringify(seven));
+      assert.ok(seven.rect>=seven.scrollHeight-1,JSON.stringify(seven));
       await input.fill('A multiline draft\n'.repeat(20));
       await f.page.waitForFunction(()=>document.querySelector('.composer textarea').classList.contains('is-scrollable'));
       assert.equal(await input.inputValue(),'A multiline draft\n'.repeat(20));
-      await input.fill('short');
+      await input.click();
+      await f.page.keyboard.press('Control+A');
+      await f.page.keyboard.type('short');
       await f.page.waitForFunction(()=>document.querySelector('.composer textarea').getBoundingClientRect().height<=44);
       assert.deepEqual(f.errors,[]);
     } finally {await f.context.close();}

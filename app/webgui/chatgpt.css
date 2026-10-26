@@ -1130,6 +1130,10 @@ button:active:not(:disabled) {
   min-width: 0;
   height: 42px;
   min-height: 42px;
+  /* app.css still caps this at 160px, which clips 161–176px before JS marks
+     the box scrollable. The measured 42–176px policy in lib/composer.js is
+     the only height authority. */
+  max-height: none;
   padding: 10px 8px;
   border: 0;
   border-radius: 0;
