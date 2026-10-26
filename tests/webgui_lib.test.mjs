@@ -19,6 +19,10 @@ import { clearPending, restorePending } from "../app/webgui/lib/runs.js";
 import { activateMathWithModule, clearMarkdownCaches, MAX_ASSISTANT_SOURCE, renderAssistantMarkdown } from "../app/webgui/lib/markdown.js";
 import { groupToolRuns, msgReducer } from "../app/webgui/lib/messages.js";
 import { COMPOSER_LIMITS, resizeComposerTextarea } from "../app/webgui/lib/composer.js";
+import {
+  addDraftAttachment, consumeDraft, DRAFT_STORAGE_KEY, draftKey, loadDrafts, migrateDraft,
+  reconcileDraft, removeDraftAttachment, removeDraftKey, saveDrafts, setDraftText,
+} from "../app/webgui/lib/drafts.js";
 import { EFFORT_LEVELS, effectiveSelection, findModel, modelEntries, modelLabel, selectionForModel, validateCatalogDraft } from "../app/webgui/lib/models.js";
 import { DEFAULT_LOCALE, LOCALES, LOCALE_LABELS, currentLocale, normalizeLocale, setLocale, t, tOr } from "../app/webgui/lib/i18n.js";
 
@@ -46,6 +50,70 @@ test("context helpers keep Chat and Session namespaces separate", () => {
   assert.equal(selectedContextForMode({ chat: "c1", session: "" }, "chat"), "c1");
   assert.equal(selectedContextForMode({ chat: "c1", session: "" }, "session"), "");
   assert.equal(selectedContextForMode({}, "session"), "");
+});
+
+function memoryStorage() {
+  const data = new Map();
+  return { data, getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+}
+
+test("composer drafts persist text and ids per owner without file bytes", () => {
+  const storage = memoryStorage();
+  const drafts = {};
+  assert.equal(draftKey("chat", "c1"), "chat:c1");
+  assert.equal(draftKey("chat", ""), "chat:new");
+  setDraftText(drafts, "chat:c1", "first");
+  addDraftAttachment(drafts, "chat:c1", { attachment_id: "a1", filename: "a.txt" });
+  setDraftText(drafts, "session:s1", "second");
+  saveDrafts(drafts, storage);
+  const loaded = loadDrafts(storage);
+  assert.equal(loaded["chat:c1"].text, "first");
+  assert.deepEqual(loaded["chat:c1"].attachmentIds, ["a1"]);
+  assert.deepEqual(loaded["chat:c1"].attachments, []);
+  assert.equal(loaded["session:s1"].text, "second");
+});
+
+test("composer draft lifecycle consumes only the submitted snapshot", () => {
+  const drafts = {};
+  setDraftText(drafts, "chat:c1", "sent");
+  addDraftAttachment(drafts, "chat:c1", { attachment_id: "a1", filename: "a.txt" });
+  consumeDraft(drafts, "chat:c1", "sent", ["a1"]);
+  assert.equal(drafts["chat:c1"], undefined);
+
+  setDraftText(drafts, "chat:c1", "sent");
+  setDraftText(drafts, "chat:c1", "sent plus more");
+  addDraftAttachment(drafts, "chat:c1", { attachment_id: "a1", filename: "a.txt" });
+  addDraftAttachment(drafts, "chat:c1", { attachment_id: "a2", filename: "b.txt" });
+  consumeDraft(drafts, "chat:c1", "sent", ["a1"]);
+  assert.equal(drafts["chat:c1"].text, "sent plus more");
+  assert.deepEqual(drafts["chat:c1"].attachmentIds, ["a2"]);
+});
+
+test("composer draft migration and reconciliation drop dead attachments", () => {
+  const drafts = {};
+  setDraftText(drafts, "chat:new", "new chat");
+  addDraftAttachment(drafts, "chat:new", { attachment_id: "a1", filename: "a.txt" });
+  addDraftAttachment(drafts, "chat:new", { attachment_id: "a2", filename: "b.txt" });
+  migrateDraft(drafts, "chat:new", "chat:c1");
+  assert.equal(drafts["chat:new"], undefined);
+  const staged = reconcileDraft(drafts, "chat:c1", [{ attachment_id: "a2", filename: "b.txt" }]);
+  assert.deepEqual(staged.map(att => att.attachment_id), ["a2"]);
+  assert.deepEqual(drafts["chat:c1"].attachmentIds, ["a2"]);
+  removeDraftAttachment(drafts, "chat:c1", "a2");
+  assert.equal(drafts["chat:c1"].text, "new chat");
+  removeDraftKey(drafts, "chat:c1");
+  assert.equal(drafts["chat:c1"], undefined);
+});
+
+test("composer draft storage tolerates corruption and empty values", () => {
+  const storage = memoryStorage();
+  storage.setItem(DRAFT_STORAGE_KEY, "{not json");
+  assert.deepEqual(loadDrafts(storage), {});
+  storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ version: 9, drafts: { "chat:c1": { text: "x" } } }));
+  assert.deepEqual(loadDrafts(storage), {});
+  const drafts = {};
+  setDraftText(drafts, "chat:c1", "   ");
+  assert.equal(drafts["chat:c1"], undefined);
 });
 
 test("GUI exact rules quote glob syntax and schedules use named weekdays", () => {

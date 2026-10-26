@@ -2456,6 +2456,7 @@ body,
 
 .approval-banner .ad { max-height: none; overflow: visible; }
 
+.settings-edit-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .runtime-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .runtime-shell { grid-column: 1 / -1; }
 .auth-head { justify-content: flex-end; margin-bottom: 10px; }

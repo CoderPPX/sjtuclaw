@@ -21,7 +21,7 @@ async function fixture(options={}) {
   page.on('pageerror',e=>errors.push(e.message));
   const uploadRoutes=[];
   let validationRoute, createChatRoute;
-  const state={uploadDone:false,createdSessions:[],createdTasks:[],rules:[],auth:{configured:false},authCalls:[],authFailure:true,commandCalls:[],runtime:{max_tool_calls_per_run:64,max_model_requests_per_run:64,command_timeout_seconds:60,agent_run_timeout_seconds:3600,shell:null},catalog:options.catalog||(options.emptyCatalog?{version:3,default:null,providers:{}}:catalog)};
+  const state={uploadDone:false,createdSessions:[],createdTasks:[],rules:[],auth:{configured:false},authCalls:[],authFailure:true,commandCalls:[],attachmentsByOwner:{},runtime:{max_tool_calls_per_run:64,max_model_requests_per_run:64,command_timeout_seconds:60,agent_run_timeout_seconds:3600,shell:null},catalog:options.catalog||(options.emptyCatalog?{version:3,default:null,providers:{}}:catalog)};
   await page.addInitScript(({approval,approvalRisk,approvalOnce})=>{
     const original=window.fetch;
     window.fetch=async function(input,init){
@@ -89,7 +89,10 @@ async function fixture(options={}) {
     if(path==='/attachments'&&request.method()==='POST'){
       uploadRoutes.push(route);return;
     }
-    if(path==='/attachments'){await json([]);return;}
+    if(path==='/attachments'){
+      const owner=url.searchParams.get('chat_id')||url.searchParams.get('session_id')||'';
+      await json(state.attachmentsByOwner[owner]||[]);return;
+    }
     if(path==='/workspace/list'){await json([]);return;}
     if(path==='/workspace/validate'){
       if(url.searchParams.get('path')==='/old'){validationRoute=route;return;}
@@ -113,7 +116,14 @@ async function fixture(options={}) {
     hasCreateChat:()=>!!createChatRoute,
     retryCreate:()=>{options.createChatFailure=false;},
     releaseCreateChat:()=>createChatRoute.fulfill({contentType:'application/json',body:JSON.stringify(record('created-chat'))}),
-    releaseUpload:async(index=0)=>{state.uploadDone=true;await uploadRoutes[index].fulfill({contentType:'application/json',body:JSON.stringify({attachment_id:'late-upload-'+index,filename:'audit.txt',mime_type:'text/plain',size:10})});},
+    releaseUpload:async(index=0)=>{
+      state.uploadDone=true;
+      const requestUrl=new URL(uploadRoutes[index].request().url());
+      const owner=requestUrl.searchParams.get('chat_id')||requestUrl.searchParams.get('session_id')||'';
+      const attachment={attachment_id:'late-upload-'+index,filename:'audit.txt',mime_type:'text/plain',size:10};
+      state.attachmentsByOwner[owner]=[...(state.attachmentsByOwner[owner]||[]).filter(item=>item.attachment_id!==attachment.attachment_id),attachment];
+      await uploadRoutes[index].fulfill({contentType:'application/json',body:JSON.stringify(attachment)});
+    },
     failUpload:index=>uploadRoutes[index].fulfill({status:500,body:'synthetic failure'}),
     releaseValidation:()=>validationRoute.fulfill({contentType:'application/json',body:JSON.stringify({path:'/old',resolved:'/old',exists:true,is_dir:true,valid:true})})};
 }
@@ -258,6 +268,49 @@ test('GUI races, uploads, approvals and failure recovery', {timeout:60000}, asyn
     await f.releaseUpload(2);
     await f.page.waitForTimeout(100);
     assert.equal(await f.page.locator('.preview-panel').count(),0);
+    assert.equal(await f.page.locator('.composer-attachment').count(),0);
+    await f.page.locator('.session-title').filter({hasText:'chat-a'}).click();
+    await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
+    assert.equal(await f.page.locator('textarea').inputValue(),'Keep this draft');
+    await f.page.waitForFunction(()=>document.querySelectorAll('.composer-attachment').length===2);
+    assert.deepEqual(f.errors,[]); await f.context.close();
+  }
+  {
+    const f=await fixture();
+    await f.page.locator('textarea').fill('Draft for chat A');
+    await f.page.locator('.session-title').filter({hasText:'chat-b'}).click();
+    await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-b');
+    assert.equal(await f.page.locator('textarea').inputValue(),'');
+    await f.page.locator('.session-title').filter({hasText:'chat-a'}).click();
+    await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
+    assert.equal(await f.page.locator('textarea').inputValue(),'Draft for chat A');
+    await f.page.reload();
+    await f.page.locator('.session-title').filter({hasText:'chat-a'}).click();
+    await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
+    assert.equal(await f.page.locator('textarea').inputValue(),'Draft for chat A');
+    await f.page.locator('.send-btn').click();
+    await f.page.waitForFunction(()=>!!window.__auditStreamBody);
+    assert.equal(await f.page.locator('textarea').inputValue(),'');
+    await f.page.locator('.session-title').filter({hasText:'chat-b'}).click();
+    await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-b');
+    await f.page.locator('.session-title').filter({hasText:'chat-a'}).click();
+    await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
+    assert.equal(await f.page.locator('textarea').inputValue(),'');
+    assert.deepEqual(f.errors,[]); await f.context.close();
+  }
+  {
+    const f=await fixture({startUnselected:true});
+    await f.page.locator('textarea').fill('New chat draft');
+    await f.page.locator('input[type=file]').setInputFiles({name:'audit.txt',mimeType:'text/plain',buffer:Buffer.from('audit')});
+    await f.page.waitForTimeout(100);
+    assert.equal(f.uploadCount(),1);
+    await f.releaseUpload(0);
+    await f.page.waitForFunction(()=>document.querySelectorAll('.composer-attachment').length===1);
+    assert.equal(await f.page.locator('textarea').inputValue(),'New chat draft');
+    await f.page.getByRole('button',{name:'Close attachment preview',exact:true}).click();
+    await f.page.locator('.session-title').filter({hasText:'chat-a'}).click();
+    await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
+    assert.equal(await f.page.locator('textarea').inputValue(),'');
     assert.equal(await f.page.locator('.composer-attachment').count(),0);
     assert.deepEqual(f.errors,[]); await f.context.close();
   }
@@ -692,6 +745,87 @@ test('duplicate legacy run sections cannot leave DOM on another owner or welcome
   assert.equal(await f.page.locator('.run-group,.error-card').count(),0);
   assert.deepEqual(f.errors,[]);
  }finally{await f.context.close();await browser.close();}
+});
+
+test('pending settings saves and task creation preserve one user operation',{timeout:30000},async()=>{
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try {
+  for(const tab of ['runtime','providers']) {
+   const f=await fixture();
+   try {
+    let held;
+    const endpoint=tab==='runtime'?'/config/runtime':'/config/models';
+    await f.context.route('**'+endpoint,async route=>{
+      if(route.request().method()!=='PUT')return route.fallback();
+      held=route;
+    });
+    await f.page.locator('.side-btn.settings').click();await f.page.locator('#settings-tab-'+tab).click();
+    const field=tab==='runtime'
+      ?f.page.locator('.runtime-fields .settings-field').filter({hasText:'Max retries'}).locator('input')
+      :f.page.locator('.provider-fields .mc-field').filter({hasText:'Base URL'}).locator('input');
+    const value=tab==='runtime'?'4':'https://changed.invalid';
+    await field.fill(value);
+    await f.page.locator('.settings-footer .dialog-confirm').click();
+    await f.page.waitForTimeout(50);assert(held);
+    assert.equal(await field.isDisabled(),true);
+    assert.equal(await f.page.locator('.settings-footer .dialog-confirm').isDisabled(),true);
+    await held.fulfill({contentType:'application/json',body:JSON.stringify(held.request().postDataJSON())});
+    await f.page.locator('.toast-ok').waitFor();assert.equal(await field.isEnabled(),true);
+    assert.equal(await field.inputValue(),value);
+    await field.fill(tab==='runtime'?'7':'https://new-draft.invalid');
+    assert.equal(await f.page.locator('.settings-footer .dialog-confirm').isEnabled(),true);
+    assert.deepEqual(f.errors,[]);
+   }finally{await f.context.close();}
+  }
+  {
+   const f=await fixture();
+   try {
+    const held=[];
+    await f.context.route('**/tasks',async route=>{
+      if(route.request().method()!=='POST')return route.fallback();
+      held.push(route);
+    });
+    await f.page.locator('.side-btn.tasks').click();
+    const name=f.page.locator('.task-create .task-fields input').first();
+    await name.fill('One repeated task');
+    await f.page.getByRole('tab',{name:'Recurring',exact:true}).click();
+    await f.page.locator('.task-kind').selectOption('daily');
+    const button=f.page.locator('.task-create-btn');
+    await button.dblclick();await f.page.waitForTimeout(50);
+    assert.equal(held.length,1);assert.equal(await name.isDisabled(),true);
+    await held[0].fulfill({status:500,contentType:'application/json',body:JSON.stringify({detail:'Synthetic create failure'})});
+    await f.page.getByRole('alert').waitFor();assert.equal(await name.isEnabled(),true);
+    assert.equal(await name.inputValue(),'One repeated task');
+    await button.click();await f.page.waitForTimeout(50);assert.equal(held.length,2);
+    await held[1].fulfill({contentType:'application/json',body:JSON.stringify({task_id:'only-task'})});
+    await f.page.waitForFunction(()=>document.querySelector('.task-create .task-fields input').value==='');
+    assert.equal(await name.isEnabled(),true);assert.deepEqual(f.errors,[]);
+   }finally{await f.context.close();}
+  }
+ }finally{await browser.close();}
+});
+
+test('scheduled limit outcomes retain their status and localized notice',{timeout:30000},async()=>{
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try {
+  for(const locale of ['en','zh_CN','zh_TW']) {
+   const f=await fixture({locale});
+   try {
+    let status='waiting';
+    await f.context.route('**/tasks*',route=>route.fulfill({contentType:'application/json',body:JSON.stringify([
+      {task_id:'limited-task',name:'Synthetic',prompt:'synthetic',status,cron_expression:'0 9 * * mon',one_shot:false}
+    ])}));
+    await f.page.clock.install();
+    await f.page.locator('.side-btn.tasks').click();
+    await f.page.locator('.hist-status').filter({hasText:locales[locale]['tasks.status.waiting']}).waitFor();
+    await f.page.waitForTimeout(50);status='limited';
+    await f.page.clock.runFor(4100);
+    await f.page.locator('.hist-status').filter({hasText:locales[locale]['tasks.status.limited']}).waitFor();
+    await f.page.getByRole('alert').filter({hasText:locales[locale]['tasks.limited'].replace('{name}','Synthetic')}).waitFor();
+    assert.deepEqual(f.errors,[]);
+   }finally{await f.context.close();}
+  }
+ }finally{await browser.close();}
 });
 
 test('unknown errors show the same plain text live and after reload',{timeout:30000},async()=>{

@@ -15,6 +15,10 @@ import {
   dropRedundantAttachmentChips, groupImageRuns,
 } from "./lib/messages.js";
 import { resizeComposerTextarea } from "./lib/composer.js";
+import {
+  addDraftAttachment, consumeDraft, draftKey, loadDrafts, migrateDraft, reconcileDraft,
+  removeDraftAttachment, removeDraftKey, saveDrafts, setDraftText,
+} from "./lib/drafts.js";
 import { clearPending, restorePending } from "./lib/runs.js";
 // `t` is already taken by theme/option lambdas throughout this file, so the translator is aliased.
 import { t as tr, tOr, setLocale as applyLocale, normalizeLocale, currentLocale, LOCALES, LOCALE_LABELS, messageText, intlLocale } from "./lib/i18n.js";
@@ -394,7 +398,7 @@ function describeCron(expr) {
 }
 
 function taskStatusLabel(status) {
-  const known=["waiting","disabled","queued","running","completed","failed","canceled","cancelled","abandoned"];
+  const known=["waiting","disabled","queued","running","completed","failed","limited","canceled","cancelled","abandoned"];
   return tr(`tasks.status.${known.includes(status)?status:"unknown"}`);
 }
 
@@ -576,8 +580,7 @@ function ProvidersTab({ flash, notice }) {
   useEffect(() => { load(); }, [load]);
 
   const save = async () => {
-    if (!draft && loadError) return <div role="alert">{loadError}<button className="ui-button ui-compact" onClick={load}>{tr("common.retry")}</button></div>;
-  if (!draft) return;
+    if (!draft || saving) return;
     // Belt and braces: the button is disabled and the reason is shown inline,
     // so this must not also raise a toast for the same problem.
     if (validateCatalogDraft(draft)) return;
@@ -718,7 +721,7 @@ function ProvidersTab({ flash, notice }) {
   const validationError = validateCatalogDraft(draft);
 
   return (
-    <div className="mc-list provider-catalog">
+    <fieldset className="mc-list provider-catalog settings-edit-fields" disabled={saving}>
       {Object.entries(draft.providers).map(([providerId, provider]) => (
         <section className="provider-card" key={providerId}>
           <div className="provider-card-head">
@@ -758,7 +761,7 @@ function ProvidersTab({ flash, notice }) {
       <button className="mc-add-btn ui-button ui-compact" type="button" onClick={addProvider}>{tr("providers.addProvider")}</button>
       {validationError && <div className="mc-flash error">{validationError}</div>}
       <SettingsSaveRow><button className="dialog-cancel ui-button" type="button" disabled={!dirty||saving} onClick={()=>setDraft(JSON.parse(JSON.stringify(cfg)))}>{tr("common.revert")}</button><button className="dialog-confirm ui-button" type="button" disabled={!dirty||saving||!!validationError} onClick={save}>{saving?tr("common.saving"):tr("providers.save")}</button></SettingsSaveRow>
-    </div>
+    </fieldset>
   );
 }
 
@@ -845,7 +848,7 @@ function RuntimeTab({ flash, notice }) {
   const dirty = JSON.stringify(vals)!==JSON.stringify(saved);
   const field = key => <RuntimeNumberField key={key} label={tr(RUNTIME_NUMERIC_RULES[key].labelKey)} value={vals[key]} min={RUNTIME_NUMERIC_RULES[key].min} onValueChange={value=>setVals(current=>({...current,[key]:value}))}/>;
   return <div>
-    <div className="runtime-fields">
+    <fieldset className="runtime-fields settings-edit-fields" disabled={saving}>
       {field("max_retries")}{field("max_tool_calls_per_run")}{field("max_model_requests_per_run")}
       {field("command_timeout_seconds")}{field("agent_run_timeout_seconds")}
       <div className="settings-field runtime-shell"><label>{tr("settings.shell")}</label>
@@ -853,7 +856,7 @@ function RuntimeTab({ flash, notice }) {
         <datalist id="shell-list">{shells.map(s=><option key={s.name} value={s.name}>{s.path}</option>)}</datalist>
         {shellError && <div role="alert">{shellError}</div>}
       </div>
-    </div>
+    </fieldset>
     <SettingsSaveRow><button className="dialog-cancel ui-button" type="button" disabled={!dirty||saving} onClick={()=>setVals({...saved})}>{tr("common.revert")}</button><button className="dialog-confirm ui-button" onClick={save} disabled={!dirty||saving||!!parseRuntimeDraft(vals).error}>{saving?tr("common.saving"):tr("common.save")}</button></SettingsSaveRow>
   </div>;
 }
@@ -1861,6 +1864,8 @@ function App() {
   const [showTasks, setShowTasks] = useState(false); // scheduler task panel
   const [tasks, setTasks] = useState([]);
   const [taskDraft, setTaskDraft] = useState(defaultTaskDraft);
+  const [creatingTask, setCreatingTask] = useState(false);
+  const creatingTaskRef = useRef(false);
   const [taskRuns, setTaskRuns] = useState({}); // task_id -> runs[] (expanded)
   const [ctxMenu, setCtxMenu] = useState(null); // { ownerId, mode, x, y } or null
   const [renameTarget, setRenameTarget] = useState(null);
@@ -1880,6 +1885,35 @@ function App() {
   const uploadTicketsRef = useRef(new Map());
   const nextUploadRef = useRef(0);
   const composerRevisionRef = useRef(0);
+  const draftsRef = useRef(undefined);
+  if (draftsRef.current === undefined) draftsRef.current = loadDrafts();
+  const draftSaveTimerRef = useRef(0);
+  const activeDraftKey = useCallback(() => draftKey(mode, currentId), [mode, currentId]);
+  const persistDraftsSoon = useCallback(() => {
+    if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
+    draftSaveTimerRef.current = setTimeout(() => {
+      draftSaveTimerRef.current = 0;
+      saveDrafts(draftsRef.current);
+    }, 200);
+  }, []);
+  const flushDrafts = useCallback(() => {
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = 0;
+    }
+    saveDrafts(draftsRef.current);
+  }, []);
+  useEffect(() => {
+    const flush = () => flushDrafts();
+    const onVisibility = () => { if (document.visibilityState === "hidden") flushDrafts(); };
+    window.addEventListener("beforeunload", flush);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("beforeunload", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
+      flushDrafts();
+    };
+  }, [flushDrafts]);
   // The workspace stage owns the page scrollbar; keeping the ref on that
   // viewport preserves auto-scroll while leaving the message column centered.
   const convRef = useRef(null);
@@ -1979,7 +2013,7 @@ function App() {
     });
   }, [mode]);
 
-  const setComposerValue = useCallback((value) => {
+  const setComposerValue = useCallback((value, options = {}) => {
     composerRevisionRef.current += 1;
     const next = String(value || "");
     if (taRef.current) {
@@ -1987,7 +2021,11 @@ function App() {
       if (!composingRef.current) resizeComposerTextarea(taRef.current, mode, {forceMeasure:true});
     }
     setHasText(next.trim().length > 0);
-  }, [mode]);
+    if (options.save !== false) {
+      setDraftText(draftsRef.current, activeDraftKey(), next);
+      persistDraftsSoon();
+    }
+  }, [activeDraftKey, mode, persistDraftsSoon]);
 
   useEffect(() => {
     // KaTeX loads lazily (lib/markdown.js). When it becomes ready, bump
@@ -2232,6 +2270,7 @@ function App() {
   }, [api, currentId, mode]);
 
   const createTask = useCallback(async () => {
+    if (creatingTaskRef.current) return;
     if (!currentId) { flash(tr("tasks.ownerRequired")); return; }
     const d = taskDraft;
     if (!d.name.trim()) { flash(tr("tasks.nameRequired")); return; }
@@ -2251,12 +2290,15 @@ function App() {
       if (out.error) { flash(out.error); return; }
       body.cron_expression = out.cron;
     }
+    creatingTaskRef.current = true;
+    setCreatingTask(true);
     try {
       const r = await fetch(API+"/tasks", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
       if (!r.ok) throw await responseError(r);
       setTaskDraft(defaultTaskDraft());
       await openTasks();
     } catch (e) { flash(errorMessage(e,tr("tasks.createFailed"))); }
+    finally { creatingTaskRef.current = false; setCreatingTask(false); }
   }, [currentId, taskDraft, flash, mode, openTasks]);
 
   const cancelTask = useCallback(async (tid) => {
@@ -2474,8 +2516,8 @@ function App() {
           } else if (status === "completed") {
             showNotice(tr("tasks.completed",{name:task.name}));
             shouldRefreshMessages = true;
-          } else if (status === "failed") {
-            flash(tr("tasks.failed",{name:task.name}));
+          } else if (status === "failed" || status === "limited" || status === "cancelled") {
+            (status === "cancelled" ? showNotice : flash)(tr(`tasks.${status}`,{name:task.name}));
             shouldRefreshMessages = true;
           }
         }
@@ -2525,18 +2567,18 @@ function App() {
     else { setShowWorkspace(true); }
   }, [mode]);
 
-  const onSessionCreated = async (s, ticket, draftRevision) => {
+  const onSessionCreated = async (s, ticket, draftRevision, migrateFrom=null) => {
     setSessions(p => [...p, s]);
-    if (ticket === contextSwitchSeqRef.current) await switchContext(s.session_id, "session", ticket, draftRevision);
+    if (ticket === contextSwitchSeqRef.current) await switchContext(s.session_id, "session", ticket, draftRevision, migrateFrom);
   };
 
-  const switchContext = async (id, targetMode=mode, requestSeq=++contextSwitchSeqRef.current, draftRevision=null) => {
+  const switchContext = async (id, targetMode=mode, requestSeq=++contextSwitchSeqRef.current, draftRevision=null, migrateFrom=null) => {
     setCtxMenu(null);
     commandRequestSeqRef.current++;
     if (cmdTimer.current) clearTimeout(cmdTimer.current);
     setCmd({open:false, items:[], replaceFrom:0, selected:0});
     permissionRequestSeqRef.current += 1;
-    if (id === currentByMode[targetMode] && targetMode === mode) return;
+    if (id === currentByMode[targetMode] && targetMode === mode) return true;
     const base = targetMode === "chat" ? "/chats/" : "/sessions/";
     const targetKey = ownerKey(targetMode, id);
     const revision = messageRevisionsRef.current[targetKey] || 0;
@@ -2544,25 +2586,36 @@ function App() {
     // must leave the UI on the previous session, not a phantom one.
     try {
       const item = await api(base+id);
-      if (requestSeq !== contextSwitchSeqRef.current) return;
+      if (requestSeq !== contextSwitchSeqRef.current) return false;
+      const sourceIsNew = !!migrateFrom && migrateFrom.startsWith(`${targetMode}:`) && migrateFrom.endsWith(":new");
+      if (sourceIsNew && draftRevision !== null && composerRevisionRef.current !== draftRevision) {
+        setDraftText(draftsRef.current, targetKey, taRef.current ? taRef.current.value : "");
+        removeDraftKey(draftsRef.current, migrateFrom);
+      } else if (sourceIsNew) {
+        migrateDraft(draftsRef.current, migrateFrom, targetKey);
+      }
+      const draft = draftsRef.current[targetKey];
       setPreviewAtt(null);
-      setStagedAttachments([]);
-      if (draftRevision === null || composerRevisionRef.current === draftRevision) setComposerValue("");
       setModeState(targetMode);
       setCurrentByMode(prev => ({...prev, [targetMode]: id}));
-      currentKeyRef.current = ownerKey(targetMode, id);
+      currentKeyRef.current = targetKey;
+      setComposerValue(draft ? draft.text : "", {save:false});
+      setStagedAttachments(draft ? draft.attachments : []);
       setPermMode(item.approval_mode || "ask");
       setModelSelection(pendingModelSelectionsRef.current.get(targetKey) || effectiveSelection(modelCatalog, item.model_selection));
       setRejecting(false);
       setRejectDraft("");
       setDropActive(false); dropCounter.current = 0;
+      persistDraftsSoon();
       // The ref, not the render closure: a run that started or finished since
       // this render must be seen the same way refreshMessages sees it.
       if (!unsavedOwnersRef.current.has(targetKey) && !runsByOwnerRef.current[targetKey] && revision === (messageRevisionsRef.current[targetKey] || 0)) {
         dispatchOwnerMsg(targetKey, {type:"set", msgs:Array.isArray(item.messages)?item.messages:[], preserve_commands:true});
       }
       await loadAttachments(id, targetMode, requestSeq);
+      return true;
     } catch(e) { flash(errorMessage(e,tr("conversation.loadFailed",{mode:tr(`mode.${targetMode}`)}))); }
+    return false;
   };
 
   const changeContextMode = async (targetMode) => {
@@ -2575,24 +2628,22 @@ function App() {
     setDropActive(false); dropCounter.current = 0;
     setPreviewAtt(null);
     setAttachments([]);
-    setStagedAttachments([]);
     setModeState(targetMode);
-    setComposerValue("");
     setCmd({open:false, items:[], replaceFrom:0, selected:0});
     const id = selectedContextForMode(currentByMode, targetMode);
-    if (id) await switchContext(id, targetMode, requestSeq);
-    else {
-      if (requestSeq !== contextSwitchSeqRef.current) return;
-      currentKeyRef.current = "";
-      setPermMode("ask");
-      setModelSelection(effectiveSelection(modelCatalog, null));
-      setRejecting(false);
-      setRejectDraft("");
-      // No conversation to clear: with no context selected the view resolves
-      // its messages from the empty owner key. Dispatching here used to fall
-      // back to the key being left behind and wiped a chat that might still be
-      // streaming, and the switch-back refresh skips an active run on purpose.
-    }
+    if (id && await switchContext(id, targetMode, requestSeq)) return;
+    if (requestSeq !== contextSwitchSeqRef.current) return;
+    setCurrentByMode(prev => ({...prev, [targetMode]: ""}));
+    currentKeyRef.current = "";
+    // With no context selected the view resolves to the empty owner key; never
+    // dispatch a message-set here or a background run can be wiped.
+    const draft = draftsRef.current[draftKey(targetMode, "")];
+    setComposerValue(draft ? draft.text : "", {save:false});
+    setStagedAttachments(draft ? draft.attachments : []);
+    setPermMode("ask");
+    setModelSelection(effectiveSelection(modelCatalog, null));
+    setRejecting(false);
+    setRejectDraft("");
   };
 
   const renameContext = async (ownerId, newName, targetMode=mode) => {
@@ -2619,9 +2670,13 @@ function App() {
       // opened another context while the DELETE was in flight, and the view
       // state belongs to whoever is on screen now.
       const deletedKey = ownerKey(targetMode, ownerId);
+      removeDraftKey(draftsRef.current, deletedKey);
+      persistDraftsSoon();
       dispatchOwnerMsg(deletedKey, {type:"set", msgs:[]});
       setCurrentByMode(prev => selectionAfterDelete(prev, targetMode, ownerId));
       if (currentKeyRef.current !== deletedKey) return true;
+      currentKeyRef.current = "";
+      setComposerValue("", {save:false});
       setPreviewAtt(null);
       setAttachments([]);
       setStagedAttachments([]);
@@ -2635,19 +2690,21 @@ function App() {
   const createSession = async (workspace, title) => {
     const ticket = ++contextSwitchSeqRef.current;
     const draftRevision = composerRevisionRef.current;
+    const migrateFrom = currentKeyRef.current || draftKey("session", "");
     const s = await requestJson("/sessions", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({workspace, title: title || tr("conversation.newSession"), model_selection:modelSelection || effectiveSelection(modelCatalog, null)})});
-    await onSessionCreated(s, ticket, draftRevision);
+    await onSessionCreated(s, ticket, draftRevision, migrateFrom);
     return s;
   };
 
   const createChat = async (title) => {
     const ticket = ++contextSwitchSeqRef.current;
     const draftRevision = composerRevisionRef.current;
+    const migrateFrom = currentKeyRef.current || draftKey("chat", "");
     const chat = await api("/chats", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({title: title || tr("conversation.newChat"), model_selection:modelSelection || effectiveSelection(modelCatalog, null)})});
     setChats(p => [...p, chat]);
-    if (ticket === contextSwitchSeqRef.current) await switchContext(chat.chat_id, "chat", ticket, draftRevision);
+    if (ticket === contextSwitchSeqRef.current) await switchContext(chat.chat_id, "chat", ticket, draftRevision, migrateFrom);
     return chat;
   };
 
@@ -2765,7 +2822,12 @@ function App() {
       && revision === (attachmentRevisionsRef.current[targetKey] || 0) && seq === attachmentRequestsRef.current[targetKey];
     try {
       const d=await api("/attachments?"+ownerQuery(targetMode, id));
-      if (isCurrent() && Array.isArray(d)) setAttachments(d);
+      if (isCurrent()) {
+        const list=Array.isArray(d)?d:[];
+        setAttachments(list);
+        setStagedAttachments(reconcileDraft(draftsRef.current, targetKey, list));
+        persistDraftsSoon();
+      }
     } catch(e) {
       if (isCurrent()) setAttachments([]);
     }
@@ -2816,9 +2878,11 @@ function App() {
         xhr.send(fd);
       });
       attachmentRevisionsRef.current[uploadKey] = (attachmentRevisionsRef.current[uploadKey] || 0) + 1;
+      const draft = addDraftAttachment(draftsRef.current, uploadKey, attachment);
+      persistDraftsSoon();
       if (currentKeyRef.current === uploadKey) {
         setAttachments(items => [...items.filter(item => item.attachment_id !== attachment.attachment_id), attachment]);
-        setStagedAttachments(items => [...items.filter(item => item.attachment_id !== attachment.attachment_id), attachment]);
+        setStagedAttachments(draft ? draft.attachments : []);
         if (isNativePreview(attachment)) setPreviewAtt(attachment);
       }
       dispatchOwnerMsg(uploadKey, {type:"add-uploaded", attachment});
@@ -2829,7 +2893,7 @@ function App() {
       uploadTicketsRef.current.delete(ticketId);
       publishUploads();
     }
-  }, [currentId, dispatchOwnerMsg, flash, mode, ensureChat]);
+  }, [currentId, dispatchOwnerMsg, flash, mode, ensureChat, persistDraftsSoon]);
 
   const removeStagedAttachment = useCallback(async (attachment) => {
     if (!attachment || !currentId) return;
@@ -2841,6 +2905,8 @@ function App() {
       );
       if (!response.ok) throw await responseError(response);
       attachmentRevisionsRef.current[key] = (attachmentRevisionsRef.current[key] || 0) + 1;
+      removeDraftAttachment(draftsRef.current, key, attachment.attachment_id);
+      persistDraftsSoon();
       if (currentKeyRef.current !== key) return;
       setStagedAttachments(items => items.filter(item => item.attachment_id !== attachment.attachment_id));
       setAttachments(items => items.filter(item => item.attachment_id !== attachment.attachment_id));
@@ -2848,7 +2914,7 @@ function App() {
     } catch (e) {
       flash(errorMessage(e,tr("attachments.removeFailed")));
     }
-  }, [currentId, flash, mode, previewAtt]);
+  }, [currentId, flash, mode, previewAtt, persistDraftsSoon]);
 
   const onFileInput = (e) => { const f = e.target.files[0]; if (f) uploadFile(f, "web_upload"); e.target.value=""; };
 
@@ -2932,7 +2998,8 @@ function App() {
     const runMode = mode;
     const body = text.trim();
     const viewAtSubmit = currentKeyRef.current;
-    const submittedRevision = composerRevisionRef.current;
+    const sourceDraftKey = viewAtSubmit || `${runMode}:new`;
+    const submittedAttachmentIds = (draftsRef.current[sourceDraftKey]?.attachmentIds || []).slice();
     let runOwnerId = currentId;
     if (!runOwnerId && runMode === "chat") {
       if (creatingChatRef.current) return;
@@ -2969,10 +3036,16 @@ function App() {
     dispatchOwnerMsg(runKey, {type:"add", msg:{type:"assistant", content:""}}); // placeholder for streaming
     // Clear the draft the user submitted, not whatever is in the box now: a
     // chat created during the await may have let them open another context and
-    // start a different draft.
-    if ((currentKeyRef.current === viewAtSubmit || currentKeyRef.current === runKey) && composerRevisionRef.current === submittedRevision) {
-      setComposerValue("");
-      setStagedAttachments([]);
+    // start a different draft. The submitted text and ids are consumed, while
+    // anything typed or uploaded after submit stays as the next draft.
+    consumeDraft(draftsRef.current, runKey, body, submittedAttachmentIds);
+    if (sourceDraftKey !== runKey) {
+      consumeDraft(draftsRef.current, sourceDraftKey, body, submittedAttachmentIds);
+    }
+    flushDrafts();
+    if (currentKeyRef.current === runKey || currentKeyRef.current === sourceDraftKey) {
+      if ((taRef.current ? taRef.current.value : "") === body) setComposerValue("", {save:false});
+      setStagedAttachments(items => items.filter(attachment => !submittedAttachmentIds.includes(attachment.attachment_id)));
     }
     const generation = ++nextRunGenerationRef.current;
     setOwnerRun(runKey, {generation, run_id:null, status:"streaming", mode:runMode, ownerId:runOwnerId, pendingApproval:null, startedAt:Date.now()});
@@ -3416,6 +3489,8 @@ function App() {
                       onChange={e => {
                         composerRevisionRef.current += 1;
                         setHasText(e.target.value.trim().length > 0);
+                        setDraftText(draftsRef.current, activeDraftKey(), e.target.value);
+                        persistDraftsSoon();
                         const inputType = e.nativeEvent?.inputType || "";
                         scheduleComposerResize(e.currentTarget, {allowShrink:inputType.startsWith("delete")});
                         scheduleComplete(e.target.value);
@@ -3490,7 +3565,7 @@ function App() {
             <div className="hist-list">
               {/* Create form */}
               <div className="task-create">
-                <div className="task-create-inner">
+                <fieldset className="task-create-inner settings-edit-fields" disabled={creatingTask}>
                   <div className="task-create-top">
                     <div className="task-toggle" role="tablist" aria-label={tr("tasks.kind")}>
                       <button type="button" role="tab" aria-selected={taskDraft.kind==="once"}
@@ -3621,11 +3696,11 @@ function App() {
                     <span>{schedulePreview.text}</span>
                   </div>}
                   <button className="task-create-btn ui-button" onClick={createTask}
-                          disabled={!currentId}>
-                    <span>{tr("tasks.add")}</span>
+                          disabled={!currentId || creatingTask}>
+                    <span>{tr(creatingTask ? "common.creating" : "tasks.add")}</span>
                     <Icon name="plus" size={16}/>
                   </button>
-                </div>
+                </fieldset>
               </div>
               {/* Task list */}
               {tasks.length === 0 && <div className="hist-empty">{tr("tasks.empty")}</div>}
