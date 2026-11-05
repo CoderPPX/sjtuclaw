@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+
+from agent.persistence import atomicWriteJson, jsonFileLock
 import json
 
 CANVAS_CONFIG_PATH = Path("config/canvas.json")
@@ -47,11 +49,9 @@ def loadCanvasConfig() -> CanvasConfig:
 
 
 def saveCanvasConfig(config: CanvasConfig) -> None:
-    """Save config/canvas.json."""
-    CANVAS_CONFIG_PATH.write_text(
-        json.dumps({
+    """Atomically replace config/canvas.json under the shared file lock."""
+    with jsonFileLock(CANVAS_CONFIG_PATH):
+        atomicWriteJson(CANVAS_CONFIG_PATH, {
             "base_url": config.base_url,
             "token": config.token,
-        }, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+        })

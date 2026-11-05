@@ -14,6 +14,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from agent.conversations.Conversation import OwnerKey  # noqa: E402
 from agent.runtime.RunRegistry import (  # noqa: E402
+    ActiveRun,
     OwnerBusyError,
     RunRegistry,
     WorkspaceBusyError,
@@ -186,6 +187,19 @@ class RunRegistryTest(unittest.IsolatedAsyncioTestCase):
         release.set()
         self.assertTrue(await waiter)
         await task
+
+
+class TerminalStatusTest(unittest.TestCase):
+    def test_cancel_does_not_rewrite_a_published_outcome(self) -> None:
+        from agent.conversations.Conversation import OwnerKey
+        handle = ActiveRun("run-1", OwnerKey(owner_type="chat", owner_id="c"), None, _Token())
+        for outcome in ("completed", "failed", "cancelled", "limited"):
+            handle.status = outcome
+            handle.cancel()
+            self.assertEqual(handle.status, outcome)
+        handle.status = "running"
+        handle.cancel()
+        self.assertEqual(handle.status, "cancelling")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,10 @@ import logging
 import asyncio
 import concurrent.futures
 import threading
+import time
 import uuid
+
+import anyio
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,9 +17,20 @@ from agent.scheduler.SchedulerStore import SchedulerStore
 from agent.scheduler.SchedulerRunStore import SchedulerRunStore
 from agent.scheduler.CronScheduler import CronScheduler
 from agent.conversations.ConversationService import ConversationService
+from agent.runtime.RunRegistry import ActiveRun, OwnerBusyError, WorkspaceBusyError, RunCapacityError
+from agent.runtime.StreamEvents import RunActivityEvent
 
 
 logger = logging.getLogger(__name__)
+
+#: A fire waits this long for the shared Runner (owner/workspace/capacity)
+#: before it is recorded as failed instead of retrying forever.
+ADMISSION_WAIT_SECONDS = 900
+
+#: A run records British "cancelled" (ConversationRunner's run status); a task
+#: stores American "canceled" (deleteTask's cancellation). One spelling per
+#: concept, so the task store and every guard stay single-valued.
+_RUN_TO_TASK_STATUS = {"cancelled": "canceled"}
 
 
 class SchedulerManager:
@@ -46,6 +60,7 @@ class SchedulerManager:
         self._loop_lock = threading.RLock()
         self._pending_pydantic: dict[str, SchedulerTask] = {}
         self._submitted_pydantic: set[str] = set()
+        self._background: set[asyncio.Task[None]] = set()
 
         def on_trigger(task: SchedulerTask, slot: str | None = None) -> None:
             self._handleTrigger(task, slot)
@@ -57,6 +72,17 @@ class SchedulerManager:
         """Restore all persisted tasks on startup."""
         for task in self._store.list():
             try:
+                if task.status in {"queued", "running"}:
+                    # Nothing runs at startup, so the row is a leftover from a
+                    # process that died mid-flight. The missed fire is lost like
+                    # any fire while the app was off; reset instead of faking an
+                    # outcome, so the UI does not show phantom activity.
+                    def resetStale(current: SchedulerTask) -> None:
+                        if current.status in {"queued", "running"}:
+                            current.status = "waiting"
+                    self._store.mutate(task.taskId, resetStale)
+                    task.status = "waiting"
+                    logger.warning("Reset stale scheduler task %s after restart", task.taskId[:8])
                 self._scheduler.createTask(task)
             except ValueError as e:
                 logger.warning(f"Failed to restore task {task.name}: {e}")
@@ -186,58 +212,91 @@ class SchedulerManager:
         """Run a Pydantic task on the already-bound backend event loop."""
         started = datetime.now(timezone.utc)
         reply, error = "", ""
-        if not await asyncio.to_thread(self._markRunning, task):
-            return
+        record_outcome = False
+        mark_running: asyncio.Task[None] | None = None
+        def onEvent(event: object) -> None:
+            nonlocal started, mark_running
+            if isinstance(event, RunActivityEvent) and event.phase == "start":
+                started = datetime.now(timezone.utc)
+                task.status = "running"
+                mark_running = asyncio.create_task(asyncio.to_thread(self._markStarted, task.taskId))
+                self._background.add(mark_running)
+                mark_running.add_done_callback(self._background.discard)
+
+        # Busy is an admission failure, not a consumed execution. Every retry
+        # reloads the latest task so cancellation, disabling, deletion and edits
+        # apply while waiting for the shared Runner's owner/workspace/capacity.
+        handle: ActiveRun | None = None
+        admission_deadline = time.monotonic() + ADMISSION_WAIT_SECONDS
         try:
-            if task.ownerType == "chat":
-                if self._chat_manager is None:
-                    raise RuntimeError(LocalizedText('errors.scheduleInvalid', "chat manager is not configured"))
-                chat = await asyncio.to_thread(
-                    self._chat_manager.loadOrGet, task.ownerId
-                )
-                if chat is None:
-                    raise RuntimeError(LocalizedText('errors.scheduleInvalid', f"chat {task.ownerId} not found"))
-                logger.info(f"Running task: {task.name} in chat {task.ownerId[:8]}")
-                reply = await self._conversation_runner.runStream(
-                    "chat", task.ownerId, task.prompt,
-                    allow_interactions=False,
-                ) or ""
-            else:
-                session = await asyncio.to_thread(
-                    self._session_manager.loadOrGet, task.sessionId
-                )
-                if session is None:
-                    raise RuntimeError(LocalizedText('errors.scheduleInvalid', f"session {task.sessionId} not found"))
-                logger.info(f"Running task: {task.name} in session {task.sessionId[:8]}")
-                reply = await self._conversation_runner.runStream(
-                    "session", task.sessionId, task.prompt,
-                    allow_interactions=False,
-                ) or ""
-            task.status = "completed"
-            logger.info(f"Task {task.name} completed: {reply[:100]}")
+            while True:
+                if not await asyncio.to_thread(self._prepareTrigger, task):
+                    return
+                service = self._chat_manager if task.ownerType == "chat" else self._session_manager
+                if service is None or await asyncio.to_thread(service.loadOrGet, task.ownerId) is None:
+                    raise RuntimeError(LocalizedText('errors.scheduleInvalid', f"{task.ownerType} {task.ownerId} not found"))
+                handle = self._conversation_runner.createRun(task.ownerType, task.ownerId)
+                try:
+                    reply = await self._conversation_runner.runStream(
+                        task.ownerType, task.ownerId, task.prompt, on_event=onEvent,
+                        allow_interactions=False, run_handle=handle,
+                    ) or ""
+                    break
+                except (OwnerBusyError, WorkspaceBusyError, RunCapacityError):
+                    handle = None
+                    if time.monotonic() >= admission_deadline:
+                        raise RuntimeError(LocalizedText(
+                            'errors.scheduleBusy',
+                            f"Task could not start within {ADMISSION_WAIT_SECONDS // 60} minutes because the conversation stayed busy",
+                            minutes=ADMISSION_WAIT_SECONDS // 60,
+                        ))
+                    await asyncio.sleep(0.25)
+            if mark_running is not None:
+                await mark_running
+            task.status = _RUN_TO_TASK_STATUS.get(handle.status, handle.status)
+            record_outcome = True
+            logger.info("Task %s finished (%s)", task.name, task.status)
         except Exception as e:
             error = errorText(e,"errors.agentFailed")
             task.status = "failed"
+            record_outcome = True
             logger.error(f"Task {task.name} failed: {e}")
         finally:
-            await asyncio.to_thread(
-                self._finishTrigger,
-                task,
-                started,
-                reply,
-                error,
-            )
+            # Shield the last write: a cancellation (shutdown, loop teardown)
+            # must not leave the task marked "running" with no outcome row.
+            with anyio.move_on_after(30, shield=True):
+                if mark_running is not None:
+                    try:
+                        await mark_running
+                    except Exception:
+                        logger.exception("Failed to persist the running state of %s", task.taskId[:8])
+                # Cancelled/deleted queued work has not consumed a run.
+                if record_outcome:
+                    await asyncio.to_thread(self._finishTrigger, task, started, reply, error,
+                                           run_id=handle.run_id if handle is not None else None)
 
-    def _markRunning(self, task: SchedulerTask) -> bool:
+    def _prepareTrigger(self, task: SchedulerTask) -> bool:
+        latest = self._store.load(task.taskId)
+        if latest is None or latest.status in {"canceled", "disabled"}:
+            return False
+        if latest.status == "queued":
+            task.__dict__.update(latest.__dict__)
+            return True
         ready = False
         def mark(current: SchedulerTask) -> None:
             nonlocal ready
             if current.status not in {"canceled", "disabled"}:
-                current.status = "running"
+                current.status = "queued"
                 task.__dict__.update(current.__dict__)
                 ready = True
         self._store.mutate(task.taskId, mark)
         return ready
+
+    def _markStarted(self, task_id: str) -> None:
+        def mark(current: SchedulerTask) -> None:
+            if current.status not in {"canceled", "disabled"}:
+                current.status = "running"
+        self._store.mutate(task_id, mark)
 
     def _finishTrigger(
         self,
@@ -245,10 +304,12 @@ class SchedulerManager:
         started: datetime,
         reply: str,
         error: str,
+        *,
+        run_id: str | None = None,
     ) -> None:
         outcome = task.status
         record = {
-            "run_id": str(uuid.uuid4()),
+            "run_id": run_id or str(uuid.uuid4()),
             "task_id": task.taskId,
             "started_at": started.isoformat(),
             "finished_at": datetime.now(timezone.utc).isoformat(),

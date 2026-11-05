@@ -120,11 +120,28 @@ def waitForServer(host: str, port: int, timeout: float = 10.0) -> bool:
     return False
 
 
+_server: "uvicorn.Server | None" = None
+
+
 def serveWebServer(session_manager: ConversationService) -> None:
     """Build the shared WebServer app and run uvicorn (blocking; call in a thread)."""
+    global _server
     from app.webserver.Server import createWebServerApp
     app = createWebServerApp(session_manager, dev=False)
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    # Keep the Server object so Qt can ask for a real shutdown; uvicorn.run()
+    # hides it, and a daemon thread killed at process exit never runs the
+    # lifespan (scheduler rows would stay "running", runs die mid-commit).
+    _server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level="warning"))
+    _server.run()
+
+
+def stopWebServer(thread: "threading.Thread | None" = None, timeout: float = 15.0) -> None:
+    """Ask uvicorn to shut down gracefully and wait for the lifespan to finish."""
+    server = _server
+    if server is not None:
+        server.should_exit = True
+    if thread is not None and thread.is_alive():
+        thread.join(timeout)
 
 
 class SJTULoginDialog(QDialog):
@@ -470,6 +487,7 @@ def main() -> None:
         args=(session_manager,),
         daemon=True,
     )
+    qt_app.aboutToQuit.connect(lambda: stopWebServer(server_thread))
     server_thread.start()
 
     # 4. Wait until the server is accepting connections before loading the page.

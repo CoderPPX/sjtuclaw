@@ -662,6 +662,7 @@ class PydanticConversationRunner:
                     return LocalizedText("errors.runLimit", message)
                 raise
             finally:
+                handle.status = run_status if run_status != "running" else "failed"
                 emit(RunActivityEvent(run_id, "end", started_at,
                     run_status if run_status != "running" else "failed",
                     finished_duration if finished_duration is not None else max(0, int((time.monotonic() - started_clock) * 1000))))

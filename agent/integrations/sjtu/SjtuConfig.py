@@ -12,9 +12,11 @@ storage/load boundary only - it never performs any login itself.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import json
+from agent.persistence import atomicWriteJson, jsonFileLock
 
 SJTU_CONFIG_PATH = Path("config/sjtu.json")
 
@@ -162,24 +164,15 @@ def loadSjtuConfig() -> SjtuConfig:
 
 
 def saveSjtuConfig(config: SjtuConfig) -> None:
-    """Save config/sjtu.json."""
-    SJTU_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SJTU_CONFIG_PATH.write_text(
-        json.dumps({
-            "jcourse": {
-                "base_url": config.jcourse.base_url,
-                "api_key": config.jcourse.api_key,
-            },
-            "jwxt": {
-                "base_url": config.jwxt.base_url,
-                "cookies": config.jwxt.cookies,
-            },
-            "icourse": {
-                "cookies": config.icourse.cookies,
-            },
-            "my_sjtu": {
-                "enabled": config.my_sjtu.enabled,
-            },
-        }, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    """Atomically replace the whole configuration; partial saves use updateSjtuConfig."""
+    with jsonFileLock(SJTU_CONFIG_PATH):
+        atomicWriteJson(SJTU_CONFIG_PATH, asdict(config))
+
+
+def updateSjtuConfig(change: Callable[[SjtuConfig], None]) -> SjtuConfig:
+    """Merge a credential change into the latest configuration under one lock."""
+    with jsonFileLock(SJTU_CONFIG_PATH):
+        config = loadSjtuConfig()
+        change(config)
+        atomicWriteJson(SJTU_CONFIG_PATH, asdict(config))
+        return config

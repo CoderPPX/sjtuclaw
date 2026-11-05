@@ -91,6 +91,15 @@ def atomicWriteJson(path: Path, data: Any, indent: int = 2, ensure_ascii: bool =
         tmp.unlink(missing_ok=True)
 
 
+def restrictPrivate(path: Path, mode: int = 0o600) -> None:
+    """Best-effort owner-only permissions for a file that holds credentials."""
+    try:
+        if path.exists():
+            os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def readJsonFile(path: Path) -> Any:
     """Read and parse JSON from ``path`` (UTF-8). Raises json.JSONDecodeError."""
     return json.loads(path.read_text(encoding="utf-8"))

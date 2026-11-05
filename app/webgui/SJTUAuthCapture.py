@@ -33,7 +33,7 @@ from PyQt6.QtNetwork import QNetworkCookie
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 from agent.integrations.sjtu.CaptureRecipes import CAPTURE_RECIPES, CaptureRecipe
-from agent.integrations.sjtu.SjtuConfig import loadSjtuConfig, saveSjtuConfig
+from agent.integrations.sjtu.SjtuConfig import SjtuConfig, loadSjtuConfig, updateSjtuConfig
 
 AUTH_COMPLETE_MARKER = "complete"
 
@@ -300,11 +300,10 @@ class SJTUAuthCapture:
             return False
         if current == cookies:
             return True  # already saved verbatim - nothing to notify about
-        if site == "jwxt":
-            config.jwxt.cookies = cookies
-        else:
-            config.icourse.cookies = cookies
-        saveSjtuConfig(config)
+        def applyCookies(latest: SjtuConfig) -> None:
+            credential = latest.jwxt if site == "jwxt" else latest.icourse
+            credential.cookies = dict(cookies)
+        updateSjtuConfig(applyCookies)
         # Desktop mode shares the process with the runtime: hot-reload the
         # clients so the newly captured session is usable without a restart.
         try:

@@ -2,6 +2,8 @@ pydantic
 pydantic-ai-slim[openai,anthropic,mcp,retries]==2.32.1
 anyio>=4.7,<5
 httpx[socks]
+# Pydantic's next-generation HTTP client; providers/errors import it directly.
+httpx2==2.12.0
 PyYAML
 
 

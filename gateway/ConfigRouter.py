@@ -96,31 +96,34 @@ class ConfigRouter:
         @router.get("/models", response_model=ModelsConfig)
         async def getModels() -> ModelsConfig:
             try:
-                catalog = self._model_catalog or ModelCatalog(MODELS_PATH)
-                return ModelsConfig.model_validate(catalog.configDict())
+                def read() -> ModelsConfig:
+                    catalog = self._model_catalog or ModelCatalog(MODELS_PATH)
+                    return ModelsConfig.model_validate(catalog.configDict())
+                return await asyncio.to_thread(read)
             except ModelCatalogError as error:
                 raise HTTPException(status_code=400, detail=str(error)) from error
 
         @router.get("/models/catalog")
         async def getModelCatalog() -> dict[str, Any]:
             try:
-                catalog = self._model_catalog or ModelCatalog(MODELS_PATH)
-                return catalog.catalogDict()
+                def read() -> dict[str, Any]:
+                    catalog = self._model_catalog or ModelCatalog(MODELS_PATH)
+                    return catalog.catalogDict()
+                return await asyncio.to_thread(read)
             except ModelCatalogError as error:
                 raise HTTPException(status_code=400, detail=str(error)) from error
 
         @router.put("/models", response_model=ModelsConfig)
         async def putModels(cfg: ModelsConfig) -> ModelsConfig:
             try:
-                if self._model_catalog is not None:
-                    self._model_catalog.replace(cfg.model_dump(mode="json"), persist=True)
+                def write() -> None:
+                    catalog = self._model_catalog
+                    if catalog is None:
+                        catalog = ModelCatalog(MODELS_PATH)
+                    catalog.replace(cfg.model_dump(mode="json"), persist=True)
                     if self._model_reloader is not None:
                         self._model_reloader()
-                else:
-                    candidate = ModelCatalog(MODELS_PATH)
-                    candidate.replace(cfg.model_dump(mode="json"), persist=True)
-                    if self._model_reloader is not None:
-                        self._model_reloader()
+                await asyncio.to_thread(write)
                 return cfg
             except ModelCatalogError as error:
                 raise HTTPException(status_code=400, detail=str(error)) from error
@@ -128,9 +131,11 @@ class ConfigRouter:
         @router.get("/runtime", response_model=RuntimeConfigPayload)
         async def getRuntime() -> RuntimeConfigPayload:
             try:
-                data = json.loads(RUNTIME_PATH.read_text(encoding="utf-8"))
-                RuntimeConfig.validate(data)
-                return RuntimeConfigPayload(**data)
+                def read() -> RuntimeConfigPayload:
+                    data = json.loads(RUNTIME_PATH.read_text(encoding="utf-8"))
+                    RuntimeConfig.validate(data)
+                    return RuntimeConfigPayload(**data)
+                return await asyncio.to_thread(read)
             except (OSError, ValueError, RuntimeConfigError) as error:
                 raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -138,7 +143,7 @@ class ConfigRouter:
         async def putRuntime(cfg: RuntimeConfigPayload) -> RuntimeConfigPayload:
             async with self._write_lock:
                 # Only publish after the entire candidate is validated and saved.
-                previous = self._readJson(RUNTIME_PATH, {})
+                previous = await asyncio.to_thread(self._readJson, RUNTIME_PATH, {})
                 retired = {"context_compaction_threshold", "keep_recent_turns", "compaction_target_ratio", "max_tool_result_context_tokens", "max_tool_result_chars", "max_tool_calls_per_turn"}
                 data = {key: value for key, value in previous.items() if key not in retired}
                 data.update(cfg.model_dump(exclude_unset=True))
@@ -147,7 +152,7 @@ class ConfigRouter:
                 try:
                     candidate = object.__new__(RuntimeConfig)
                     candidate._apply(data)
-                    self._writeJson(RUNTIME_PATH, data)
+                    await asyncio.to_thread(self._writeJson, RUNTIME_PATH, data)
                     if self._runtime_config is not None:
                         self._runtime_config.__dict__.update(candidate.__dict__)
                 except (OSError, RuntimeConfigError) as error:
@@ -157,21 +162,26 @@ class ConfigRouter:
         @router.get("/shells", response_model=list[ShellOption])
         async def getShells() -> list[ShellOption]:
             """Shells discoverable on this host (for the settings UI selector)."""
-            return [ShellOption(name=s.name, path=s.path, family=s.family,
-                                version=s.version, is_default=s.path == defaultShell().path) for s in discoverShells()]
+            def discover() -> list[ShellOption]:
+                default = defaultShell().path
+                return [ShellOption(name=s.name, path=s.path, family=s.family,
+                                    version=s.version, is_default=s.path == default) for s in discoverShells()]
+            return await asyncio.to_thread(discover)
 
         @router.get("/personalize", response_model=PersonalizeConfig)
         async def getPersonalize() -> PersonalizeConfig:
-            return PersonalizeConfig(soul=self._readText(SOUL_PATH))
+            return PersonalizeConfig(soul=await asyncio.to_thread(self._readText, SOUL_PATH))
 
         @router.put("/personalize", response_model=PersonalizeConfig)
         async def putPersonalize(cfg: PersonalizeConfig) -> PersonalizeConfig:
-            atomicWriteText(SOUL_PATH, cfg.soul)
-            if self._context_builder is not None:
-                try:
-                    self._context_builder.reload()
-                except Exception:
-                    pass
+            def write() -> None:
+                atomicWriteText(SOUL_PATH, cfg.soul)
+                if self._context_builder is not None:
+                    try:
+                        self._context_builder.reload()
+                    except Exception:
+                        pass
+            await asyncio.to_thread(write)
             return cfg
 
         @router.get("/ui")
@@ -179,7 +189,7 @@ class ConfigRouter:
             """Return the validated theme/accent config for one UI entry."""
             try:
                 from dataclasses import asdict
-                return asdict(loadUiConfig(entry))
+                return asdict(await asyncio.to_thread(loadUiConfig, entry))
             except UiConfigError as e:
                 raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -191,12 +201,14 @@ class ConfigRouter:
                 raise HTTPException(status_code=400, detail=LocalizedText('errors.preferenceRequired', "At least one UI preference is required"))
             try:
                 from dataclasses import asdict
-                result = saveUiPreferences(
-                    cfg.entry,
-                    default_theme=cfg.default_theme,
-                    default_accent=cfg.default_accent,
-                    default_locale=cfg.default_locale,
-                    expected_revision=cfg.expected_revision,
+                result = await asyncio.to_thread(
+                    lambda: saveUiPreferences(
+                        cfg.entry,
+                        default_theme=cfg.default_theme,
+                        default_accent=cfg.default_accent,
+                        default_locale=cfg.default_locale,
+                        expected_revision=cfg.expected_revision,
+                    )
                 )
                 if cfg.default_locale is not None and cfg.entry == "webgui":
                     # The web page reloads itself; only the Qt shell needs a

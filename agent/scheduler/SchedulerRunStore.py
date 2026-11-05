@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agent.persistence import jsonFileLock
+
 
 RUNS_DIR = Path("data/task_runs")
 
@@ -29,8 +31,9 @@ class SchedulerRunStore:
         """Append a run record (best-effort; a history miss never breaks a task)."""
         path = self._path(task_id)
         try:
-            with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            with jsonFileLock(path):
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError:
             pass
 
@@ -40,7 +43,12 @@ class SchedulerRunStore:
         if not path.exists():
             return []
         records: list[dict[str, Any]] = []
-        for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            with jsonFileLock(path, exclusive=False):
+                text = path.read_text(encoding="utf-8")
+        except OSError:
+            return []
+        for line in text.splitlines():
             if line.strip():
                 try:
                     records.append(json.loads(line))

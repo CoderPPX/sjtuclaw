@@ -100,7 +100,7 @@ class LoginValidationTests(unittest.TestCase):
         capture = self._capture()
         cookies = dict(capture._accumulated["jwxt"])
         config = SimpleNamespace(jwxt=SimpleNamespace(cookies=dict(cookies)))
-        with patch("app.webgui.SJTUAuthCapture.loadSjtuConfig", return_value=config), patch("app.webgui.SJTUAuthCapture.saveSjtuConfig") as save:
+        with patch("app.webgui.SJTUAuthCapture.loadSjtuConfig", return_value=config), patch("app.webgui.SJTUAuthCapture.updateSjtuConfig") as save:
             capture._validationFinished("jwxt", 1, cookies, True)
         save.assert_not_called()
         capture.onChecked.assert_called_once_with("jwxt", True)

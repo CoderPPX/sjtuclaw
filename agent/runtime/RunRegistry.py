@@ -24,6 +24,13 @@ class WorkspaceBusyError(RunRegistryError):
     pass
 
 
+class RunCapacityError(RunRegistryError):
+    pass
+
+
+_TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled", "limited"})
+
+
 @dataclass
 class ActiveRun:
     run_id: str
@@ -40,7 +47,10 @@ class ActiveRun:
     policy: Any = None
 
     def cancel(self) -> None:
-        self.status = "cancelling"
+        # A cancel that arrives after the runner published its outcome must not
+        # rewrite the terminal status (the scheduler records handle.status).
+        if self.status not in _TERMINAL_RUN_STATUSES:
+            self.status = "cancelling"
         self.abort_event.set()
         self.cancellation_token.cancel()
         if self.on_cancel is not None and self.loop is not None:
@@ -179,7 +189,7 @@ class RunRegistry:
         wait: bool = False,
     ) -> AsyncIterator[RunLease]:
         if self._capacity.locked() and not wait:
-            raise RunRegistryError("Maximum concurrent Agent runs reached")
+            raise RunCapacityError("Maximum concurrent Agent runs reached")
         await self._capacity.acquire()
         try:
             owner_lock = await self._lockFor(self._owner_locks, owner.lockKey)

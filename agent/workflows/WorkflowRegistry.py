@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 from agent.workflows.Workflow import WorkflowPolicyError, WorkflowSpec
 
 
@@ -12,6 +14,9 @@ class WorkflowRegistry:
 
     def __init__(self) -> None:
         self._workflows: dict[str, WorkflowSpec] = {}
+        # Registries are rebuilt from a worker thread (credential hot-reload)
+        # while the event loop reads them.
+        self._lock = threading.RLock()
 
     def register(self, spec: WorkflowSpec) -> None:
         if not spec.workflow_id.strip():
@@ -31,24 +36,28 @@ class WorkflowRegistry:
                 f"Read-only workflow {spec.workflow_id} declares unsafe capabilities: "
                 f"{sorted(spec.unsafeCapabilities())}"
             )
-        if spec.workflow_id in self._workflows:
-            raise ValueError(f"Workflow already registered: {spec.workflow_id}")
-        self._workflows[spec.workflow_id] = spec
+        with self._lock:
+            if spec.workflow_id in self._workflows:
+                raise ValueError(f"Workflow already registered: {spec.workflow_id}")
+            self._workflows[spec.workflow_id] = spec
 
     def replace(self, spec: WorkflowSpec) -> None:
         """Validate before publishing a newly configured implementation."""
         candidate = WorkflowRegistry()
         candidate.register(spec)
-        self._workflows[spec.workflow_id] = spec
+        with self._lock:
+            self._workflows[spec.workflow_id] = spec
 
     def snapshot(self) -> WorkflowRegistry:
         """Keep an executing conversation bound to its initial workflow clients."""
         result = WorkflowRegistry()
-        result._workflows = self._workflows.copy()
+        with self._lock:
+            result._workflows = self._workflows.copy()
         return result
 
     def get(self, workflow_id: str) -> WorkflowSpec | None:
-        return self._workflows.get(workflow_id)
+        with self._lock:
+            return self._workflows.get(workflow_id)
 
     def validateForExecution(self, workflow_id: str, *, read_only_only: bool = False) -> WorkflowSpec:
         spec = self.get(workflow_id)
@@ -61,4 +70,5 @@ class WorkflowRegistry:
         return spec
 
     def listAll(self) -> list[WorkflowSpec]:
-        return list(self._workflows.values())
+        with self._lock:
+            return list(self._workflows.values())

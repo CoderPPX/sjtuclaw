@@ -18,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -263,7 +264,7 @@ class AuthCaptureLogicTests(unittest.TestCase):
             capture_module, "CAPTURE_RECIPES", {"jwxt": fake_recipe},
         ), mock.patch(
             "app.webgui.SJTUAuthCapture.loadSjtuConfig", return_value=fake_config
-        ), mock.patch("app.webgui.SJTUAuthCapture.saveSjtuConfig") as save_mock:
+        ), mock.patch("app.webgui.SJTUAuthCapture.updateSjtuConfig") as save_mock:
             capture._saveSession("jwxt", {"keepalive": "x", "JSESSIONID": "s"})
             save_mock.assert_not_called()
 
@@ -271,7 +272,11 @@ class AuthCaptureLogicTests(unittest.TestCase):
             saved_sites: list[str] = []
             capture.onSaved = saved_sites.append
             capture._saveSession("jwxt", {"keepalive": "x", "JSESSIONID": "s"})
-            save_mock.assert_called_once_with(fake_config)
+            save_mock.assert_called_once()
+            latest = SimpleNamespace(jwxt=SimpleNamespace(cookies={}), icourse=SimpleNamespace(cookies={"kept":"synthetic"}))
+            save_mock.call_args.args[0](latest)
+            self.assertEqual(latest.jwxt.cookies, {"keepalive":"x", "JSESSIONID":"s"})
+            self.assertEqual(latest.icourse.cookies, {"kept":"synthetic"})
             self.assertEqual(saved_sites, ["jwxt"])
 
     def test_save_session_failure_does_not_fire_on_saved(self) -> None:
@@ -283,7 +288,7 @@ class AuthCaptureLogicTests(unittest.TestCase):
         import app.webgui.SJTUAuthCapture as capture_module
         with mock.patch.object(
             capture_module, "CAPTURE_RECIPES", {"jwxt": fake_recipe},
-        ), mock.patch("app.webgui.SJTUAuthCapture.saveSjtuConfig") as save_mock:
+        ), mock.patch("app.webgui.SJTUAuthCapture.updateSjtuConfig") as save_mock:
             capture._saveSession("jwxt", {"keepalive": "x", "JSESSIONID": "s"})
             save_mock.assert_not_called()
             self.assertEqual(saved_sites, [])
@@ -301,7 +306,7 @@ class AuthCaptureLogicTests(unittest.TestCase):
             capture_module, "CAPTURE_RECIPES", {"jwxt": fake_recipe},
         ), mock.patch(
             "app.webgui.SJTUAuthCapture.loadSjtuConfig", return_value=fake_config
-        ), mock.patch("app.webgui.SJTUAuthCapture.saveSjtuConfig") as save_mock:
+        ), mock.patch("app.webgui.SJTUAuthCapture.updateSjtuConfig") as save_mock:
             for notify in (True, False):
                 ok = capture._saveSession(
                     "jwxt", {"keepalive": "x", "JSESSIONID": "s"}, notify=notify)

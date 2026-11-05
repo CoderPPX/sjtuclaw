@@ -594,8 +594,7 @@ function ProvidersTab({ flash, notice }) {
     } catch(e) {
       console.error(e);
       flash(errorMessage(e, tr("settings.saveFailed")));
-    }
-    setSaving(false);
+    } finally { setSaving(false); }
   };
 
   const updateProvider = (providerId, field, value) => setDraft(current => ({
@@ -1398,7 +1397,7 @@ function RenameDialog({ item, mode, onRename, onClose }) {
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="rename-dialog-title">
         <div className="dialog-title" id="rename-dialog-title">{tr("common.rename")} {mode === "chat" ? tr("mode.chat") : tr("mode.session")}</div>
         <input ref={ref} value={name} onChange={e => setName(e.target.value)}
-               onKeyDown={e => { if (e.key==="Enter" && name.trim()) { onRename(ownerId, name.trim()); onClose(); } }} />
+               onKeyDown={e => { if (e.key==="Enter" && name.trim() && name.trim() !== item?.title) { onRename(ownerId, name.trim()); onClose(); } }} />
         <div className="dialog-row">
           <button className="dialog-cancel ui-button" onClick={onClose}>{tr("common.cancel")}</button>
           <button className="dialog-confirm ui-button" onClick={() => { onRename(ownerId, name.trim()); onClose(); }}
@@ -1440,7 +1439,8 @@ function NewChatDialog({ onCreate, onClose }) {
   const [error, setError] = useState("");
   const pendingRef = useRef(false);
   const ref = useRef(null);
-  useDialogLifecycle(onClose, ref);
+  const close = () => { if (!pendingRef.current) onClose(); };
+  useDialogLifecycle(close, ref);
   useEffect(() => { ref.current?.select(); }, []);
   const create = async () => {
     if (!name.trim() || pendingRef.current) return;
@@ -1451,14 +1451,14 @@ function NewChatDialog({ onCreate, onClose }) {
     finally { pendingRef.current = false; setCreating(false); }
   };
   return (
-    <div className="overlay" onClick={e => { if (e.target===e.currentTarget) onClose(); }}>
+    <div className="overlay" onClick={e => { if (e.target===e.currentTarget) close(); }}>
       <div className="dialog chat-dialog" role="dialog" aria-modal="true" aria-labelledby="new-chat-dialog-title">
         <div className="dialog-title" id="new-chat-dialog-title">{tr("conversation.startChat")}</div>
         <input ref={ref} value={name} onChange={e => setName(e.target.value)}
           onKeyDown={e => { if (e.key==="Enter") create(); }} />
         {error && <div className="ws-validation" role="alert">{error}</div>}
         <div className="dialog-row">
-          <button className="dialog-cancel ui-button" onClick={onClose}>{tr("common.cancel")}</button>
+          <button className="dialog-cancel ui-button" onClick={close}>{tr("common.cancel")}</button>
           <button className="dialog-confirm ui-button" onClick={create} disabled={!name.trim() || creating}>
             {creating ? tr("common.creating") : tr("conversation.createChat")}
           </button>
@@ -1484,7 +1484,8 @@ function WorkspaceDialog({ onClose, createSession }) {
   const completionRef = useRef({seq:0, controller:null});
   const mountedRef = useRef(true);
   const creatingRef = useRef(false);
-  useDialogLifecycle(onClose, inputRef);
+  const close = () => { if (!creatingRef.current) onClose(); };
+  useDialogLifecycle(close, inputRef);
   useEffect(() => () => {
     mountedRef.current = false;
     validationRef.current.controller?.abort();
@@ -1567,7 +1568,7 @@ function WorkspaceDialog({ onClose, createSession }) {
   };
 
   return (
-    <div className="overlay" onClick={e=>{if(e.target===e.currentTarget) onClose();}}>
+    <div className="overlay" onClick={e=>{if(e.target===e.currentTarget) close();}}>
       <div className="dialog ws-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-dialog-title">
         <div className="dialog-title" id="workspace-dialog-title">{tr("workspace.select")}</div>
         <div className="settings-field" style={{position:"relative"}}>
@@ -1611,7 +1612,7 @@ function WorkspaceDialog({ onClose, createSession }) {
         </div>
         {err && <div className="ws-validation"><span className="ws-err">{err}</span></div>}
         <div className="dialog-row">
-          <button className="dialog-cancel ui-button" onClick={onClose}>{tr("common.cancel")}</button>
+          <button className="dialog-cancel ui-button" onClick={close}>{tr("common.cancel")}</button>
           <button className="dialog-confirm ui-button" onClick={create} disabled={creating || checking || !(val && val.valid && val.input === path)}>{creating?tr("common.creating"):tr("conversation.createSession")}</button>
         </div>
       </div>
@@ -1935,9 +1936,10 @@ function App() {
   const creatingChatPromiseRef = useRef(null);
   const menuRef = useRef(null);
   const dropCounter = useRef(0);
-  const taskStatusRef = useRef({});
+  const taskStatusRef = useRef({}); // owner key -> { task_id: status }
   const taskRequestsRef = useRef(0);
-  const taskRefreshPendingRef = useRef(false);
+  const taskRefreshPendingRef = useRef(new Set()); // owner keys awaiting a refresh
+  const sessionBusyRef = useRef(false);
   const uiRevisionRef = useRef(Number(UI_CONFIG && UI_CONFIG.revision) || 0);
   const uiSaveChainRef = useRef(Promise.resolve());
   const sendInFlightRef = useRef(new Set());
@@ -2083,15 +2085,23 @@ function App() {
   // display short (each toast always shows for its full 4.5s).
   const toastTimerRef = useRef(null);
   const noticeTimerRef = useRef(null);
+  const noticeQueueRef = useRef([]);
   const flash = useCallback((msg) => {
     setToast(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => { setToast(""); toastTimerRef.current = null; }, 4500);
   }, []);
   const showNotice = useCallback((msg) => {
+    if (!msg) return;
+    // One toast slot, but several tasks can finish in the same poll pass.
+    if (noticeTimerRef.current) { noticeQueueRef.current.push(msg); return; }
+    const showNext = () => {
+      const queued = noticeQueueRef.current.shift();
+      if (queued) { setNotice(queued); noticeTimerRef.current = setTimeout(showNext, 3000); }
+      else { setNotice(""); noticeTimerRef.current = null; }
+    };
     setNotice(msg);
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = setTimeout(() => { setNotice(""); noticeTimerRef.current = null; }, 4500);
+    noticeTimerRef.current = setTimeout(showNext, 4500);
   }, []);
 
   // Expire a pending approval: the card goes, the run goes back to streaming,
@@ -2262,10 +2272,13 @@ function App() {
   }, [api, currentId, mode, modelCatalog]);
 
   // ── Scheduled tasks (scheduler via Gateway /tasks) ──────────────────────
-  const openTasks = useCallback(async () => {
+  // Refresh the task list. `open=false` refreshes in place without pulling a
+  // drawer the user closed back over the conversation.
+  const openTasks = useCallback(async (open = true) => {
     const key = ownerKey(mode, currentId), seq = ++taskRequestsRef.current;
+    if (!key) { if (open) setShowTasks(true); setTasks([]); return; }
     if (key !== currentKeyRef.current) return;
-    setShowTasks(true);
+    if (open) setShowTasks(true);
     const qs = taskFilterQuery(mode, currentId);
     const current = () => key === currentKeyRef.current && seq === taskRequestsRef.current;
     try {const d=await api("/tasks"+qs); if (current()) setTasks(Array.isArray(d) ? d : []);}
@@ -2295,17 +2308,19 @@ function App() {
     }
     creatingTaskRef.current = true;
     setCreatingTask(true);
+    let created = false;
     try {
       const r = await fetch(API+"/tasks", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
       if (!r.ok) throw await responseError(r);
       setTaskDraft(defaultTaskDraft());
-      await openTasks();
+      created = true;
     } catch (e) { flash(errorMessage(e,tr("tasks.createFailed"))); }
     finally { creatingTaskRef.current = false; setCreatingTask(false); }
+    if (created) await openTasks(false);
   }, [currentId, taskDraft, flash, mode, openTasks]);
 
   const cancelTask = useCallback(async (tid) => {
-    try { await api("/tasks/"+tid, {method:"DELETE"}); await openTasks(); }
+    try { await api("/tasks/"+tid, {method:"DELETE"}); await openTasks(false); }
     catch (e) { flash(errorMessage(e, tr("tasks.cancelFailed"))); }
   }, [flash, openTasks]);
 
@@ -2491,10 +2506,12 @@ function App() {
   }, [api, dispatchOwnerMsg, mode, runsByOwnerRef]);
 
   useEffect(() => {
-    if (!currentId) {
-      taskStatusRef.current = {};
-      return;
-    }
+    sessionBusyRef.current = loading || streaming || pendingApproval;
+  }, [loading, streaming, pendingApproval]);
+
+  useEffect(() => {
+    if (!currentId) return;
+    const ownerTaskKey = ownerKey(mode, currentId);
     let cancelled = false;
     const pollTasks = async () => {
       try {
@@ -2503,7 +2520,10 @@ function App() {
         const list = Array.isArray(d) ? d : [];
         if (showTasks) setTasks(list);
 
-        const prev = taskStatusRef.current || {};
+        // Snapshots are per owner; returning to a conversation must still
+        // report what finished while it was off screen.
+        const snapshots = taskStatusRef.current;
+        const prev = snapshots[ownerTaskKey] || {};
         const next = {};
         let shouldRefreshMessages = false;
         for (const task of list) {
@@ -2519,20 +2539,23 @@ function App() {
           } else if (status === "completed") {
             showNotice(tr("tasks.completed",{name:task.name}));
             shouldRefreshMessages = true;
-          } else if (status === "failed" || status === "limited" || status === "cancelled") {
-            (status === "cancelled" ? showNotice : flash)(tr(`tasks.${status}`,{name:task.name}));
+          } else if (status === "failed" || status === "limited" || status === "canceled" || status === "cancelled") {
+            const cancelledTask = status === "canceled" || status === "cancelled";
+            (cancelledTask ? showNotice : flash)(tr(cancelledTask ? "tasks.cancelled" : `tasks.${status}`,{name:task.name}));
             shouldRefreshMessages = true;
           }
         }
-        taskStatusRef.current = next;
+        snapshots[ownerTaskKey] = next;
+        const owners = Object.keys(snapshots);
+        for (const stale of owners.slice(0, Math.max(0, owners.length - 20))) delete snapshots[stale];
 
         if (shouldRefreshMessages) {
-          if (!loading && !streaming && !pendingApproval) {
+          if (!sessionBusyRef.current) {
             await refreshMessages(currentId, mode);
             if (mode === "chat") await loadChats();
             else await loadSessions();
           } else {
-            taskRefreshPendingRef.current = true;
+            taskRefreshPendingRef.current.add(ownerTaskKey);
           }
         }
       } catch (e) {
@@ -2553,13 +2576,15 @@ function App() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [
-    api, currentId, mode, showTasks, loading, streaming, pendingApproval,
+    api, currentId, mode, showTasks,
     refreshMessages, loadChats, loadSessions, showNotice, flash,
   ]);
 
   useEffect(() => {
-    if (!taskRefreshPendingRef.current || loading || streaming || pendingApproval || !currentId) return;
-    taskRefreshPendingRef.current = false;
+    if (!currentId || loading || streaming || pendingApproval) return;
+    const key = ownerKey(mode, currentId);
+    if (!taskRefreshPendingRef.current.has(key)) return;
+    taskRefreshPendingRef.current.delete(key);
     refreshMessages(currentId, mode);
     if (mode === "chat") loadChats();
     else loadSessions();
@@ -3304,7 +3329,7 @@ function App() {
             <span aria-hidden="true"><Icon name="plus"/></span>
             <span>{mode === "chat" ? tr("nav.newChat") : tr("nav.newSession")}</span>
           </button>
-          <button className="side-btn tasks" onClick={openTasks} title={tr("nav.tasks")}>
+          <button className="side-btn tasks" onClick={() => openTasks()} title={tr("nav.tasks")}>
             <span aria-hidden="true"><Icon name="tasks"/></span>
             <span>{tr("nav.tasks")}</span>
           </button>
@@ -3562,7 +3587,7 @@ function App() {
             aria-labelledby="tasks-dialog-title" onClick={e=>e.stopPropagation()}>
             <div className="hist-head">
               <span id="tasks-dialog-title">{tr("tasks.dialogTitle")}</span>
-              <button className="hist-refresh ui-icon-button" onClick={openTasks} title={tr("common.refresh")} aria-label={tr("tasks.refresh")}><Icon name="refresh" size={18}/></button>
+              <button className="hist-refresh ui-icon-button" onClick={() => openTasks()} title={tr("common.refresh")} aria-label={tr("tasks.refresh")}><Icon name="refresh" size={18}/></button>
               <button className="hist-close ui-icon-button" onClick={()=>setShowTasks(false)} aria-label={tr("tasks.close")}><Icon name="close" size={18}/></button>
             </div>
             <div className="hist-list">

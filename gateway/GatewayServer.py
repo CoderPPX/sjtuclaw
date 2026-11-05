@@ -316,7 +316,7 @@ def createGatewayApp(
     # Attachment routes
     if attachment_store and attachment_index:
         app.include_router(
-            createAttachmentRouter(attachment_store, attachment_index, conversation_repository)
+            createAttachmentRouter(attachment_store, attachment_index, conversation_repository, runner=pydantic_runner)
         )
 
     # Download routes (serve files registered by the create_download tool)

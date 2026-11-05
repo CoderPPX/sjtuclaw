@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from agent.integrations.sjtu.SjtuConfig import SjtuConfig, loadSjtuConfig, saveSjtuConfig
+from agent.integrations.sjtu.SjtuConfig import SjtuConfig, loadSjtuConfig, updateSjtuConfig
 from agent.integrations.sjtu.CaptureRecipes import recipeForSite
 from agent.integrations.sjtu.JCourseClient import JCourseClient, JCourseError
 from agent.integrations.sjtu.IcourseClient import IcourseClient
@@ -139,8 +139,9 @@ class AuthRouter:
                 raise HTTPException(status_code=400, detail=error.message) from error
             finally:
                 client.close()
-            config.jcourse.api_key = key
-            saveSjtuConfig(config)
+            def applyKey(latest: SjtuConfig) -> None:
+                latest.jcourse.api_key = key
+            await asyncio.to_thread(updateSjtuConfig, applyKey)
             if self._sjtu_reloader is not None:
                 # Hot-reload the runtime clients so the tools appear without a
                 # process restart (Settings->认证 save must take effect now).

@@ -51,6 +51,55 @@ class AttachmentInlinePreviewTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.headers["content-disposition"].startswith("attachment;"))
 
+    def test_delete_is_refused_while_the_owner_has_an_active_run(self) -> None:
+        from unittest.mock import patch
+        import gateway.AttachmentRouter as router_module
+        class BusyRunner:
+            def isBusy(self, owner_type, owner_id):
+                return owner_type == "session" and owner_id == "session-1"
+        app = FastAPI()
+        app.include_router(createAttachmentRouter(self.store, self.index, self.repo, runner=BusyRunner()))
+        client = TestClient(app)
+        response = client.delete(f"/attachments/{self.attachment.attachment_id}", params={"session_id": "session-1"})
+        self.assertEqual(response.status_code, 409)
+        self.assertIsNotNone(self.index.get("session-1", self.attachment.attachment_id))
+
+    def test_upload_over_the_cap_is_rejected_before_storage(self) -> None:
+        from unittest.mock import patch
+        import gateway.AttachmentRouter as router_module
+        with patch.object(router_module, "MAX_UPLOAD_BYTES", 8):
+            response = self.client.post(
+                "/attachments",
+                params={"session_id": "session-1"},
+                files={"file": ("big.bin", b"0123456789", "application/octet-stream")},
+            )
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(len(self.index.list("session-1")), 1)  # only the setUp attachment
+
+    def test_capped_stream_read_enforces_the_cap_across_chunks(self) -> None:
+        import asyncio
+        from unittest.mock import patch
+        import gateway.AttachmentRouter as router_module
+        class ChunkedUpload:
+            """read(size) like UploadFile, for a body whose header lied."""
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+                self._pos = 0
+            async def read(self, size: int) -> bytes:
+                chunk = self._data[self._pos:self._pos + size]
+                self._pos += len(chunk)
+                return chunk
+        body = b"0123456789"
+        with patch.object(router_module, "MAX_UPLOAD_BYTES", 8), \
+                patch.object(router_module, "UPLOAD_CHUNK_BYTES", 4):
+            with self.assertRaises(router_module.HTTPException) as caught:
+                asyncio.run(router_module._readCappedUpload(ChunkedUpload(body)))
+        self.assertEqual(caught.exception.status_code, 413)
+        # A body within the cap is returned whole across chunks, not truncated.
+        with patch.object(router_module, "MAX_UPLOAD_BYTES", 100), \
+                patch.object(router_module, "UPLOAD_CHUNK_BYTES", 4):
+            self.assertEqual(asyncio.run(router_module._readCappedUpload(ChunkedUpload(body))), body)
+
     def test_inline_response_can_render_in_browser(self) -> None:
         response = self.client.get(
             f"/attachments/{self.attachment.attachment_id}",

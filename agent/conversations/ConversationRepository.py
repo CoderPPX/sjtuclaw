@@ -4,6 +4,7 @@ import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterable, Iterator
@@ -657,6 +658,11 @@ class ConversationRepository:
                 except ConversationConflictError:
                     skipped += 1
                 except ConversationRepositoryError:
+                    skipped += 1
+                except (OSError, ValueError, KeyError, TypeError):
+                    # A damaged legacy file must not block healthy SQLite data
+                    # or the rest of the import. Keep the source untouched.
+                    logging.getLogger(__name__).warning("Skipping invalid legacy conversation: %s", path)
                     skipped += 1
         return imported, skipped
 

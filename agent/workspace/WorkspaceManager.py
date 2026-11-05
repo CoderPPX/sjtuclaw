@@ -1,4 +1,5 @@
 from pathlib import Path
+import threading
 
 from agent.workspace.Workspace import Workspace
 from agent.workspace.PathResolver import PathResolver
@@ -21,6 +22,9 @@ class WorkspaceManager:
 
     def __init__(self) -> None:
         self._workspaces: dict[str, Workspace] = {}
+        # Sessions are bound from the event loop (ensureBound at run start) and
+        # from a worker thread (POST /sessions/{id}/workspace).
+        self._lock = threading.RLock()
 
     def bindWorkspace(self, session_id: str, root_path: str) -> Workspace:
         """Bind a workspace for a session. The path must be an existing directory.
@@ -28,13 +32,14 @@ class WorkspaceManager:
         Called once at session creation. Re-binding an already-bound session
         is refused — workspaces are immutable.
         """
-        if session_id in self._workspaces:
-            raise WorkspaceManagerError(f"Session {session_id[:8]} already has a workspace")
         root = Path(root_path).expanduser()
         if not root.is_dir():
             raise WorkspaceManagerError(f"Workspace does not exist or is not a directory: {root_path}")
         ws = Workspace(root_path=root)
-        self._workspaces[session_id] = ws
+        with self._lock:
+            if session_id in self._workspaces:
+                raise WorkspaceManagerError(f"Session {session_id[:8]} already has a workspace")
+            self._workspaces[session_id] = ws
         return ws
 
     def ensureBound(self, session_id: str, root_path: str) -> Workspace | None:
@@ -45,7 +50,8 @@ class WorkspaceManager:
         the Session). An existing binding is never replaced — immutability is
         preserved even if a different path is supplied.
         """
-        existing = self._workspaces.get(session_id)
+        with self._lock:
+            existing = self._workspaces.get(session_id)
         if existing is not None:
             return existing
         try:
@@ -55,15 +61,18 @@ class WorkspaceManager:
 
     def getWorkspace(self, session_id: str) -> Workspace | None:
         """Get the workspace bound to a session, or None."""
-        return self._workspaces.get(session_id)
+        with self._lock:
+            return self._workspaces.get(session_id)
 
     def getResolver(self, session_id: str) -> PathResolver | None:
         """Get a PathResolver for a session's workspace."""
-        ws = self._workspaces.get(session_id)
+        with self._lock:
+            ws = self._workspaces.get(session_id)
         if ws is None:
             return None
         return PathResolver(ws.rootPath)
 
     def deleteWorkspace(self, session_id: str) -> None:
         """Drop the in-memory binding for a session (files on disk are untouched)."""
-        self._workspaces.pop(session_id, None)
+        with self._lock:
+            self._workspaces.pop(session_id, None)

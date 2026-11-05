@@ -15,6 +15,7 @@ from PyQt6.QtNetwork import QNetworkCookie
 from app.webgui.SJTUAuthCapture import _cookieName, _cookieValue
 from agent.approval.PermissionPolicy import PermissionPolicy
 from agent.approval.PermissionsConfig import PermissionsConfig, Rule
+from agent.approval.Safety import SAFETY_READ_ONLY
 from agent.integrations.shuiyuan.ShuiyuanClient import ShuiyuanClient, ShuiyuanApiError
 from agent.integrations.shuiyuan.ShuiyuanConfig import ShuiyuanConfig
 from agent.scheduler.SchedulerManager import SchedulerManager
@@ -66,6 +67,12 @@ class GuiBackendContractTest(unittest.TestCase):
         # Existing manually configured globs retain their meaning.
         glob = PermissionPolicy(PermissionsConfig(allow=[Rule(tool="run_command", pattern="git *")]))
         self.assertEqual(glob.decide("run_command", {"command":"git status"}, "shell").action, "allow")
+
+    def test_deny_rule_outranks_a_read_only_declaration(self) -> None:
+        policy = PermissionPolicy(PermissionsConfig(deny=[Rule(tool="read_shuiyuan", pattern="")]))
+        self.assertEqual(policy.decide("read_shuiyuan", {}, SAFETY_READ_ONLY).action, "deny")
+        allowed = PermissionPolicy()
+        self.assertEqual(allowed.decide("read_shuiyuan", {}, SAFETY_READ_ONLY).action, "allow")
 
     def test_named_weekdays_match_calendar_and_legacy_numbers_stay_unchanged(self) -> None:
         monday = datetime(2026, 10, 19, 8, tzinfo=timezone.utc)

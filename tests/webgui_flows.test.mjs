@@ -815,27 +815,56 @@ test('pending settings saves and task creation preserve one user operation',{tim
  }finally{await browser.close();}
 });
 
-test('scheduled limit outcomes retain their status and localized notice',{timeout:30000},async()=>{
+test('scheduled terminal outcomes retain their status and localized notice',{timeout:60000},async()=>{
  browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ const cases=[['limited','tasks.limited','alert'],['canceled','tasks.cancelled','status']];
  try {
   for(const locale of ['en','zh_CN','zh_TW']) {
-   const f=await fixture({locale});
-   try {
-    let status='waiting';
-    await f.context.route('**/tasks*',route=>route.fulfill({contentType:'application/json',body:JSON.stringify([
-      {task_id:'limited-task',name:'Synthetic',prompt:'synthetic',status,cron_expression:'0 9 * * mon',one_shot:false}
-    ])}));
-    await f.page.clock.install();
-    await f.page.locator('.side-btn.tasks').click();
-    await f.page.locator('.hist-status').filter({hasText:locales[locale]['tasks.status.waiting']}).waitFor();
-    await f.page.waitForTimeout(50);status='limited';
-    await f.page.clock.runFor(4100);
-    await f.page.locator('.hist-status').filter({hasText:locales[locale]['tasks.status.limited']}).waitFor();
-    await f.page.getByRole('alert').filter({hasText:locales[locale]['tasks.limited'].replace('{name}','Synthetic')}).waitFor();
-    assert.deepEqual(f.errors,[]);
-   }finally{await f.context.close();}
+   for(const [status,noticeKey,role] of cases) {
+    const f=await fixture({locale});
+    try {
+     let current='waiting';
+     await f.context.route('**/tasks*',route=>route.fulfill({contentType:'application/json',body:JSON.stringify([
+       {task_id:status+'-task',name:'Synthetic',prompt:'synthetic',status:current,cron_expression:'0 9 * * mon',one_shot:false}
+     ])}));
+     await f.page.clock.install();
+     await f.page.locator('.side-btn.tasks').click();
+     await f.page.locator('.hist-status').filter({hasText:locales[locale]['tasks.status.waiting']}).waitFor();
+     await f.page.waitForTimeout(50);current=status;
+     await f.page.clock.runFor(4100);
+     await f.page.locator('.hist-status').filter({hasText:locales[locale]['tasks.status.'+status]}).waitFor();
+     await f.page.locator('.toast-ok, .toast').filter({hasText:locales[locale][noticeKey].replace('{name}','Synthetic')}).waitFor();
+     assert.deepEqual(f.errors,[]);
+    }finally{await f.context.close();}
+   }
   }
  }finally{await browser.close();}
+});
+
+test('a task that finishes while another chat is open still reports when that chat returns',{timeout:45000},async()=>{
+ browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+ const f=await fixture();
+ try {
+  const statuses={'chat-a':'waiting','chat-b':'waiting'};
+  await f.context.route('**/tasks*',route=>{
+    const chat=new URL(route.request().url()).searchParams.get('chat_id');
+    const body=chat?[{task_id:'task-'+chat,name:'Off screen '+chat,prompt:'p',status:statuses[chat],cron_expression:'0 9 * * mon',one_shot:false}]:[];
+    return route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
+  });
+  await f.page.clock.install();
+  await f.page.locator('.side-btn.tasks').click();
+  await f.page.locator('.hist-status').filter({hasText:locales.en['tasks.status.waiting']}).first().waitFor();
+  await f.page.locator('.hist-close').click();
+  await f.page.locator('.session-title').filter({hasText:'chat-b'}).click();
+  await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-b');
+  statuses['chat-a']='completed';
+  await f.page.clock.runFor(4200);
+  assert.equal(await f.page.locator('.toast-ok').count(),0);
+  await f.page.locator('.session-title').filter({hasText:'chat-a'}).click();
+  await f.page.waitForFunction(()=>document.querySelector('.session.active .session-title')?.textContent==='chat-a');
+  await f.page.locator('.toast-ok').filter({hasText:locales.en['tasks.completed'].replace('{name}','Off screen chat-a')}).waitFor({timeout:8000});
+  assert.deepEqual(f.errors,[]);
+ }finally{await f.context.close();await browser.close();}
 });
 
 test('unknown errors show the same plain text live and after reload',{timeout:30000},async()=>{

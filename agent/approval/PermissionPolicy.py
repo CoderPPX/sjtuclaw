@@ -57,15 +57,16 @@ class PermissionPolicy:
         mode: str | None = None,
         require_confirm: bool = False,
     ) -> PermissionDecision:
+        # An explicit deny is the user's strongest statement; it also covers
+        # tools that declare themselves read-only.
+        denied = self._match(tool_name, arguments, self._config.deny + self._session_deny)
+        if denied:
+            return PermissionDecision("deny", f"denied by rule: {denied.tool} {denied.pattern}")
         if safety == SAFETY_READ_ONLY:
             return PermissionDecision("allow", "read-only tool")
         current_mode = mode or self._config.mode
         if current_mode not in VALID_MODES:
             current_mode = MODE_ASK
-
-        denied = self._match(tool_name, arguments, self._config.deny + self._session_deny)
-        if denied:
-            return PermissionDecision("deny", f"denied by rule: {denied.tool} {denied.pattern}")
         if current_mode == MODE_PLAN:
             return PermissionDecision("deny", "plan mode: execution disabled")
         if current_mode == MODE_FULL and not (

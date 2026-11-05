@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from agent.UserMessages import LocalizedText, redactError
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -49,7 +50,7 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
         session_id: str | None = Query(None, description="Filter by session"),
         chat_id: str | None = Query(None, description="Filter by chat"),
     ) -> list[dict[str, Any]]:
-        tasks = scheduler_manager.listTasks()
+        tasks = await asyncio.to_thread(scheduler_manager.listTasks)
         if session_id and chat_id:
             raise HTTPException(status_code=400, detail=LocalizedText('errors.ownerRequired', "Filter by either session_id or chat_id, not both"))
         if session_id:
@@ -66,13 +67,15 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
             owner_type = "chat" if payload.chat_id else "session"
             owner_id = payload.chat_id or payload.session_id
             assert owner_id is not None
-            task = scheduler_manager.createTask(
-                session_id=owner_id,
-                name=payload.name,
-                prompt=payload.prompt,
-                cron_expression=payload.cron_expression,
-                run_at=payload.run_at,
-                owner_type=owner_type,
+            task = await asyncio.to_thread(
+                lambda: scheduler_manager.createTask(
+                    session_id=owner_id,
+                    name=payload.name,
+                    prompt=payload.prompt,
+                    cron_expression=payload.cron_expression,
+                    run_at=payload.run_at,
+                    owner_type=owner_type,
+                )
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -80,30 +83,30 @@ def createSchedulerRouter(scheduler_manager) -> APIRouter:
 
     @router.get("/{task_id}")
     async def getTask(task_id: str) -> dict[str, Any]:
-        task = scheduler_manager.getTask(task_id)
+        task = await asyncio.to_thread(scheduler_manager.getTask, task_id)
         if task is None:
             raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
         return _enrich(task, scheduler_manager)
 
     @router.delete("/{task_id}")
     async def deleteTask(task_id: str) -> dict[str, str]:
-        if not scheduler_manager.deleteTask(task_id):
+        if not await asyncio.to_thread(scheduler_manager.deleteTask, task_id):
             raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
         return {"ok": "deleted"}
 
     @router.post("/{task_id}/trigger")
     async def triggerTask(task_id: str) -> dict[str, str]:
-        if not scheduler_manager.triggerTask(task_id):
+        if not await asyncio.to_thread(scheduler_manager.triggerTask, task_id):
             raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
         return {"ok": "triggered"}
 
     @router.get("/{task_id}/runs")
     async def listRuns(task_id: str) -> list[dict[str, Any]]:
-        if scheduler_manager.getTask(task_id) is None:
+        if await asyncio.to_thread(scheduler_manager.getTask, task_id) is None:
             raise HTTPException(status_code=404, detail=LocalizedText('errors.taskNotFound', "Task not found"))
         # Project old diagnostic records without rewriting the stored history.
         records: list[dict[str, Any]] = []
-        for record in scheduler_manager.listRuns(task_id):
+        for record in await asyncio.to_thread(scheduler_manager.listRuns, task_id):
             projected = dict(record)
             if record.get("error"):
                 projected["error"] = redactError(record["error"])

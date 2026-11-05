@@ -14,6 +14,16 @@ from gateway.GatewaySchemas import AttachmentResponse
 from gateway.OwnerId import resolveOwnerId
 from agent.conversations.ConversationRepository import ConversationRepository
 
+#: One attachment may not exceed this. The declared Content-Length rejects
+#: honest oversize uploads early; the streamed read enforces the same cap
+#: regardless of what the client declared, before anything is written under
+#: data/.
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+#: Chunk size for the capped upload read; memory stays bounded at cap + chunk
+#: even when a client lies about (or omits) Content-Length.
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+
 
 def _inlineMime(path: Path) -> str | None:
     """Only verified raster images and PDF signatures may render inline."""
@@ -38,6 +48,24 @@ async def _storageCall(function: Callable[..., Any], *args: Any, **kwargs: Any) 
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
+async def _readCappedUpload(file: UploadFile) -> bytes:
+    """Read the upload in chunks, buffering at most MAX_UPLOAD_BYTES.
+
+    The Content-Length check only stops honest clients; this bounds the
+    buffered bytes even when the body arrives chunked or the header lied.
+    """
+    chunks: list[bytes] = []
+    received = 0
+    while True:
+        chunk = await file.read(UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            return b"".join(chunks)
+        received += len(chunk)
+        if received > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=LocalizedText('errors.uploadTooLarge', "This file is too large to attach."))
+        chunks.append(chunk)
+
+
 def _toResponse(att: Attachment, owner_id: str, owner_kind: str) -> AttachmentResponse:
     d = att.toDict()
     return AttachmentResponse(
@@ -57,6 +85,7 @@ def createAttachmentRouter(
     attachment_store: AttachmentStore,
     attachment_index: AttachmentIndex,
     repository: ConversationRepository,
+    runner: Any = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/attachments", tags=["attachments"])
 
@@ -78,6 +107,7 @@ def createAttachmentRouter(
 
     @router.post("", response_model=AttachmentResponse)
     async def uploadAttachment(
+        request: Request,
         owner: tuple[str, str] = Depends(requireOwner),
         file: UploadFile = File(...),
         source: str = Query(SOURCE_WEB_UPLOAD, description="How the file entered: web_upload/paste/drag_drop"),
@@ -87,7 +117,14 @@ def createAttachmentRouter(
             raise HTTPException(status_code=400, detail=LocalizedText('errors.filenameRequired', "Filename required"))
         if source not in SOURCES:
             raise HTTPException(status_code=400, detail=LocalizedText('errors.invalidAttachment', f"Invalid source: {source}"))
-        content = await file.read()
+        declared = request.headers.get("content-length")
+        try:
+            tooLarge = declared is not None and int(declared) > MAX_UPLOAD_BYTES
+        except ValueError:
+            tooLarge = True
+        if tooLarge:
+            raise HTTPException(status_code=413, detail=LocalizedText('errors.uploadTooLarge', "This file is too large to attach."))
+        content = await _readCappedUpload(file)
         # Unified funnel: web/paste/drag all become an Attachment via createAttachment.
         # Disk work stays off the backend's shared event loop.
         att = await _storageCall(
@@ -137,10 +174,14 @@ def createAttachmentRouter(
         owner: tuple[str, str] = Depends(requireOwner),
         attachment_id: str = "",
     ) -> dict[str, bool]:
-        owner_id, _ = owner
+        owner_id, owner_kind = owner
         att = await _storageCall(attachment_index.get, owner_id, attachment_id)
         if att is None:
             raise HTTPException(status_code=404, detail=LocalizedText('errors.attachmentNotFound', "Attachment not found"))
+        # A run loads attachment bytes after listing them; deleting mid-turn
+        # would abort the whole run with "content missing".
+        if runner is not None and runner.isBusy(owner_kind, owner_id):
+            raise HTTPException(status_code=409, detail=LocalizedText('errors.attachmentBusy', "Cannot remove an attachment while a run is active"))
         await _storageCall(attachment_index.delete, owner_id, attachment_id)
         return {"ok": True}
 

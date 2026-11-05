@@ -42,7 +42,11 @@ GUI 的 Always allow 将工具签名逐字符编码为字面值 glob，复用现
 
 SchedulerStore 通过既有 jsonFileLock 在锁内合并任务变更。运行完成保留期间写入的取消、禁用及编辑；任务状态和单次执行结果分别保存，owner 删除后不重建历史。取消只停止未来触发，已开始的运行按原有策略结束。新 GUI 周任务使用星期名称，旧数字 cron 保持 APScheduler 的周一=0 语义，由 next_run_at 展示实际执行日期。
 
+调度遇到 owner、workspace 或运行容量繁忙时保持 queued，在同一 backend loop 内重试唯一 Runner；重试前读取最新任务，取消、禁用、删除或编辑立即影响尚未开始的工作。只有 Runner 发出 start 才标记 running。运行句柄在退出时发布真实终态，调度历史复用原生 run_id，并保留 limited/cancelled/failed，不能根据回复文本推断成功。未获执行权的单次任务不消耗执行机会。
+
 GUI 的校验/补全请求绑定输入快照和序号；创建会话的迟到响应只在导航票据仍有效时激活。输入框继续非受控并保留 IME 处理，异步清空需要核对草稿版本。上传按 owner/upload ID 跟踪，当前 owner 存在待完成上传时，按钮及发送入口共同阻止提交；仍由现有附件登记和 Runner 请求准备链路传递文件。
+
+Providers/Runtime 保存期间锁定相关表单字段，避免响应覆盖等待期间的新编辑；失败后解锁并保留输入。创建定时任务同时使用同步防重入标志和表单进行中状态，失败保留草稿以供重试。
 
 旧 Tool、ToolRegistry、ToolExecutor、同步 provider adapters 与重复 ShellManager 已删除。原子能力由 async native toolsets 提供，集成客户端保留；Skill script 执行独立经过 shell 授权。
 
@@ -63,6 +67,8 @@ POSIX 使用独立进程组 TERM/grace/KILL，Windows 使用 kill-on-close Job O
 ## 保留数据的迁移
 
 `LegacyMigration` 只处理历史文件与 schema v1 数据，不作为执行 fallback。旧 JSON 消息导入原生 history，压缩游标按原生消息映射并向完整 turn 边界取整；原文件不删除。schema v1 SQLite 的旧游标与错误 sentinel 保留原升级逻辑，v1/v2 原子升级到 v3 并加入 history_revision；重复初始化不重复转换，不改写原生历史。tombstone 防止已删除会话被旧文件重新导入。
+
+损坏、缺少 ID 或不可读的旧历史文件单独记录并跳过，不阻止 SQLite 的正常使用和其他文件导入；源文件保持只读。
 
 ## 验证与历史测试
 
@@ -109,6 +115,8 @@ personal remote access uses an SSH local forward. Explicit proxy hostnames use
 SJTUCLAW_ALLOWED_HOSTS; public deployment still requires authentication at the
 proxy and a backend port inaccessible to untrusted network clients. These
 HTTP checks do not provide OS isolation against local filesystem races.
+
+Canvas API、下载、分页及上传确认通过统一请求 hook 检查每次请求（含重定向）。Bearer token 仅发送到配置的精确 HTTPS origin；外部存储地址和 HTTP 降级请求匿名访问，上传客户端继续不携带 Canvas 凭据。
 
 ## Run presentation (Chat and Session)
 
@@ -171,6 +179,8 @@ explicit login, including unchanged credentials. Failures retain the window and
 allow retry. Background revalidation remains silent. The native window has no
 static instructional paragraph; its completion control is labeled Finish.
 
+SJTU 凭据验证在存储锁外进行；Gateway 和桌面 Cookie 捕获随后共同通过 SjtuConfig 的 jsonFileLock/atomicWriteJson 入口，只合并目标站点的新凭据。验证前读取的整份快照不能覆盖其他站点在等待期间保存的登录状态。
+
 
 Shuiyuan uses the same Accounts cards, with a real external authorization
 link and an inline encrypted-response form. The Gateway owns `ShuiyuanAuth`: RSA private keys and nonce remain in process memory;
@@ -207,6 +217,8 @@ models receive neither business tools nor a discovery surface. A ready attachmen
 service keeps read_attachment discoverable even when its file list is empty.
 MCP is a trusted Session-only group, regardless of external metadata; filtering
 and policy use final prefixed names, while transport calls retain upstream names.
+Its policy reads the same task-local permission binding as native tools, so
+permission changes during a run also apply to subsequent MCP calls.
 
 The Gateway has no separate CHAT_TOOL_NAMES allow-list, factories no longer use
 include_writes/include_images exposure switches, and the runner has no disabled

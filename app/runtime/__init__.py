@@ -106,7 +106,32 @@ def buildRuntime() -> None:
             )
     except ValueError as error:
         raise RuntimeError("WEB_CONCURRENCY must be an integer") from error
+    hardenPrivateFiles()
     _buildRuntime()
+    # The database (and its WAL/SHM sidecars) is created by the build above, so
+    # a first run needs a second pass; before it there was no file to chmod.
+    hardenPrivateFiles()
+
+
+#: Files the app treats as secret. They are created 0600 by atomicWriteJson, but
+#: a config file edited by hand (or written before this helper) can be 0644.
+_PRIVATE_FILES = (
+    "config/sjtu.json",
+    "config/canvas.json",
+    "config/shuiyuan.json",
+    "config/feishu.json",
+    "config/finance_secrets.json",
+    "config/models.json",
+    "data/sjtuclaw.db",
+    "data/sjtuclaw.db-wal",
+    "data/sjtuclaw.db-shm",
+)
+
+
+def hardenPrivateFiles() -> None:
+    from agent.persistence import restrictPrivate
+    for name in _PRIVATE_FILES:
+        restrictPrivate(Path(name))
 
 
 def _buildRuntime() -> None:

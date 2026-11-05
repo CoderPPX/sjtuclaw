@@ -13,6 +13,7 @@ from fastmcp.client.transports import (
 )
 
 from agent.integrations.mcp.MCPConfig import MCPServerConfig
+from agent.runtime.RunDeps import approvalMode
 
 
 def buildPydanticMcpToolsets(
@@ -62,7 +63,7 @@ def buildPydanticMcpToolsets(
                     f"{_prefix}_{name}",
                     arguments,
                     _safety,
-                    mode=ctx.deps.owner.approval_mode,
+                    mode=approvalMode(ctx.deps),
                 )
                 if decision.action == "deny":
                     raise ToolFailed(decision.reason)

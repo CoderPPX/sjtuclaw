@@ -80,7 +80,8 @@ class CanvasClient:
         self._client = httpx.Client(
             **httpClientOptions(transport=transport),
             base_url=self.base_url,
-            headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json"},
+            headers={"Accept": "application/json"},
+            event_hooks={"request": [self._authenticate]},
             timeout=timeout,
             follow_redirects=True,
             transport=transport,
@@ -101,6 +102,15 @@ class CanvasClient:
         self._upload_client.close()
 
     # ── HTTP helpers ────────────────────────────────────────────────────────
+    def _authenticate(self, request: httpx.Request) -> None:
+        """Apply credentials to exact-origin HTTPS requests, including redirects."""
+        request.headers.pop("Authorization", None)
+        target, origin = request.url, httpx.URL(self.base_url)
+        if (target.scheme == origin.scheme == "https"
+                and target.host == origin.host and target.port == origin.port
+                and not target.username and not target.password):
+            request.headers["Authorization"] = f"Bearer {self.token}"
+
     def _errorMessage(self, payload: Any, fallback: str) -> str:
         if isinstance(payload, dict):
             for key in ("message", "error", "errors"):
@@ -529,8 +539,8 @@ class CanvasClient:
         """Download a Canvas file to *dest_path* (absolute). Returns the path.
 
         Step 1: get file metadata for the download URL. Step 2: stream-download.
-        Uses the authenticated client so Canvas CDN URLs that require the Bearer
-        token work; the download URL is typically pre-signed S3.
+        The request hook authenticates only the Canvas HTTPS origin; external
+        CDN and pre-signed storage URLs receive no Canvas credentials.
         """
         meta = self.getFile(file_id)
         url = meta.get("url")

@@ -17,6 +17,7 @@ from agent.integrations.sjtu.SjtuConfig import (
     SjtuConfigError,
     loadSjtuConfig,
     saveSjtuConfig,
+    updateSjtuConfig,
 )
 from agent.integrations.sjtu.JCourseClient import JCourseClient, JCourseError
 from agent.integrations.sjtu.JwxtClient import JwxtClient, JwxtError
@@ -40,4 +41,5 @@ __all__ = [
     "SjtuConfigError",
     "loadSjtuConfig",
     "saveSjtuConfig",
+    "updateSjtuConfig",
 ]
